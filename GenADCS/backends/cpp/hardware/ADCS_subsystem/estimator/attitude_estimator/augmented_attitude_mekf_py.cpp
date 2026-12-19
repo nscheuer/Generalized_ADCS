@@ -1,19 +1,22 @@
+#include "attitude_ekf.hpp"
 #include "augmented_attitude_mekf.hpp"
 #include "augmented_inputs_py.hpp"
 #include "skipped_updates_py.hpp"
 #include <cmath>
+#include <optional>
 #include <pybind11/eigen.h>
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include <stdexcept>
+#include <string>
 
 namespace py = pybind11;
 using namespace omni::hardware::estimator;
 
 namespace {
 Eigen::Matrix<double, 6, 1> to_inertia_vec6(py::handle value) {
-  auto arr = py::array_t<double, py::array::c_style | py::array::forcecast>::ensure(value);
+  auto arr = py::array_t < double, py::array::c_style | py::array::forcecast > ::ensure(value);
   if (!arr) {
     throw std::invalid_argument("inertia must be a 3x3 symmetric matrix or 6-vector");
   }
@@ -52,7 +55,7 @@ Eigen::Matrix<double, 6, 1> to_inertia_vec6(py::handle value) {
 
 template <int Size>
 Eigen::Matrix<double, Size, 1> to_psd_fixed(py::handle value, const char *name) {
-  auto arr = py::array_t<double, py::array::c_style | py::array::forcecast>::ensure(value);
+  auto arr = py::array_t < double, py::array::c_style | py::array::forcecast > ::ensure(value);
   if (!arr) {
     throw std::invalid_argument(std::string(name) + " must be a scalar, vector, or matrix");
   }
@@ -99,7 +102,7 @@ Eigen::Matrix<double, Size, 1> to_psd_fixed(py::handle value, const char *name) 
 
 void parse_bias_psd(py::handle value, bool &is_scalar, double &scalar_val,
                     Eigen::VectorXd &vec_val) {
-  auto arr = py::array_t<double, py::array::c_style | py::array::forcecast>::ensure(value);
+  auto arr = py::array_t < double, py::array::c_style | py::array::forcecast > ::ensure(value);
   if (!arr) {
     throw std::invalid_argument("sensor_bias_psd must be a scalar, vector, or matrix");
   }
@@ -143,17 +146,15 @@ void parse_bias_psd(py::handle value, bool &is_scalar, double &scalar_val,
 
 void bind_estimator_augmented_mekf(py::module_ &m) {
   py::class_<AugmentedAttitudeMEKF, AttitudeEstimator>(m, "AugmentedAttitudeMEKF")
-      .def(py::init([](Eigen::Vector4d q, Eigen::Vector3d w, Eigen::MatrixXd p,
-                       py::object a, py::object sensor_bias_psd,
-                       std::optional<Eigen::VectorXd> initial_sensor_bias,
-                       bool estimate_inertia, py::object initial_inertia,
-                       py::object inertia_psd, bool estimate_residual_dipole,
+      .def(py::init([](Eigen::Vector4d q, Eigen::Vector3d w, Eigen::MatrixXd p, py::object a,
+                       py::object sensor_bias_psd,
+                       std::optional<Eigen::VectorXd> initial_sensor_bias, bool estimate_inertia,
+                       py::object initial_inertia, py::object inertia_psd,
+                       bool estimate_residual_dipole,
                        std::optional<Eigen::Vector3d> initial_residual_dipole,
-                       py::object residual_dipole_psd,
-                       bool estimate_external_torque,
+                       py::object residual_dipole_psd, bool estimate_external_torque,
                        std::optional<Eigen::Vector3d> initial_external_torque,
-                       py::object external_torque_psd,
-                       std::optional<Eigen::Matrix3d> inertia,
+                       py::object external_torque_psd, std::optional<Eigen::Matrix3d> inertia,
                        py::object record_obj, const std::string &propagation,
                        std::vector<std::string> disturbance_torques,
                        std::optional<Eigen::VectorXd> control_noise) {
@@ -197,28 +198,20 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
              }
 
              return AugmentedAttitudeMEKF(
-                 q, w, p, psd, bias_is_scalar, bias_scalar, bias_vec,
-                 initial_sensor_bias, estimate_inertia, init_j, j_psd,
-                 estimate_residual_dipole, initial_residual_dipole, d_psd,
-                 estimate_external_torque, initial_external_torque, t_psd,
-                 inertia, record, propagation,
-                 std::move(disturbance_torques), std::move(control_noise));
+                 q, w, p, psd, bias_is_scalar, bias_scalar, bias_vec, initial_sensor_bias,
+                 estimate_inertia, init_j, j_psd, estimate_residual_dipole, initial_residual_dipole,
+                 d_psd, estimate_external_torque, initial_external_torque, t_psd, inertia, record,
+                 propagation, std::move(disturbance_torques), std::move(control_noise));
            }),
            py::arg("quaternion"), py::arg("rate"), py::arg("covariance"),
-           py::arg("acceleration_psd"), py::kw_only(),
-           py::arg("sensor_bias_psd") = 0.0,
-           py::arg("initial_sensor_bias") = std::nullopt,
-           py::arg("estimate_inertia") = false,
-           py::arg("initial_inertia") = py::none(),
-           py::arg("inertia_psd") = 0.0,
+           py::arg("acceleration_psd"), py::kw_only(), py::arg("sensor_bias_psd") = 0.0,
+           py::arg("initial_sensor_bias") = std::nullopt, py::arg("estimate_inertia") = false,
+           py::arg("initial_inertia") = py::none(), py::arg("inertia_psd") = 0.0,
            py::arg("estimate_residual_dipole") = false,
-           py::arg("initial_residual_dipole") = std::nullopt,
-           py::arg("residual_dipole_psd") = 0.0,
+           py::arg("initial_residual_dipole") = std::nullopt, py::arg("residual_dipole_psd") = 0.0,
            py::arg("estimate_external_torque") = false,
-           py::arg("initial_external_torque") = std::nullopt,
-           py::arg("external_torque_psd") = 0.0,
-           py::arg("inertia") = std::nullopt,
-           py::arg("record") = py::tuple(),
+           py::arg("initial_external_torque") = std::nullopt, py::arg("external_torque_psd") = 0.0,
+           py::arg("inertia") = std::nullopt, py::arg("record") = py::tuple(),
            py::arg("propagation") = "dynamics",
            py::arg("disturbance_torques") = std::vector<std::string>{},
            py::arg("control_noise") = std::optional<Eigen::VectorXd>{})
@@ -229,23 +222,16 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
                                }
                                return py::cast(self.sensor_bias_psd_vec);
                              })
-      .def_readonly("initial_sensor_bias",
-                    &AugmentedAttitudeMEKF::initial_sensor_bias)
+      .def_readonly("initial_sensor_bias", &AugmentedAttitudeMEKF::initial_sensor_bias)
       .def_readonly("estimate_inertia", &AugmentedAttitudeMEKF::estimate_inertia)
       .def_readonly("initial_inertia", &AugmentedAttitudeMEKF::initial_inertia)
       .def_readonly("inertia_psd", &AugmentedAttitudeMEKF::inertia_psd)
-      .def_readonly("estimate_residual_dipole",
-                    &AugmentedAttitudeMEKF::estimate_residual_dipole)
-      .def_readonly("initial_residual_dipole",
-                    &AugmentedAttitudeMEKF::initial_residual_dipole)
-      .def_readonly("residual_dipole_psd",
-                    &AugmentedAttitudeMEKF::residual_dipole_psd)
-      .def_readonly("estimate_external_torque",
-                    &AugmentedAttitudeMEKF::estimate_external_torque)
-      .def_readonly("initial_external_torque",
-                    &AugmentedAttitudeMEKF::initial_external_torque)
-      .def_readonly("external_torque_psd",
-                    &AugmentedAttitudeMEKF::external_torque_psd)
+      .def_readonly("estimate_residual_dipole", &AugmentedAttitudeMEKF::estimate_residual_dipole)
+      .def_readonly("initial_residual_dipole", &AugmentedAttitudeMEKF::initial_residual_dipole)
+      .def_readonly("residual_dipole_psd", &AugmentedAttitudeMEKF::residual_dipole_psd)
+      .def_readonly("estimate_external_torque", &AugmentedAttitudeMEKF::estimate_external_torque)
+      .def_readonly("initial_external_torque", &AugmentedAttitudeMEKF::initial_external_torque)
+      .def_readonly("external_torque_psd", &AugmentedAttitudeMEKF::external_torque_psd)
       .def_readonly("inertia", &AugmentedAttitudeMEKF::inertia)
       .def(
           "build_augmented_config",
@@ -287,6 +273,151 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
       },
       py::arg("q"), py::arg("w"), py::arg("aug_state"), py::arg("p"), py::arg("residual"),
       py::arg("h"), py::arg("r_cov"));
+
+  m.def(
+      "omega_dot",
+      [](const Eigen::Vector4d &q, const Eigen::Vector3d &w, const Eigen::VectorXd &aug_state,
+         const AugmentedLayout::Packed &aug_meta, const Eigen::Matrix3d &nominal_inertia,
+         const Eigen::Vector3d &applied_torque, const Eigen::Vector3d &wheel_momentum,
+         const Eigen::Vector3d &mag_field_i) {
+        return omega_dot(q, w, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum,
+                         mag_field_i);
+      },
+      py::arg("q"), py::arg("w"), py::arg("aug_state"), py::arg("aug_meta"),
+      py::arg("nominal_inertia"), py::arg("applied_torque"), py::arg("wheel_momentum"),
+      py::arg("mag_field_i"));
+  m.def(
+      "omega_dot_jacobian",
+      [](const Eigen::Vector4d &q, const Eigen::Vector3d &w, const Eigen::VectorXd &aug_state,
+         const AugmentedLayout::Packed &aug_meta, const Eigen::Matrix3d &nominal_inertia,
+         const Eigen::Vector3d &applied_torque, const Eigen::Vector3d &wheel_momentum,
+         const Eigen::Vector3d &mag_field_i) {
+        return omega_dot_jacobian(q, w, aug_state, aug_meta, nominal_inertia, applied_torque,
+                                  wheel_momentum, mag_field_i);
+      },
+      py::arg("q"), py::arg("w"), py::arg("aug_state"), py::arg("aug_meta"),
+      py::arg("nominal_inertia"), py::arg("applied_torque"), py::arg("wheel_momentum"),
+      py::arg("mag_field_i"));
+
+  // The simulation's process model at the step start with the augmented
+  // parameters `state`: (angular acceleration, its Jacobian
+  // [d/d dtheta, d/d w, d/d state], 3 x (6 + n)).
+  m.def(
+      "process_rate",
+      [](unsigned flags, const Eigen::Matrix3d &inertia, Eigen::MatrixXd wheel_axes,
+         Eigen::VectorXd wheel_inertias, Eigen::MatrixXd mtq_axes, Eigen::MatrixXd normals,
+         Eigen::MatrixXd arms, Eigen::VectorXd areas, Eigen::VectorXd drag_coefficients,
+         Eigen::MatrixXd optical_coefficients, const Eigen::Vector3d &dipole, double mu,
+         Eigen::VectorXd commands, Eigen::VectorXd momentum, const ProcessEnvironment &start,
+         const ProcessEnvironment &end, const std::array<Eigen::Index, 8> &meta,
+         const Eigen::Vector4d &q, const Eigen::Vector3d &w, const Eigen::VectorXd &state) {
+        const Eigen::VectorXd noise = Eigen::VectorXd::Zero(wheel_axes.rows() + mtq_axes.rows());
+        const ProcessModel model(flags, inertia, std::move(wheel_axes), std::move(wheel_inertias),
+                                 std::move(mtq_axes), noise, std::move(normals), std::move(arms),
+                                 std::move(areas), std::move(drag_coefficients),
+                                 std::move(optical_coefficients), dipole, mu);
+        const ProcessInputs inputs{std::move(commands), std::move(momentum), start, end};
+        AugmentedProcess augmented(model, inputs, meta);
+        const Eigen::Vector3d rate = augmented.acceleration(q, w, state);
+        Eigen::MatrixXd jacobian(3, 6 + state.size());
+        jacobian.rightCols(state.size()) = augmented.parameter_jacobian(q, w, state);
+        jacobian.leftCols<6>() =
+            error_jacobians(q, w, augmented.model(), augmented.inputs()).first.bottomRows<3>();
+        return py::make_tuple(rate, jacobian);
+      },
+      py::arg("flags"), py::arg("inertia"), py::arg("wheel_axes"), py::arg("wheel_inertias"),
+      py::arg("mtq_axes"), py::arg("normals"), py::arg("arms"), py::arg("areas"),
+      py::arg("drag_coefficients"), py::arg("optical_coefficients"), py::arg("dipole"),
+      py::arg("mu"), py::arg("commands"), py::arg("momentum"), py::arg("start"), py::arg("end"),
+      py::arg("meta"), py::arg("q"), py::arg("w"), py::arg("state"));
+
+  // Test support for the exact RK4 transition (issue #882, part 4). `kind`:
+  // "propagate" -> (q+, w+) of propagate() with the parameters `state`
+  // substituted and `steps` substeps (0: from w); "transition" -> (q+, w+,
+  // Phi, Gamma, parameter columns) of error_transition; "ekf_transition" ->
+  // (q+, w+, F, Gamma) of AttitudeEKF::dynamics_transition; "predict_mekf",
+  // "predict_ekf", "predict_augmented" -> (q+, w+, P+) of the filters'
+  // dynamics predictions with covariance p.
+  m.def(
+      "process_jacobians",
+      [](const std::string &kind, unsigned flags, const Eigen::Matrix3d &inertia,
+         Eigen::MatrixXd wheel_axes, Eigen::VectorXd wheel_inertias, Eigen::MatrixXd mtq_axes,
+         Eigen::MatrixXd normals, Eigen::MatrixXd arms, Eigen::VectorXd areas,
+         Eigen::VectorXd drag_coefficients, Eigen::MatrixXd optical_coefficients,
+         const Eigen::Vector3d &dipole, double mu, Eigen::VectorXd commands,
+         Eigen::VectorXd momentum, const ProcessEnvironment &start, const ProcessEnvironment &end,
+         const std::array<Eigen::Index, 8> &meta, const Eigen::Vector4d &q,
+         const Eigen::Vector3d &w, const Eigen::VectorXd &state, double dt, int steps,
+         std::optional<Eigen::VectorXd> control_noise, std::optional<Eigen::MatrixXd> p,
+         std::optional<Eigen::Matrix3d> acceleration_psd,
+         std::optional<Eigen::VectorXd> aug_psd) -> py::tuple {
+        const Eigen::VectorXd noise =
+            control_noise.value_or(Eigen::VectorXd::Zero(wheel_axes.rows() + mtq_axes.rows()));
+        const ProcessModel model(flags, inertia, std::move(wheel_axes), std::move(wheel_inertias),
+                                 std::move(mtq_axes), noise, std::move(normals), std::move(arms),
+                                 std::move(areas), std::move(drag_coefficients),
+                                 std::move(optical_coefficients), dipole, mu);
+        const ProcessInputs inputs{std::move(commands), std::move(momentum), start, end};
+        AugmentedProcess augmented(model, inputs, meta);
+        // Substitute the parameters.
+        augmented.acceleration(q, w, state);
+        const ProcessModel &local = augmented.model();
+        const ProcessInputs &interval = augmented.inputs();
+        const Eigen::Matrix3d psd = acceleration_psd.value_or(Eigen::Matrix3d::Zero());
+        if (kind == "propagate") {
+          const auto [q_next, w_next] = propagate(q, w, local, interval, dt, steps);
+          return py::make_tuple(q_next, w_next);
+        }
+        if (kind == "transition") {
+          const ErrorTransition t = error_transition(q, w, local, interval, dt, meta, state.size());
+          return py::make_tuple(t.quaternion, t.rate, t.phi, t.gamma, t.parameters);
+        }
+        if (kind == "ekf_transition") {
+          const EKFTransition t = AttitudeEKF::dynamics_transition(q, w, local, interval, dt);
+          return py::make_tuple(t.quaternion, t.rate, t.f, t.gamma);
+        }
+        if (!p) {
+          throw std::invalid_argument("the predictions need a covariance p");
+        }
+        if (kind == "predict_mekf") {
+          const State s = AttitudeMEKF::predict_dynamics({q, w, *p}, psd, dt, local, interval);
+          return py::make_tuple(s.quaternion, s.rate, s.covariance);
+        }
+        if (kind == "predict_ekf") {
+          const State s = AttitudeEKF::predict_dynamics({q, w, *p}, psd, dt, local, interval);
+          return py::make_tuple(s.quaternion, s.rate, s.covariance);
+        }
+        if (kind == "predict_augmented") {
+          const auto linear = augmented.linearise(
+              q, w, state, psd, aug_psd.value_or(Eigen::VectorXd::Zero(state.size())), dt);
+          const Eigen::MatrixXd next =
+              linear.transition * *p * linear.transition.transpose() + linear.noise;
+          return py::make_tuple(linear.quaternion, linear.rate, 0.5 * (next + next.transpose()));
+        }
+        throw std::invalid_argument("unknown kind");
+      },
+      py::arg("kind"), py::arg("flags"), py::arg("inertia"), py::arg("wheel_axes"),
+      py::arg("wheel_inertias"), py::arg("mtq_axes"), py::arg("normals"), py::arg("arms"),
+      py::arg("areas"), py::arg("drag_coefficients"), py::arg("optical_coefficients"),
+      py::arg("dipole"), py::arg("mu"), py::arg("commands"), py::arg("momentum"), py::arg("start"),
+      py::arg("end"), py::arg("meta"), py::arg("q"), py::arg("w"), py::arg("state"), py::arg("dt"),
+      py::arg("steps") = 0, py::arg("control_noise") = std::nullopt, py::arg("p") = std::nullopt,
+      py::arg("acceleration_psd") = std::nullopt, py::arg("aug_psd") = std::nullopt);
+
+  m.def(
+      "standalone_transition",
+      [](const Eigen::Vector4d &q, const Eigen::Vector3d &w, const Eigen::VectorXd &aug_state,
+         const std::array<Eigen::Index, 8> &aug_meta, const Eigen::Matrix3d &nominal_inertia,
+         const Eigen::Vector3d &applied_torque, const Eigen::Vector3d &wheel_momentum,
+         const Eigen::Vector3d &mag_field_i, double dt) {
+        const StandaloneTransition t =
+            rk4_transition_state(q, w, aug_state, aug_meta, nominal_inertia, applied_torque,
+                                 wheel_momentum, mag_field_i, dt);
+        return py::make_tuple(t.quaternion, t.rate, t.phi);
+      },
+      py::arg("q"), py::arg("w"), py::arg("aug_state"), py::arg("aug_meta"),
+      py::arg("nominal_inertia"), py::arg("applied_torque"), py::arg("wheel_momentum"),
+      py::arg("mag_field_i"), py::arg("dt"));
 
   m.def(
       "step_augmented",

@@ -125,6 +125,8 @@ private:
   double epoch_;
   SensorSampler sensors_;
   const omni::hardware::estimator::AttitudeEstimator *estimator_;
+  // Identity survives modes with no estimator and aliases of the failed filter.
+  const omni::hardware::estimator::AttitudeEstimator *blocked_estimator_ = nullptr;
   bool ekf_ = false;
   const omni::hardware::estimator::AttitudeSequentialUKF *ukf_ = nullptr;
   const omni::hardware::estimator::AttitudeBatchedUKF *batched_ukf_ = nullptr;

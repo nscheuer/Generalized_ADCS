@@ -701,6 +701,7 @@ void SimulationSampler::sample(const Vector &state, double time, std::uint64_t t
                                     " estimator failure at t=" + std::to_string(time) +
                                     " s (tick " + std::to_string(tick) + "): " + failure.what());
       health_ = Health::Blocked;
+      blocked_estimator_ = estimator_;
       // Discard any partially written estimate, keeping this tick's actual
       // sensor readings and the independent orbit solution.
       for (const auto &name : est_fields_)
@@ -1072,7 +1073,8 @@ void SimulationSampler::switch_estimator(const est::AttitudeEstimator *new_estim
   estimator_ = new_estimator;
   gyro_valid_ = false;
   if (!estimator_) {
-    health_ = failed ? Health::Lost : Health::Valid;
+    if (!failed)
+      health_ = Health::Valid;
     process_.reset();
     ekf_ = false;
     ukf_ = nullptr;
@@ -1086,6 +1088,10 @@ void SimulationSampler::switch_estimator(const est::AttitudeEstimator *new_estim
     request_ = nullptr;
     return;
   }
+  // A disabled interval neither resets nor replaces a failed filter.
+  if (!reset && estimator_ == blocked_estimator_)
+    return;
+  blocked_estimator_ = nullptr;
   validate_estimator(estimator_);
   ekf_ = dynamic_cast<const est::AttitudeEKF *>(estimator_) != nullptr;
   ukf_ = dynamic_cast<const est::AttitudeSequentialUKF *>(estimator_);

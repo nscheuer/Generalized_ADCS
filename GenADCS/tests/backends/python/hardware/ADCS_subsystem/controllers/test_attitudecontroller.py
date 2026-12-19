@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.environment import Earth, Environment, IGRF14
 from GenADCS.backends.python.hardware import (
@@ -103,6 +104,9 @@ def test_attitude_controller_tracks_quaternion_goal() -> None:
             reference_torque=True,
             commanded_wheel_torque=True,
         ),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
     )
     sat_res = res.satellites["sat_000"]
     assert abs(np.dot(sat_res.satellite_attitude[-1], target_q)) > 0.999
@@ -162,6 +166,9 @@ def test_attitude_controller_4_wheels_linfinity_and_hogan_schaub() -> None:
         state,
         solver,
         resultsformat=ResultsFormat(N=2, satellite_wheel_momenta=True),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
     )
     h_final = res.satellites["sat_000"].satellite_wheel_momenta[-1]
     assert np.linalg.norm(h_final) < 0.05 * np.linalg.norm(h0)

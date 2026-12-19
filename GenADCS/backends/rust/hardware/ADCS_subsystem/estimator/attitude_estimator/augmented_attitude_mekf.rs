@@ -15,7 +15,7 @@ use super::direction_correction::{
 pub(crate) use math_native::{mv3 as mul3v, qmul as mul, qnormalize_or_identity as normalize};
 use math_native::qnorm as norm4;
 use math_native::{
-    cross3 as cross, dot3, quat_to_mat3 as dcm,
+    cross3 as cross, dot3, matmul3, quat_to_mat3 as dcm,
     quaternion_derivative_native as quaternion_derivative, rotvec_to_quat as rotation_to_q,
     skew3 as skew, so3_left_jacobian,
 };
@@ -426,7 +426,11 @@ pub fn build_inertia(j6: &[f64]) -> Mat3 {
     ]
 }
 
-fn omega_dot(
+/// Angular acceleration of the standalone augmented prediction:
+/// `J^-1 (applied + m x B_b + tau_aug - w x (J w + h))`, with the estimated
+/// inertia, dipole and torque when they are states.
+#[allow(clippy::too_many_arguments)]
+pub fn omega_dot(
     q: [f64; 4],
     w: [f64; 3],
     aug_state: &[f64],
@@ -473,6 +477,84 @@ fn omega_dot(
         torque[2] - wx_h[2],
     ];
     solve3(j, rhs).ok_or("inertia matrix is singular")
+}
+
+/// `d omega_dot / d [dtheta, w, aug_state]`, 3 x (6 + n) row-major, in the
+/// left attitude error: attitude `-J^-1 [m]x [B_b]x`; rate
+/// `J^-1 ([J w + h]x - [w]x J)`; inertia `J^-1 (-E_k omega_dot - w x E_k w)`;
+/// dipole `-J^-1 [B_b]x`; torque `J^-1`; sensor biases zero.
+#[allow(clippy::too_many_arguments)]
+pub fn omega_dot_jacobian(
+    q: [f64; 4],
+    w: [f64; 3],
+    aug_state: &[f64],
+    aug_meta: &AugmentedMeta,
+    nominal_inertia: Mat3,
+    applied_torque: [f64; 3],
+    wheel_momentum: [f64; 3],
+    mag_field_i: [f64; 3],
+) -> Result<Vec<f64>, &'static str> {
+    let j = if aug_meta.estimate_inertia {
+        build_inertia(&aug_state[aug_meta.idx_inertia..aug_meta.idx_inertia + 6])
+    } else {
+        nominal_inertia
+    };
+    let cols = 6 + aug_state.len();
+    // Columns of the right-hand side, solved against J below.
+    let mut rhs = vec![[0.0; 3]; cols];
+    if aug_meta.estimate_residual_dipole && mag_field_i.iter().all(|x| x.is_finite()) {
+        let idx_d = aug_meta.idx_dipole;
+        let dipole_b = [aug_state[idx_d], aug_state[idx_d + 1], aug_state[idx_d + 2]];
+        let field_cross = skew(mul3v(dcm(q), mag_field_i));
+        let attitude = matmul3(skew(dipole_b), field_cross);
+        for k in 0..3 {
+            rhs[k] = std::array::from_fn(|i| -attitude[i][k]);
+            rhs[6 + idx_d + k] = std::array::from_fn(|i| -field_cross[i][k]);
+        }
+    }
+    let jw = mul3v(j, w);
+    let momentum = skew([
+        jw[0] + wheel_momentum[0],
+        jw[1] + wheel_momentum[1],
+        jw[2] + wheel_momentum[2],
+    ]);
+    let gyro = matmul3(skew(w), j);
+    for k in 0..3 {
+        rhs[3 + k] = std::array::from_fn(|i| momentum[i][k] - gyro[i][k]);
+    }
+    if aug_meta.estimate_inertia {
+        let wdot = omega_dot(
+            q,
+            w,
+            aug_state,
+            aug_meta,
+            nominal_inertia,
+            applied_torque,
+            wheel_momentum,
+            mag_field_i,
+        )?;
+        for k in 0..6 {
+            let mut unit = [0.0; 6];
+            unit[k] = 1.0;
+            let e = build_inertia(&unit);
+            let ew = mul3v(e, wdot);
+            let turn = cross(w, mul3v(e, w));
+            rhs[6 + aug_meta.idx_inertia + k] = std::array::from_fn(|i| -ew[i] - turn[i]);
+        }
+    }
+    if aug_meta.estimate_external_torque {
+        for k in 0..3 {
+            rhs[6 + aug_meta.idx_torque + k][k] = 1.0;
+        }
+    }
+    let mut jacobian = vec![0.0; 3 * cols];
+    for (c, column) in rhs.iter().enumerate() {
+        let solved = solve3(j, *column).ok_or("inertia matrix is singular")?;
+        for i in 0..3 {
+            jacobian[i * cols + c] = solved[i];
+        }
+    }
+    Ok(jacobian)
 }
 
 pub(crate) fn rk4_propagate_state(
@@ -581,6 +663,170 @@ pub(crate) fn rk4_propagate_state(
     Ok((q_next, w_next))
 }
 
+/// Rates of one standalone stage and their derivative along the
+/// column-wise sensitivity `(tq, tw)`.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn standalone_stage(
+    q: [f64; 4],
+    w: [f64; 3],
+    tq: &[[f64; 4]],
+    tw: &[[f64; 3]],
+    aug_state: &[f64],
+    aug_meta: &AugmentedMeta,
+    nominal_inertia: Mat3,
+    applied_torque: [f64; 3],
+    wheel_momentum: [f64; 3],
+    mag_field_i: [f64; 3],
+) -> Result<([f64; 4], [f64; 3], Vec<[f64; 4]>, Vec<[f64; 3]>), &'static str> {
+    let k_q = quaternion_derivative(q, w);
+    let k_w = omega_dot(
+        q,
+        w,
+        aug_state,
+        aug_meta,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+    )?;
+    let jacobian = omega_dot_jacobian(
+        q,
+        w,
+        aug_state,
+        aug_meta,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+    )?;
+    let cols = tq.len();
+    let basis = super::process_model::quaternion_error_basis(q);
+    let mut d_q = Vec::with_capacity(cols);
+    let mut d_w = Vec::with_capacity(cols);
+    for c in 0..cols {
+        let (a, b) = (tq[c], tw[c]);
+        // q_dot = 0.5 [0; w] (x) ... is bilinear in (q, w).
+        let from_q = quaternion_derivative(a, w);
+        let from_w = quaternion_derivative(q, b);
+        d_q.push(std::array::from_fn(|i| from_q[i] + from_w[i]));
+        // The attitude columns are in the left error: dtheta = 4 G(q)^T dq.
+        let theta: [f64; 3] =
+            std::array::from_fn(|k| 4.0 * (0..4).map(|r| basis[r][k] * a[r]).sum::<f64>());
+        d_w.push(std::array::from_fn(|i| {
+            let row = &jacobian[i * cols..(i + 1) * cols];
+            let mut value = (0..3)
+                .map(|k| row[k] * theta[k] + row[3 + k] * b[k])
+                .sum::<f64>();
+            if c >= 6 {
+                value += row[c];
+            }
+            value
+        }));
+    }
+    Ok((k_q, k_w, d_q, d_w))
+}
+
+/// `(q+, w+, Phi)` of [`rk4_transition_state`], `Phi` 6 x (6 + n) row-major.
+pub type StandaloneTransition = ([f64; 4], [f64; 3], Vec<f64>);
+
+/// `(q+, w+, Phi)`: the one-step RK4 of the standalone prediction and
+/// `Phi = d[dtheta+, w+] / d[dtheta, w, aug_state]` (6 x (6 + n),
+/// row-major) in the left error, chained through the four stages with the
+/// renormalisation of each stage quaternion: `dq = G(q) dtheta` at the start,
+/// `dtheta+ = 4 G(q+)^T dq+` at the end. The mean is bit-for-bit
+/// [`rk4_propagate_state`].
+#[allow(clippy::too_many_arguments)]
+pub fn rk4_transition_state(
+    q: [f64; 4],
+    w: [f64; 3],
+    aug_state: &[f64],
+    aug_meta: &AugmentedMeta,
+    nominal_inertia: Mat3,
+    applied_torque: [f64; 3],
+    wheel_momentum: [f64; 3],
+    mag_field_i: [f64; 3],
+    dt: f64,
+) -> Result<StandaloneTransition, &'static str> {
+    use super::process_model::{normalization_jacobian, quaternion_error_basis};
+    let n = 6 + aug_state.len();
+    let start = quaternion_error_basis(q);
+    let tq: Vec<[f64; 4]> = (0..n)
+        .map(|c| std::array::from_fn(|r| if c < 3 { start[r][c] } else { 0.0 }))
+        .collect();
+    let tw: Vec<[f64; 3]> = (0..n)
+        .map(|c| std::array::from_fn(|r| if c == 3 + r { 1.0 } else { 0.0 }))
+        .collect();
+    let stage = |q: [f64; 4], w: [f64; 3], a: &[[f64; 4]], b: &[[f64; 3]]| {
+        standalone_stage(
+            q,
+            w,
+            a,
+            b,
+            aug_state,
+            aug_meta,
+            nominal_inertia,
+            applied_torque,
+            wheel_momentum,
+            mag_field_i,
+        )
+    };
+    // The sensitivity of the stage state y + c d, normalised along v.
+    let advance = |c: f64, dq: &[[f64; 4]], dw: &[[f64; 3]], v: [f64; 4]| {
+        let jacobian = normalization_jacobian(v);
+        let a: Vec<[f64; 4]> = (0..n)
+            .map(|k| {
+                let raw: [f64; 4] = std::array::from_fn(|i| tq[k][i] + c * dq[k][i]);
+                std::array::from_fn(|i| (0..4).map(|j| jacobian[i][j] * raw[j]).sum())
+            })
+            .collect();
+        let b: Vec<[f64; 3]> = (0..n)
+            .map(|k| std::array::from_fn(|i| tw[k][i] + c * dw[k][i]))
+            .collect();
+        (a, b)
+    };
+    let lin4 =
+        |a: [f64; 4], b: [f64; 4], c: f64| -> [f64; 4] { std::array::from_fn(|i| a[i] + c * b[i]) };
+    let lin3 =
+        |a: [f64; 3], b: [f64; 3], c: f64| -> [f64; 3] { std::array::from_fn(|i| a[i] + c * b[i]) };
+    let (k1_q, k1_w, d1_q, d1_w) = stage(q, w, &tq, &tw)?;
+    let v2 = lin4(q, k1_q, 0.5 * dt);
+    let (a2, b2) = advance(0.5 * dt, &d1_q, &d1_w, v2);
+    let (k2_q, k2_w, d2_q, d2_w) = stage(normalize(v2), lin3(w, k1_w, 0.5 * dt), &a2, &b2)?;
+    let v3 = lin4(q, k2_q, 0.5 * dt);
+    let (a3, b3) = advance(0.5 * dt, &d2_q, &d2_w, v3);
+    let (k3_q, k3_w, d3_q, d3_w) = stage(normalize(v3), lin3(w, k2_w, 0.5 * dt), &a3, &b3)?;
+    let v4 = lin4(q, k3_q, dt);
+    let (a4, b4) = advance(dt, &d3_q, &d3_w, v4);
+    let (k4_q, k4_w, d4_q, d4_w) = stage(normalize(v4), lin3(w, k3_w, dt), &a4, &b4)?;
+    let v_next: [f64; 4] = std::array::from_fn(|i| {
+        q[i] + (dt / 6.0) * (k1_q[i] + 2.0 * k2_q[i] + 2.0 * k3_q[i] + k4_q[i])
+    });
+    let q_next = normalize(v_next);
+    let w_next: [f64; 3] = std::array::from_fn(|i| {
+        w[i] + (dt / 6.0) * (k1_w[i] + 2.0 * k2_w[i] + 2.0 * k3_w[i] + k4_w[i])
+    });
+    let sum_q: Vec<[f64; 4]> = (0..n)
+        .map(|k| {
+            std::array::from_fn(|i| d1_q[k][i] + 2.0 * d2_q[k][i] + 2.0 * d3_q[k][i] + d4_q[k][i])
+        })
+        .collect();
+    let sum_w: Vec<[f64; 3]> = (0..n)
+        .map(|k| {
+            std::array::from_fn(|i| d1_w[k][i] + 2.0 * d2_w[k][i] + 2.0 * d3_w[k][i] + d4_w[k][i])
+        })
+        .collect();
+    let (sq, sw) = advance(dt / 6.0, &sum_q, &sum_w, v_next);
+    let end = quaternion_error_basis(q_next);
+    let mut phi = vec![0.0; 6 * n];
+    for k in 0..n {
+        for r in 0..3 {
+            phi[r * n + k] = 4.0 * (0..4).map(|i| end[i][r] * sq[k][i]).sum::<f64>();
+            phi[(3 + r) * n + k] = sw[k][r];
+        }
+    }
+    Ok((q_next, w_next, phi))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn predict_augmented(
     q: [f64; 4],
@@ -624,7 +870,7 @@ pub fn predict_augmented(
         }
         (qn, w, phi)
     } else {
-        let (qn, wn) = rk4_propagate_state(
+        let (qn, wn, rows) = rk4_transition_state(
             q,
             w,
             aug_state,
@@ -635,116 +881,8 @@ pub fn predict_augmented(
             mag_field_i,
             dt,
         )?;
-        let mut f_mat = vec![0.0; n_total * n_total];
-        let sk_w = skew(w);
-        for i in 0..3 {
-            for j in 0..3 {
-                f_mat[i * n_total + j] = -sk_w[i][j];
-            }
-            f_mat[i * n_total + 3 + i] = -1.0;
-        }
-
-        let eps = 1e-6;
-        for j in 0..3 {
-            let mut d = [0.0; 3];
-            d[j] = eps;
-            let qp = mul(rotation_to_q(d), q);
-            let qm = mul(rotation_to_q([-d[0], -d[1], -d[2]]), q);
-            let fp = omega_dot(
-                qp,
-                w,
-                aug_state,
-                aug_meta,
-                nominal_inertia,
-                applied_torque,
-                wheel_momentum,
-                mag_field_i,
-            )?;
-            let fm = omega_dot(
-                qm,
-                w,
-                aug_state,
-                aug_meta,
-                nominal_inertia,
-                applied_torque,
-                wheel_momentum,
-                mag_field_i,
-            )?;
-            for row in 0..3 {
-                f_mat[(3 + row) * n_total + j] = (fp[row] - fm[row]) / (2.0 * eps);
-            }
-        }
-
-        for j in 0..3 {
-            let mut wp = w;
-            let mut wm = w;
-            wp[j] += eps;
-            wm[j] -= eps;
-            let fp = omega_dot(
-                q,
-                wp,
-                aug_state,
-                aug_meta,
-                nominal_inertia,
-                applied_torque,
-                wheel_momentum,
-                mag_field_i,
-            )?;
-            let fm = omega_dot(
-                q,
-                wm,
-                aug_state,
-                aug_meta,
-                nominal_inertia,
-                applied_torque,
-                wheel_momentum,
-                mag_field_i,
-            )?;
-            for row in 0..3 {
-                f_mat[(3 + row) * n_total + 3 + j] = (fp[row] - fm[row]) / (2.0 * eps);
-            }
-        }
-
-        let mut ap = aug_state.to_vec();
-        let mut am = aug_state.to_vec();
-        for j in 0..n_aug {
-            let step_j = eps * 1.0_f64.max(aug_state[j].abs());
-            ap[j] = aug_state[j] + step_j;
-            am[j] = aug_state[j] - step_j;
-            let fp = omega_dot(
-                q,
-                w,
-                &ap,
-                aug_meta,
-                nominal_inertia,
-                applied_torque,
-                wheel_momentum,
-                mag_field_i,
-            )?;
-            let fm = omega_dot(
-                q,
-                w,
-                &am,
-                aug_meta,
-                nominal_inertia,
-                applied_torque,
-                wheel_momentum,
-                mag_field_i,
-            )?;
-            for row in 0..3 {
-                f_mat[(3 + row) * n_total + 6 + j] = (fp[row] - fm[row]) / (2.0 * step_j);
-            }
-            ap[j] = aug_state[j];
-            am[j] = aug_state[j];
-        }
-
-        let f_dt: Vec<f64> = f_mat.iter().map(|x| x * dt).collect();
-        let f_dt2 = matmul_dyn(&f_dt, n_total, n_total, &f_dt, n_total);
-        let f_dt3 = matmul_dyn(&f_dt2, n_total, n_total, &f_dt, n_total);
         let mut phi = identity_dyn(n_total);
-        for k in 0..(n_total * n_total) {
-            phi[k] += f_dt[k] + 0.5 * f_dt2[k] + (1.0 / 6.0) * f_dt3[k];
-        }
+        phi[..6 * n_total].copy_from_slice(&rows);
         (qn, wn, phi)
     };
 

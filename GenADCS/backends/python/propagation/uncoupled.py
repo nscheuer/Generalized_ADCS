@@ -156,8 +156,6 @@ def _init_uncoupled_step0(
     active_adcs_goal = int(adcs_work[1])
     pending_cmd_mode = -1
     pending_cmd_goal = -1
-    entered_obc_0 = -1
-    fired_tc_0 = -1
     if obc_every > 0:
         init_state = int(obc_work[0])
         pending_cmd_mode = obc_runtime.state_adcs_mode[init_state]
@@ -191,7 +189,7 @@ def _init_uncoupled_step0(
             est_inherit,
             orbit_rt,
         )
-        active_obc_mode, cm, cg, entered_obc_0, fired_tc_0 = _step_obc_core(
+        active_obc_mode, cm, cg, _, _ = _step_obc_core(
             y,
             0.0,
             initial_jd,
@@ -208,20 +206,9 @@ def _init_uncoupled_step0(
             init_ev,
             init_speed,
             init_onboard,
+            (sensor_config[8], rw_enabled, mtq_enabled, runtime.thruster_enabled),
         )
         check_obc_inputs(obc_runtime, obc_work, int(init_state), 0.0, orbit_rt)
-        # The OBC's masks go on before the ADCS state machine steps, so the
-        # ADCS mode masks applied below take precedence (as in C++ and Rust).
-        if entered_obc_0 >= 0:
-            apply_hw_mask(obc_runtime.state_sensor_mask[entered_obc_0], sensor_config[8])
-            apply_hw_mask(obc_runtime.state_rw_mask[entered_obc_0], rw_enabled)
-            apply_hw_mask(obc_runtime.state_mtq_mask[entered_obc_0], mtq_enabled)
-            apply_hw_mask(obc_runtime.state_thruster_mask[entered_obc_0], runtime.thruster_enabled)
-        if fired_tc_0 >= 0:
-            apply_hw_mask(obc_runtime.tc_trans_sensor_mask[fired_tc_0], sensor_config[8])
-            apply_hw_mask(obc_runtime.tc_trans_rw_mask[fired_tc_0], rw_enabled)
-            apply_hw_mask(obc_runtime.tc_trans_mtq_mask[fired_tc_0], mtq_enabled)
-            apply_hw_mask(obc_runtime.tc_trans_thruster_mask[fired_tc_0], runtime.thruster_enabled)
         pending_cmd_mode, pending_cmd_goal = _merge_adcs_command(
             pending_cmd_mode, pending_cmd_goal, cm, cg
         )

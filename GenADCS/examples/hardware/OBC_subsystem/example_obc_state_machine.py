@@ -25,6 +25,7 @@ from GenADCS import (
     IGRF14,
     KeplerianOrbitalPropagator,
     Magnetorquer,
+    OnboardInputs,
     OrbitalSolver,
     OrbitalState,
     RK4AttitudePropagator,
@@ -331,6 +332,9 @@ def main(show: bool = True) -> None:
             obc_mode=True,
             adcs_mode=True,
             adcs_goal=True,
+        ),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
         ),
     )
     elapsed = perf_counter() - start

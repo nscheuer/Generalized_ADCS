@@ -45,6 +45,7 @@ from GenADCS import (
     Earth,
     Environment,
     KeplerianOrbitalPropagator,
+    OnboardInputs,
     OrbitalSolver,
     OrbitalState,
     ResultsFormat,
@@ -220,12 +221,13 @@ def _solver(name: str, tf: float) -> Any:
 def _run(
     adcs: ADCSSubsystem, state: State, tf: float, backend: str, solver: str = "rk4", seed: int = 3
 ) -> dict:
-    return simulate(
+    result = simulate(
         Satellite(SatelliteGeometry(4.0, np.diag([0.035, 0.035, 0.008]), []), adcs),
         Environment(planetary_body=Earth(), magnetic_field=IGRF14(), ephemeris=DE421()),
         DynamicsConfig(forces=[], torques=[]),
         state,
         _solver(solver, tf),
+        onboard_inputs=OnboardInputs(orbit="ideal"),
         backend=backend,
         seed=seed,
         resultsformat=ResultsFormat(
@@ -239,7 +241,8 @@ def _run(
             coarse_sun_sensor_reading=True,
             coarse_sun_sensor_clean=True,
         ),
-    ).satellites["sat_000"].fields
+    )
+    return result.satellites["sat_000"].fields
 
 
 def _covariances(fields: dict) -> np.ndarray:

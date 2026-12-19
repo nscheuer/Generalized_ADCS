@@ -17,6 +17,7 @@ from GenADCS import (
     DynamicsConfig,
     Environment,
     Magnetorquer,
+    OnboardInputs,
     OrbitalState,
     ReactionWheel,
     ResultsFormat,
@@ -102,6 +103,9 @@ def _first_command(
                 commanded_wheel_torque=True,
                 commanded_magnetic_dipole=True,
                 magnetometer_reading=True,
+            ),
+            onboard_inputs=OnboardInputs(
+                attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
             ),
         )
         .satellites["sat_000"]

@@ -1,5 +1,4 @@
 #include "augmented_process.hpp"
-#include "../../../../helpers/math/matrix_exponential.hpp"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -26,8 +25,12 @@ void AugmentedProcess::set_parameters(const Eigen::VectorXd &state) {
     if (!model_.inverse_bus.allFinite())
       throw std::runtime_error("singular estimated inertia during prediction");
   }
-  if (layout_.estimate_residual_dipole)
+  // Estimating the dipole switches its torque on; the simulation sets the
+  // same flag.
+  if (layout_.estimate_residual_dipole) {
+    model_.flags |= kResidualDipole;
     model_.dipole = state.segment<3>(layout_.idx_dipole);
+  }
   if (layout_.estimate_external_torque) {
     model_.flags |= kThruster;
     inputs_.end.segment<3>(14) = known_torque_ + state.segment<3>(layout_.idx_torque);
@@ -45,43 +48,47 @@ std::pair<Eigen::Vector4d, Eigen::Vector3d> AugmentedProcess::predict(const Eige
 Eigen::MatrixXd AugmentedProcess::noise(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
                                         const Eigen::VectorXd &state,
                                         const Eigen::Matrix3d &acceleration_psd,
-                                        const Eigen::VectorXd &aug_psd, double dt,
-                                        Eigen::MatrixXd *transition) {
+                                        const Eigen::VectorXd &aug_psd, double dt) {
   set_parameters(state);
-  const auto [phi, qd] = discrete_noise(q, w, acceleration_psd, model_, inputs_, dt);
   const auto n = 6 + state.size();
   Eigen::MatrixXd noise = Eigen::MatrixXd::Zero(n, n);
-  noise.topLeftCorner<6, 6>() = qd;
+  noise.topLeftCorner<6, 6>() = discrete_noise(q, w, acceleration_psd, model_, inputs_, dt);
   noise.diagonal().tail(state.size()) = aug_psd * dt;
-  if (!transition)
-    return noise;
-
-  transition->setIdentity(n, n);
-  transition->topLeftCorner<6, 6>() = phi;
-  const auto bias_count = layout_.n_bias;
-  if (bias_count == state.size())
-    return noise;
-
-  // Differentiate only the physical parameters. Bias random walks do not
-  // drive angular acceleration. The first six columns use the plain model.
-  Eigen::MatrixXd f = Eigen::MatrixXd::Zero(n, n);
-  f.topLeftCorner<6, 6>() = error_jacobians(q, w, model_, inputs_).first;
-  auto acceleration = [&](const Eigen::VectorXd &parameters) {
-    set_parameters(parameters);
-    return rates(q, w, inputs_.momentum, model_, inputs_, 0.0).first;
-  };
-  for (Eigen::Index j = bias_count; j < state.size(); ++j) {
-    const double delta = 1e-6 * std::max(1.0, std::abs(state[j]));
-    Eigen::VectorXd perturbed = state;
-    perturbed[j] += delta;
-    const Eigen::Vector3d plus = acceleration(perturbed);
-    perturbed[j] = state[j] - delta;
-    const Eigen::Vector3d minus = acceleration(perturbed);
-    f.block<3, 1>(3, 6 + j) = (plus - minus) / (2.0 * delta);
-  }
-  const auto count = state.size() - bias_count;
-  transition->topRightCorner(6, count) =
-      omni::math::matrix_exponential(f * dt).topRightCorner(6, count);
   return noise;
+}
+
+AugmentedProcess::Linearised
+AugmentedProcess::linearise(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                            const Eigen::VectorXd &state, const Eigen::Matrix3d &acceleration_psd,
+                            const Eigen::VectorXd &aug_psd, double dt) {
+  set_parameters(state);
+  const ErrorTransition t = error_transition(q, w, model_, inputs_, dt, layout_, state.size());
+  const auto n = 6 + state.size();
+  Linearised result{t.quaternion, t.rate, Eigen::MatrixXd::Identity(n, n),
+                    Eigen::MatrixXd::Zero(n, n)};
+  result.transition.topLeftCorner<6, 6>() = t.phi;
+  result.transition.topRightCorner(6, state.size()) = t.parameters;
+  const Eigen::Matrix<double, 6, 6> qd =
+      acceleration_noise(q, w, acceleration_psd, model_, inputs_, dt) +
+      held_command_noise(t.gamma, model_);
+  result.noise.topLeftCorner<6, 6>() = qd;
+  result.noise.diagonal().tail(state.size()) = aug_psd * dt;
+  return result;
+}
+
+Eigen::Vector3d AugmentedProcess::acceleration(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                                               const Eigen::VectorXd &state) {
+  set_parameters(state);
+  return rates(q, w, inputs_.momentum, model_, inputs_, 0.0).first;
+}
+
+Eigen::MatrixXd AugmentedProcess::parameter_jacobian(const Eigen::Vector4d &q,
+                                                     const Eigen::Vector3d &w,
+                                                     const Eigen::VectorXd &state) {
+  set_parameters(state);
+  const Eigen::Vector3d wdot = layout_.estimate_inertia
+                                   ? rates(q, w, inputs_.momentum, model_, inputs_, 0.0).first
+                                   : Eigen::Vector3d::Zero();
+  return parameter_rate_jacobian(q, w, wdot, model_, inputs_, 0.0, layout_, state.size());
 }
 } // namespace omni::hardware::estimator

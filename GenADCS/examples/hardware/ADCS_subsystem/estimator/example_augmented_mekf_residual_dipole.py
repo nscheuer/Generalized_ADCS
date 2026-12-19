@@ -30,6 +30,7 @@ def run_example(*, show: bool = True, backend: str = backend):
         Earth,
         Environment,
         IGRF14,
+        OnboardInputs,
         OrbitalState,
         ResultsFormat,
         Satellite,
@@ -86,6 +87,7 @@ def run_example(*, show: bool = True, backend: str = backend):
         state,
         CoupledSolver(CoupledRK4Propagator(1.0), tf=300.0, progress=False),
         backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backend],
+        onboard_inputs=OnboardInputs(orbit="ideal"),
         resultsformat=ResultsFormat(
             estimated_attitude=True,
             estimated_rate=True,

@@ -462,7 +462,7 @@ def estimator_tick(
             live.previous_wheel_momenta[:] = y[
                 layout.BASE_SIZE : layout.BASE_SIZE + p.wheel_commands.size
             ]
-        est_work[TERMINAL] = 1
+        est_work[TERMINAL] = est_idx
         return _unavailable(est_work, changes)
     if status > 0:
         est_work[ACQUIRED] = 1

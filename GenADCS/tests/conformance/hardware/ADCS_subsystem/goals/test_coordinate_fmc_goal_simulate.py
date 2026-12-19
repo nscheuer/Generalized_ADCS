@@ -21,6 +21,7 @@ Two checks:
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS import (
     ADCSSubsystem,
     AttitudeState,
@@ -121,6 +122,9 @@ def tracked_pass(request, earth_orientation):
             satellite_velocity=True,
             goal_attitude=True,
             goal_rate=True,
+        ),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
         ),
     ).satellites["sat_000"]
 

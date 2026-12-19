@@ -19,13 +19,21 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions impor
 from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation import (
     quaternion_to_rotation_vector, rotation_vector_to_quaternion,
 )
+from GenADCS.backends.python.helpers.math.derivatives import quaternion_normalization_jacobian
 from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
     quaternion_error_jacobian,
+    so3_left_jacobian,
     so3_left_jacobian_inverse,
 )
 from .base import AttitudeFilter
 from .direction_updates import update_one as update_direction
-from .process_model import discrete_noise, propagate, substeps
+from .process_model import (
+    acceleration_noise,
+    held_command_noise,
+    propagate_sensitivity,
+    quaternion_error_basis,
+    substeps,
+)
 from .innovation import attitude_nees, innovation_nis, innovation_solve, report_skipped_update
 from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
 
@@ -41,9 +49,35 @@ class AttitudeEKF(AttitudeFilter):
 
 
 @njit(cache=True, nogil=True)
-def _propagate(q, w, dt):
-    # q maps inertial to body, so a body rate w turns it by -w * dt.
-    return normalize_quaternion(multiply(rotation_vector_to_quaternion(-w * dt), q))
+def constant_rate_transition(
+    q: np.ndarray, w: np.ndarray, dt: float
+) -> tuple[np.ndarray, np.ndarray]:
+    r"""``(q+, F)`` of ``q+ = normalize(Exp(-w dt) q)``, ``w+ = w`` in the raw seven-state.
+
+    ``q`` maps inertial to body, so a body rate ``w`` turns it by ``-w dt``.
+    With ``p = Exp(-w dt) q``: ``d q+ / d q = N(p) L(Exp(-w dt))``, where
+    ``N`` is the normalisation Jacobian and ``L`` the left-product matrix;
+    a rate change ``dw`` turns ``q+`` by the left error
+    ``-J_l(-w dt) dt dw`` (``J_l`` the SO(3) left Jacobian), so
+    ``d q+ / d w = -G(q+) J_l(-w dt) dt``; ``d w+ / d w = I``. ``q+`` is
+    put in the hemisphere of ``q``, with ``F``'s quaternion rows.
+    """
+    rotation = -w * dt
+    increment = rotation_vector_to_quaternion(rotation)
+    product = multiply(increment, q)
+    q_next = normalize_quaternion(product)
+    left = np.empty((4, 4))
+    left[0, 0] = increment[0]
+    left[0, 1:4] = -increment[1:4]
+    left[1:4, 0] = increment[1:4]
+    left[1:4, 1:4] = increment[0] * np.eye(3) + _skew(increment[1:4])
+    f = np.eye(7)
+    f[:4, :4] = quaternion_normalization_jacobian(product) @ left
+    f[:4, 4:] = -dt * (quaternion_error_basis(q_next) @ so3_left_jacobian(rotation))
+    if np.dot(q_next, q) < 0.0:
+        q_next = -q_next
+        f[:4] = -f[:4]
+    return q_next, f
 
 
 @njit(cache=True, nogil=True)
@@ -56,28 +90,7 @@ def predict(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     if not np.isfinite(dt) or dt < 0.0:
         raise ValueError("dt must be finite and nonnegative")
-    x = np.empty(7)
-    x[:4], x[4:] = q, w
-    xp = np.empty(7)
-    xp[:4], xp[4:] = _propagate(q, w, dt), w
-    # Differentiate the discrete quaternion/rate transition in the full state.
-    f = np.empty((7, 7))
-    eps = 1e-7
-    for j in range(7):
-        plus, minus = x.copy(), x.copy()
-        plus[j] += eps
-        minus[j] -= eps
-        qp = _propagate(plus[:4], plus[4:], dt)
-        qm = _propagate(minus[:4], minus[4:], dt)
-        if np.dot(qp, xp[:4]) < 0.0:
-            qp = -qp
-        if np.dot(qm, xp[:4]) < 0.0:
-            qm = -qm
-        yp, ym = np.empty(7), np.empty(7)
-        yp[:4], yp[4:] = qp, plus[4:]
-        ym[:4], ym[4:] = qm, minus[4:]
-        f[:, j] = (yp - ym) / (2.0 * eps)
-
+    q_next, f = constant_rate_transition(q, w, dt)
     # Continuous white angular acceleration, integrated in attitude/rate error
     # coordinates then lifted to the four-component quaternion tangent space.
     q6 = np.zeros((6, 6))
@@ -85,13 +98,41 @@ def predict(
     q6[:3, 3:] = -acceleration_psd * (dt**2 / 2.0)
     q6[3:, :3] = q6[:3, 3:]
     q6[3:, 3:] = acceleration_psd * dt
-    lift = np.zeros((7, 6))
-    lift[0, :3] = -0.5 * xp[1:4]
-    lift[1:4, :3] = 0.5 * (xp[0] * np.eye(3) - _skew(xp[1:4]))
-    lift[4:, 3:] = np.eye(3)
-    result = f @ p @ f.T + lift @ q6 @ lift.T
-    result = _tangent_covariance(xp[:4], result)
-    return xp[:4], xp[4:], 0.5 * (result + result.T)
+    result = f @ p @ f.T + _lift(q_next) @ q6 @ _lift(q_next).T
+    result = _tangent_covariance(q_next, result)
+    return q_next, w.copy(), 0.5 * (result + result.T)
+
+
+@njit(cache=True, nogil=True)
+def dynamics_transition(
+    q: np.ndarray,
+    w: np.ndarray,
+    model: tuple[np.ndarray, ...],
+    inputs: tuple[np.ndarray, ...] | None,
+    dt: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    r"""``(q+, w+, F, Gamma)``: the RK4 step and its exact raw seven-state derivative.
+
+    The mean is ``process_model.propagate`` of ``(q / |q|, w)`` with the
+    substep count of the prior rate. ``F = S blkdiag(N(q), I)`` and
+    ``Gamma = d[q+, w+] / du``, where ``S`` is the derivative of the RK4 step
+    (``process_model.propagate_sensitivity``) and ``N`` the normalisation
+    Jacobian. ``q+`` is put in the hemisphere of ``q``.
+    """
+    unit = normalize_quaternion(q)
+    seed = np.zeros((7, 7))
+    seed[:4, :4] = quaternion_normalization_jacobian(q)
+    seed[4:, 4:] = np.eye(3)
+    q_next, w_next, sensitivity = propagate_sensitivity(
+        unit, w, seed, model, inputs, dt, substeps(w, dt), np.zeros(8, dtype=np.int64), 0
+    )
+    f = np.ascontiguousarray(sensitivity[:, :7])
+    gamma = np.ascontiguousarray(sensitivity[:, 7:])
+    if np.dot(q_next, q) < 0.0:
+        q_next = -q_next
+        f[:4] = -f[:4]
+        gamma[:4] = -gamma[:4]
+    return q_next, w_next, f, gamma
 
 
 @njit(cache=True, nogil=True)
@@ -106,44 +147,28 @@ def predict_dynamics(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Propagate with the rigid-body process model.
 
-    The transition is the central difference of the RK4 step in the full
-    seven-state, as in the constant-rate :func:`predict`. The process noise is
-    the Van Loan error-state ``Qd`` plus the held actuator-noise term, lifted
-    to the quaternion tangent space.
+    The transition is the exact derivative of the RK4 step in the full
+    seven-state (:func:`dynamics_transition`). The process noise is the Van
+    Loan error-state acceleration ``Qd``, lifted to the quaternion tangent
+    space, plus the held actuator noise through the exact command columns.
     """
     if not np.isfinite(dt) or dt < 0.0:
         raise ValueError("dt must be finite and nonnegative")
-    x = np.empty(7)
-    x[:4], x[4:] = q, w
-    # Fixed substep count so the central differences see one smooth map.
-    steps = substeps(w, dt)
-    q_next, w_next = propagate(normalize_quaternion(q), w, model, inputs, dt, steps)
-    xp = np.empty(7)
-    xp[:4], xp[4:] = q_next, w_next
-    f = np.empty((7, 7))
-    eps = 1e-7
-    for j in range(7):
-        plus, minus = x.copy(), x.copy()
-        plus[j] += eps
-        minus[j] -= eps
-        qp, wp = propagate(normalize_quaternion(plus[:4]), plus[4:], model, inputs, dt, steps)
-        qm, wm = propagate(normalize_quaternion(minus[:4]), minus[4:], model, inputs, dt, steps)
-        if np.dot(qp, xp[:4]) < 0.0:
-            qp = -qp
-        if np.dot(qm, xp[:4]) < 0.0:
-            qm = -qm
-        yp, ym = np.empty(7), np.empty(7)
-        yp[:4], yp[4:] = qp, wp
-        ym[:4], ym[4:] = qm, wm
-        f[:, j] = (yp - ym) / (2.0 * eps)
-    _, q6 = discrete_noise(normalize_quaternion(q), w, acceleration_psd, model, inputs, dt)
+    q_next, w_next, f, gamma = dynamics_transition(q, w, model, inputs, dt)
+    q6 = acceleration_noise(normalize_quaternion(q), w, acceleration_psd, model, inputs, dt)
+    lift = _lift(q_next)
+    result = f @ p @ f.T + lift @ q6 @ lift.T + held_command_noise(gamma, model)
+    result = _tangent_covariance(q_next, result)
+    return q_next, w_next, 0.5 * (result + result.T)
+
+
+@njit(cache=True, nogil=True)
+def _lift(q: np.ndarray) -> np.ndarray:
+    """``G(q)``: left attitude error to the quaternion tangent space."""
     lift = np.zeros((7, 6))
-    lift[0, :3] = -0.5 * xp[1:4]
-    lift[1:4, :3] = 0.5 * (xp[0] * np.eye(3) - _skew(xp[1:4]))
+    lift[:4, :3] = quaternion_error_basis(q)
     lift[4:, 3:] = np.eye(3)
-    result = f @ p @ f.T + lift @ q6 @ lift.T
-    result = _tangent_covariance(xp[:4], result)
-    return xp[:4], xp[4:], 0.5 * (result + result.T)
+    return lift
 
 
 @njit(cache=True, nogil=True)
@@ -152,7 +177,7 @@ def _skew(v):
 
 
 @njit(cache=True, nogil=True)
-def _tangent_covariance(q, p):
+def _tangent_covariance(q: np.ndarray, p: np.ndarray) -> np.ndarray:
     projection = np.eye(7)
     projection[:4, :4] -= np.outer(q, q)
     result = projection @ p @ projection.T

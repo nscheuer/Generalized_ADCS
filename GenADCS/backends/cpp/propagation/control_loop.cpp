@@ -141,6 +141,25 @@ std::string unavailable_signal(const omni::hardware::obc::OBCRuntime &rules, dou
   return signal.empty() ? "condition input" : signal;
 }
 
+void apply_obc_masks(ControlLoopContext &ctx, int state_id, int tc_idx = -1) {
+  const auto &rt = ctx.obc_rt;
+  const auto state = static_cast<std::size_t>(state_id);
+  if (state < rt.state_sensor_mask.size()) {
+    omni::hardware::apply_hw_mask(rt.state_sensor_mask[state], ctx.sensor_enabled);
+    omni::hardware::apply_hw_mask(rt.state_rw_mask[state], ctx.rw_enabled);
+    omni::hardware::apply_hw_mask(rt.state_mtq_mask[state], ctx.mtq_enabled);
+    omni::hardware::apply_hw_mask(rt.state_thruster_mask[state], ctx.thruster_enabled);
+  }
+  // A command overrides its destination mode only for the devices it names.
+  const auto tc = static_cast<std::size_t>(tc_idx);
+  if (tc < rt.tc_trans_sensor_mask.size()) {
+    omni::hardware::apply_hw_mask(rt.tc_trans_sensor_mask[tc], ctx.sensor_enabled);
+    omni::hardware::apply_hw_mask(rt.tc_trans_rw_mask[tc], ctx.rw_enabled);
+    omni::hardware::apply_hw_mask(rt.tc_trans_mtq_mask[tc], ctx.mtq_enabled);
+    omni::hardware::apply_hw_mask(rt.tc_trans_thruster_mask[tc], ctx.thruster_enabled);
+  }
+}
+
 // The OBC uses the last completed update (or the initial mode's prior).
 // Preserve unknown signals for condition logic, including negation and timers.
 auto decide_obc(ControlLoopContext &ctx, const Vector &y, const Runtime &runtime,
@@ -207,47 +226,18 @@ auto decide_obc(ControlLoopContext &ctx, const Vector &y, const Runtime &runtime
     }
   }
   ctx.obc_work[obc::ESTIMATOR_FAILED_SLOT] = sampler.estimator_failed() ? 1.0 : 0.0;
-  const auto decision = obc::step_obc_core(state, time, jd, dt * ctx.obc_every, rules, ctx.obc_work,
-                                           ace, trace, eclipse, rate_err, sun[0], sun[1], sun[2],
-                                           valid, obc::rate_norm(rate[0], rate[1], rate[2]));
+  const auto [mode, command, target, entered, tc] = obc::step_obc_core(
+      state, time, jd, dt * ctx.obc_every, rules, ctx.obc_work, ace, trace, eclipse, rate_err,
+      sun[0], sun[1], sun[2], valid, obc::rate_norm(rate[0], rate[1], rate[2]),
+      [&ctx](int destination, int index) { apply_obc_masks(ctx, destination, index); });
   const double missing = ctx.obc_work[obc::UNAVAILABLE_SLOT];
   if (policy && !policy->inhibit && missing != 0.0)
     policy->missing(time, "OBC", mode_name(rules.mode_names, ctx.active_obc_mode),
                     "unavailable " + unavailable_signal(rules, missing));
-  return decision;
-}
-
-void apply_obc_state_masks(
-    int state_id, const omni::hardware::obc::OBCRuntime &obc_rt,
-    std::vector<bool> &sensor_enabled, std::vector<bool> &rw_enabled,
-    std::vector<bool> &mtq_enabled, std::vector<bool> &thruster_enabled) {
-  if (state_id < 0 || static_cast<std::size_t>(state_id) >=
-                          obc_rt.state_sensor_mask.size()) {
-    return;
-  }
-  const auto idx = static_cast<std::size_t>(state_id);
-  omni::hardware::apply_hw_mask(obc_rt.state_sensor_mask[idx], sensor_enabled);
-  omni::hardware::apply_hw_mask(obc_rt.state_rw_mask[idx], rw_enabled);
-  omni::hardware::apply_hw_mask(obc_rt.state_mtq_mask[idx], mtq_enabled);
-  omni::hardware::apply_hw_mask(obc_rt.state_thruster_mask[idx],
-                                thruster_enabled);
-}
-
-void apply_obc_tc_masks(
-    int tc_idx, const omni::hardware::obc::OBCRuntime &obc_rt,
-    std::vector<bool> &sensor_enabled, std::vector<bool> &rw_enabled,
-    std::vector<bool> &mtq_enabled, std::vector<bool> &thruster_enabled) {
-  if (tc_idx < 0 || static_cast<std::size_t>(tc_idx) >=
-                        obc_rt.tc_trans_sensor_mask.size()) {
-    return;
-  }
-  const auto idx = static_cast<std::size_t>(tc_idx);
-  omni::hardware::apply_hw_mask(obc_rt.tc_trans_sensor_mask[idx],
-                                sensor_enabled);
-  omni::hardware::apply_hw_mask(obc_rt.tc_trans_rw_mask[idx], rw_enabled);
-  omni::hardware::apply_hw_mask(obc_rt.tc_trans_mtq_mask[idx], mtq_enabled);
-  omni::hardware::apply_hw_mask(obc_rt.tc_trans_thruster_mask[idx],
-                                thruster_enabled);
+  // Telecommands have already applied their masks in arrival order.
+  if (entered >= 0 && tc < 0)
+    apply_obc_masks(ctx, entered);
+  return std::make_tuple(mode, command, target, entered >= 0);
 }
 
 void apply_adcs_mode_masks(
@@ -360,8 +350,7 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
     const int init_state = active_obc_mode;
     pending_cmd_mode = obc_rt.state_adcs_mode[static_cast<std::size_t>(init_state)];
     pending_cmd_goal = obc_rt.state_adcs_goal[static_cast<std::size_t>(init_state)];
-    apply_obc_state_masks(init_state, obc_rt, sensor_enabled, rw_enabled,
-                          mtq_enabled, thruster_enabled);
+    apply_obc_masks(*this, init_state);
     // t=0 runs the same order as every later tick: the OBC (and its masks),
     // then the ADCS state machine (and its masks), then the sensors and the
     // controller. Preview the goal and estimator together, without loading a
@@ -399,18 +388,11 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt,
     }
     if (!init_ev)
       init_rate.setConstant(std::numeric_limits<double>::quiet_NaN());
-    const auto [st, cm, cg, entered_state, fired_tc_idx] =
+    const auto [st, cm, cg, entered] =
         decide_obc(*this, y, runtime, sampler, 0.0, initial_jd, dt, init_goal, init_has_estimator,
                    init_ev, init_ev, init_q, init_rate, init_cov);
     active_obc_mode = st;
-    if (entered_state >= 0) {
-      apply_obc_state_masks(entered_state, obc_rt, sensor_enabled, rw_enabled,
-                            mtq_enabled, thruster_enabled);
-    }
-    if (fired_tc_idx >= 0) {
-      apply_obc_tc_masks(fired_tc_idx, obc_rt, sensor_enabled, rw_enabled,
-                         mtq_enabled, thruster_enabled);
-    }
+    (void)entered;
     omni::hardware::obc::merge_adcs_command(pending_cmd_mode, pending_cmd_goal,
                                             cm, cg);
     hw_dirty = true;
@@ -603,21 +585,12 @@ bool ControlLoopContext::on_step_pre_record(
     const double trace = sampler.has_estimator() && sampler.estimator_valid()
                              ? sampler.estimate().covariance.trace()
                              : std::numeric_limits<double>::quiet_NaN();
-    const auto [st, cm, cg, entered_state, fired_tc_idx] =
+    const auto [st, cm, cg, entered] =
         decide_obc(*this, y, runtime, sampler, elapsed_now, epoch_now, dt, active_adcs_goal,
                    sampler.has_estimator(), sampler.estimator_valid(), sampler.rate_available(), q,
                    rate, trace);
     active_obc_mode = st;
-    if (entered_state >= 0) {
-      apply_obc_state_masks(entered_state, obc_rt, sensor_enabled, rw_enabled,
-                            mtq_enabled, thruster_enabled);
-      hw_dirty = true;
-    }
-    if (fired_tc_idx >= 0) {
-      apply_obc_tc_masks(fired_tc_idx, obc_rt, sensor_enabled, rw_enabled,
-                         mtq_enabled, thruster_enabled);
-      hw_dirty = true;
-    }
+    hw_dirty = entered;
     omni::hardware::obc::merge_adcs_command(pending_cmd_mode, pending_cmd_goal,
                                             cm, cg);
   }

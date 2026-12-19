@@ -11,6 +11,7 @@ from GenADCS.backends.python.dynamics import (
     LunisolarForceModel,
     ProjectedAreaDragForceModel,
     ProjectedAreaSRPForceModel,
+    ProjectedAreaSRPTorqueModel,
 )
 
 
@@ -58,6 +59,56 @@ def test_srp_requires_builtin_ephemeris(propagation_backend: SimpleNamespace) ->
 
     for api in (g, propagation_backend.environment):
         prepare(satellite, g.Environment(ephemeris=api.DE421()), srp)
+
+
+@pytest.mark.parametrize("lit", [True, False])
+def test_srp_recording_with_backend_ephemeris(
+    propagation_backend: SimpleNamespace, lit: bool
+) -> None:
+    """Use the selected backend's DE421 with the shared force and torque recorder."""
+    ephemeris = propagation_backend.environment.DE421
+    # At this epoch the Sun is in the -Y, -Z half spaces. The panel faces -Z.
+    position = np.array([0.0, -7e6 if lit else 7e6, 0.0])
+    arm = (0.2, 0.0, 0.0)
+    panel = g.SatellitePanel(arm, (np.pi, 0.0, 0.0), (1.0, 1.0))
+    geometry = g.SatelliteGeometry(2.0, np.eye(3), panels=[panel])
+    state = g.State(
+        g.AttitudeState(np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3)),
+        g.OrbitalState.from_cartesian(position, (7500.0, 0.0, 0.0), 2_461_000.5),
+    )
+    result = g.simulate(
+        g.Satellite(geometry),
+        g.Environment(ephemeris=ephemeris()),
+        g.DynamicsConfig(
+            forces=[ProjectedAreaSRPForceModel(geometry)],
+            torques=[ProjectedAreaSRPTorqueModel(geometry)],
+        ),
+        state,
+        g.CoupledSolver(g.CoupledRK4Propagator(0.25), tf=0.25, progress=False),
+        backend={"cpp": "C", "rust": "Rust", "python": "Python"}[propagation_backend.name],
+        resultsformat=g.ResultsFormat(
+            N=1, relative_sun_vector=True, solar_radiation_force=True, solar_radiation_torque=True
+        ),
+    )
+    fields = result.satellites["sat_000"].fields
+    sun = np.asarray(fields["relative_sun_vector"][0], dtype=np.float64)
+    shadow = ephemeris.eclipse_state(
+        spacecraft_position_m=position,
+        sun_position_m=sun + position,
+        occulting_body_radius_m=6_378_137.0,
+        sun_radius_m=695_700_000.0,
+    )
+    assert shadow == (float(lit), not lit, False)
+    # Initially the axes coincide. One square metre absorbs all incident light.
+    distance = float(np.linalg.norm(sun))
+    ray = sun / distance
+    pressure = (1361.0 / 299_792_458.0) * (149_597_870_700.0 / distance) ** 2
+    force = pressure * ray[2] * ray if lit else np.zeros(3)
+    assert ray[2] < 0
+    np.testing.assert_allclose(fields["solar_radiation_force"][0], force, rtol=1e-11)
+    np.testing.assert_allclose(
+        fields["solar_radiation_torque"][0], np.cross(arm, force), rtol=1e-11
+    )
 
 
 def test_lunisolar_checks_both_ephemerides(

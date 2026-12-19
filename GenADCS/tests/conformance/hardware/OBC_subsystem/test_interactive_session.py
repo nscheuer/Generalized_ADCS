@@ -1,14 +1,27 @@
 """Live arrivals use the same OBC, ADCS and fault monitor clocks as scheduled ones."""
 
 from enum import Enum
+from typing import Any
 
 import numpy as np
 import pytest
 
 from GenADCS import (
-    ADCSSubsystem, AttitudeState, DynamicsConfig, Environment, Gyroscope, OrbitalState,
-    QuaternionGoal, ResultsFormat, Satellite, SatelliteGeometry, SimulationResult,
-    SimulationSession, State, simulate,
+    ADCSSubsystem,
+    AttitudeState,
+    DynamicsConfig,
+    Environment,
+    Gyroscope,
+    OnboardInputs,
+    OrbitalState,
+    QuaternionGoal,
+    ResultsFormat,
+    Satellite,
+    SatelliteGeometry,
+    SimulationResult,
+    SimulationSession,
+    State,
+    simulate,
 )
 from GenADCS.backends.python.hardware import (
     ADCSMode, ADCSStateMachine, AngularRateMonitor, FDIR, Mode, OBCStateMachine,
@@ -22,7 +35,9 @@ from .test_decimal_schedule import _solver
 from .test_obc_command_paths import BACKENDS, DT, GOAL_A, GOAL_B, IDENTITY, TF
 
 
-def _inputs(backend, path="rk4", *, obc=None, tf=TF):
+def _inputs(
+    backend: str, path: str = "rk4", *, obc: OBCSubsystem | None = None, tf: float = TF
+) -> dict[str, Any]:
     gyro = Gyroscope(np.zeros(3), IDENTITY, IDENTITY, 1.0, np.eye(3) * 1e-8, np.zeros(3))
     adcs = ADCSSubsystem(
         N=3, sensors=[gyro],
@@ -131,11 +146,13 @@ def test_ties_keep_both_schedules_first_then_submission_order(backend):
 
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("tf", [0.5, TF])
-def test_rate_fault_preempts_zero_time_command(backend, tf):
+def test_rate_fault_preempts_zero_time_command(backend: str, tf: float) -> None:
     mission = OBCStateMachine("idle", [Mode("idle"), Mode("safe")],
                               [Transition("idle", "safe", Telecommand("GO"))])
     obc = OBCSubsystem(mission, N=4, fdir=FDIR([AngularRateMonitor(0.05)], "safe"))
-    with SimulationSession(**_inputs(backend, obc=obc, tf=tf)) as session:
+    with SimulationSession(
+        **_inputs(backend, obc=obc, tf=tf), onboard_inputs=OnboardInputs(angular_rate="ideal")
+    ) as session:
         session.send_command("GO")
         result = session.finish()
     np.testing.assert_array_equal(result.satellites["sat_000"].obc_mode, 1)

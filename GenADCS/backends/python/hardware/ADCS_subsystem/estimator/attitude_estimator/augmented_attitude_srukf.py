@@ -53,7 +53,7 @@ from .augmented_attitude_ukf import (
     _state_deviations_augmented,
     _ungated_direction_measurement,
 )
-from .innovation import report_skipped_update
+from .innovation import report_skipped_update, whiten_in_place
 from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
 
 
@@ -136,7 +136,7 @@ def _predict_sqrt_augmented(
     if dynamics is None:
         noise = _build_process_noise_augmented(acceleration_psd, aug_psd, dt)
     else:
-        _, noise = augmented_process.process_noise(
+        noise = augmented_process.process_noise(
             q, w, aug_state, aug_meta, acceleration_psd, aug_psd, dynamics[0], dynamics[1], dt
         )
 
@@ -477,7 +477,8 @@ def _step_augmented_srukf(
                 )
             if flags & log_fields.LOG_NIS:
                 # The accepted lower factor already passed the scaled pivot test.
-                whitened = np.linalg.solve(s_z, residual)
+                whitened = residual.copy()
+                whiten_in_place(s_z, whitened)
                 diagnostics[log_fields.NIS] = np.dot(whitened, whitened)
             innovation = s_z @ s_z.T if flags & log_fields.LOG_INNOVATION_COV else s_z
             _record_measurement_diagnostics(

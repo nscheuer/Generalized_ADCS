@@ -30,6 +30,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS import (
     ADCSSubsystem,
     AttitudeSolver,
@@ -201,6 +202,9 @@ def _run(case: str, solver_name: str, backend: str) -> dict[str, np.ndarray]:
             goal_attitude=True,
             goal_rate=True,
             reference_torque=True,
+        ),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
         ),
     ).satellites["sat_000"]
     fields = {name: np.asarray(value, dtype=np.float64) for name, value in result.fields.items()}
@@ -470,13 +474,29 @@ def test_velocity_goal_uses_configured_mu(backend: str, path: str) -> None:
     fmt = ResultsFormat(goal_rate=True)
     if path == "constellation":
         result = simulate_constellation(
-            [satellite], environment, DynamicsConfig(), [state], _solver("rk4"),
-            backend=backend, resultsformat=fmt,
+            [satellite],
+            environment,
+            DynamicsConfig(),
+            [state],
+            _solver("rk4"),
+            backend=backend,
+            resultsformat=fmt,
+            onboard_inputs=OnboardInputs(
+                attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
+            ),
         )
     else:
         result = simulate(
-            satellite, environment, DynamicsConfig(), state, _solver(path),
-            backend=backend, resultsformat=fmt,
+            satellite,
+            environment,
+            DynamicsConfig(),
+            state,
+            _solver(path),
+            backend=backend,
+            resultsformat=fmt,
+            onboard_inputs=OnboardInputs(
+                attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
+            ),
         )
     rate = result.satellites["sat_000"].fields["goal_rate"][0]
     assert np.linalg.norm(rate) == pytest.approx(mu / RADIUS**2 / speed, rel=1e-10, abs=0.0)

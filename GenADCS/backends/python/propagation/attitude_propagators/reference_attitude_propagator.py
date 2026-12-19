@@ -20,6 +20,11 @@ if TYPE_CHECKING:
         RuntimeParameters,
     )
 
+if TYPE_CHECKING:
+    from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
+        RuntimeParameters,
+    )
+
 _MODES = {"nadir": 0, "nadir-pointing": 0, "along-track": 1, "sun": 2, "sun-pointing": 2}
 
 
