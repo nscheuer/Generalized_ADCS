@@ -3,7 +3,7 @@ requires = ["maturin>=1.5,<2.0"]
 build-backend = "maturin"
 
 [project]
-name = "adcs-omni-rust-magnetic-field"
+name = "genadcs-rust-magnetic-field"
 dynamic = ["version"]
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.26"]
@@ -13,8 +13,8 @@ manifest-path = "Cargo.toml"
 python-source = "../../../../../"
 module-name = "GenADCS.backends.rust.environment.magnetic_field_model._magnetic_field_model"
 include = [
-  { path = "../../../../kernels/environment/magnetic_field_model/igrf14/IGRF14.shc", format = ["sdist", "wheel"] },
-  { path = "../../../../kernels/environment/magnetic_field_model/chaos8/CHAOS-8.7_core.shc", format = ["sdist", "wheel"] },
-  { path = "../../../../kernels/environment/magnetic_field_model/chaos8/CHAOS-8.7_static.shc", format = ["sdist", "wheel"] },
+  { path = "GenADCS/kernels/environment/magnetic_field_model/igrf14/IGRF14.shc", format = ["sdist", "wheel"] },
+  { path = "GenADCS/kernels/environment/magnetic_field_model/chaos8/CHAOS-8.7_core.shc", format = ["sdist", "wheel"] },
+  { path = "GenADCS/kernels/environment/magnetic_field_model/chaos8/CHAOS-8.7_static.shc", format = ["sdist", "wheel"] },
 ]
 features = ["python-extension"]
