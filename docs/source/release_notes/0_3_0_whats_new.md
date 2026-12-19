@@ -41,6 +41,7 @@ A result from 3.0 can differ from the same setup on 0.2.2 or on an earlier 3.0 b
 - **Epoch.** `OrbitalState.julian_date` is a UTC Julian date. Body positions from `OrbitalState.sun_position`, `moon_position` and `body_position` are in metres at the TDB epoch (#301).
 - **Result files.** Replay now requires run configuration version 4. Every run records the selected onboard inputs and each filter's hardware model, including inherited defaults. Earlier configurations (versions 1–3) raise an unsupported-version error on replay. Recorded samples remain readable in the same HDF5 containers, schema 5 for simulations and schema 6 for ensembles.
 - **Native keyword names.** The C++ and Rust bindings take the Python backend's parameter names as keywords. C++ bindings that showed `arg0`-style names now accept keywords. 101 Rust functions and methods changed their keyword names to match (for example `v` to `vector_i`, `jd` to `utc_jd`, `density_kg_m3` to `density`); a call that used an old Rust keyword raises `TypeError`. Positional calls are unchanged (#635).
+- **Rust sensor calls (3.0 series).** The Rust `Sensor` takes the keyword-only `owner`, which names the sensor in bias-model size errors as in Python (it raised `TypeError` before). The Rust `scalar_sun_measurement` kernel takes `earthshine=0.0`, added before bias, noise and clamping, and accepts a one-element `noise_draw` array as the Python kernel does as well as a number (#934).
 
 ### Constants (3.0 series)
 
