@@ -171,3 +171,19 @@ def test_reject_unsupported_third_mode_level_before_execution(backend: str) -> N
     )
     with pytest.raises(ValueError, match=r"two mode levels.*run\.mission\.inhibit"):
         _modes(backend, obc)
+
+
+@pytest.mark.parametrize("unknown", ["trakc", "mission.*", "*"])
+@pytest.mark.parametrize("include_valid", [False, True])
+def test_rejects_unmatched_monitor_mode(backend: str, unknown: str, include_valid: bool) -> None:
+    scope = ("mission.track", unknown) if include_valid else (unknown,)
+    obc = OBCSubsystem(
+        state_machine=StateMachine(
+            initial="mission.track",
+            modes=[Mode("mission", submodes=[Mode("track")]), Mode("safe")],
+        ),
+        fdir=FDIR([ACEMonitor(0.1, modes=scope)], safe_mode="safe"),
+    )
+    with pytest.raises(ValueError, match="ACEMonitor.modes") as exc:
+        _modes(backend, obc)
+    assert unknown in str(exc.value)

@@ -69,6 +69,39 @@ struct LineOfSight {
   double sin_elevation = 0.0;
 };
 
+// Convert a moving Earth-fixed aim direction into a sightline and its inertial rate.
+LineOfSight fmc_aim(const Vector3 &position, const Vector3 &velocity, const Vector3 &aim_unit,
+                    const Vector3 &aim_unit_dot, double height_m) {
+  LineOfSight result;
+  const Vector3 earth_rate(0.0, 0.0, kEarthRotationRateRadPerS);
+  // Add geodetic height along the local vertical at the new surface point.
+  const Vector3 gradient = wgs84_metric(aim_unit);
+  const Vector3 gradient_dot = wgs84_metric(aim_unit_dot);
+  const double quadric = aim_unit.dot(gradient);
+  const double radius = kWgs84SemiMajorM / std::sqrt(quadric);
+  const double radius_dot = -radius * aim_unit_dot.dot(gradient) / quadric;
+  const auto [normal, normal_dot] = detail::unit_rate(gradient, gradient_dot);
+  const Vector3 aim = radius * aim_unit + height_m * normal;
+  const Vector3 aim_dot = radius_dot * aim_unit + radius * aim_unit_dot + height_m * normal_dot;
+
+  // Line of sight, off-nadir angle and elevation at the aim point. The
+  //    spacecraft moves at v - w x r in Earth-fixed axes, and the Earth-fixed
+  //    line of sight turns with the Earth in the inertial frame.
+  const Vector3 relative = aim - position;
+  const double distance = relative.norm();
+  if (distance == 0.0) {
+    return result;
+  }
+  result.cos_off_nadir = -relative.dot(position) / (distance * position.norm());
+  result.sin_elevation = -relative.dot(normal) / distance;
+  const auto [direction, fixed_rate] =
+      detail::unit_rate(relative, aim_dot - velocity + earth_rate.cross(position));
+  result.direction = direction;
+  result.rate = fixed_rate + earth_rate.cross(direction);
+  result.valid = true;
+  return result;
+}
+
 // Forward-motion-compensation line of sight and its rate for one state.
 //
 // position and velocity are in an inertial frame whose axes coincide with the
@@ -84,6 +117,27 @@ LineOfSight fmc_line_of_sight(const Vector3 &position, const Vector3 &velocity,
                               const Vector3 &target_ground, double height_m, double mu,
                               double fmc_level, double offset_guess) {
   LineOfSight result;
+  // The ground longitude of a circular equatorial orbit drifts uniformly.
+  // Avoid subtracting two large phase advances near synchronous motion.
+  const double radius = position.norm();
+  constexpr double tol = 32.0 * std::numeric_limits<double>::epsilon();
+  if (std::abs(position[2]) <= tol * radius) {
+    const double motion =
+        std::copysign(std::sqrt(mu / (radius * radius * radius)), position.cross(velocity)[2]);
+    const Vector3 circular = motion * Vector3(-position[1], position[0], 0.0);
+    if ((velocity - circular).norm() <= tol * std::abs(motion) * radius) {
+      const double drift = motion - kEarthRotationRateRadPerS;
+      if (std::abs(drift) <= tol * kEarthRotationRateRadPerS)
+        return result; // A stationary ground track has no unique closest pass.
+      const double phase =
+          std::atan2(target_ground[0] * position[1] - target_ground[1] * position[0],
+                     target_ground[0] * position[0] + target_ground[1] * position[1]);
+      const Vector3 aim = rotate_about_z(target_ground.normalized(), phase / fmc_level);
+      const Vector3 aim_dot = (drift / fmc_level) * Vector3(-aim[1], aim[0], 0.0);
+      return fmc_aim(position, velocity, aim, aim_dot, height_m);
+    }
+  }
+
   // 1. Newton on the squared chord between two WGS84 surface points.
   double offset = offset_guess;
   bool converged = false;
@@ -166,32 +220,7 @@ LineOfSight fmc_line_of_sight(const Vector3 &position, const Vector3 &velocity,
       detail::unit_rate(cos_arc * target_unit + axis.cross(target_unit) + axis * along,
                         cos_arc_dot * target_unit + axis_dot.cross(target_unit) + axis_dot * along +
                             axis * along_dot);
-  // Add geodetic height along the local vertical at the new surface point.
-  const Vector3 gradient = wgs84_metric(aim_unit);
-  const Vector3 gradient_dot = wgs84_metric(aim_unit_dot);
-  const double quadric = aim_unit.dot(gradient);
-  const double radius = kWgs84SemiMajorM / std::sqrt(quadric);
-  const double radius_dot = -radius * aim_unit_dot.dot(gradient) / quadric;
-  const auto [normal, normal_dot] = detail::unit_rate(gradient, gradient_dot);
-  const Vector3 aim = radius * aim_unit + height_m * normal;
-  const Vector3 aim_dot = radius_dot * aim_unit + radius * aim_unit_dot + height_m * normal_dot;
-
-  // 4. Line of sight, off-nadir angle and elevation at the aim point. The
-  //    spacecraft moves at v - w x r in Earth-fixed axes, and the Earth-fixed
-  //    line of sight turns with the Earth in the inertial frame.
-  const Vector3 relative = aim - position;
-  const double distance = relative.norm();
-  if (distance == 0.0) {
-    return result;
-  }
-  result.cos_off_nadir = -relative.dot(position) / (distance * position.norm());
-  result.sin_elevation = -relative.dot(normal) / distance;
-  const auto [direction, fixed_rate] =
-      detail::unit_rate(relative, aim_dot - velocity + earth_rate.cross(position));
-  result.direction = direction;
-  result.rate = fixed_rate + earth_rate.cross(direction);
-  result.valid = true;
-  return result;
+  return fmc_aim(position, velocity, aim_unit, aim_unit_dot, height_m);
 }
 
 } // namespace

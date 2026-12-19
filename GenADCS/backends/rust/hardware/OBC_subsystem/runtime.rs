@@ -36,7 +36,7 @@ fn check_condition_stack(ops: &[i64]) -> Result<(), String> {
         }
         match kind {
             COND_AND | COND_OR => depth -= 1,
-            COND_NOT | COND_HOLD_FOR => {}
+            COND_NOT | COND_UNAVAILABLE | COND_HOLD_FOR => {}
             _ => {
                 depth += 1;
                 if depth > CONDITION_STACK_SIZE {
@@ -198,6 +198,7 @@ pub struct ConditionProgram {
 #[derive(Clone, Debug)]
 pub struct OBCRuntime {
     pub enabled: bool,
+    pub reference_radius_m: f64,
     pub initial_state: usize,
     pub n_states: usize,
     pub rw_max_momentum: Vec<f64>,
@@ -214,6 +215,7 @@ pub struct OBCRuntime {
 fn disabled_runtime() -> OBCRuntime {
     OBCRuntime {
         enabled: false,
+        reference_radius_m: R_EARTH_M,
         initial_state: 0,
         n_states: 0,
         rw_max_momentum: Vec::new(),
@@ -614,6 +616,10 @@ impl ConditionCompiler {
                 self.visit(&t.trigger, sources, rt)?;
                 emit(rt, COND_NOT, 0.0, -1);
             }
+            Trigger::Unavailable(t) => {
+                self.visit(&t.trigger, sources, rt)?;
+                emit(rt, COND_UNAVAILABLE, 0.0, -1);
+            }
             Trigger::After(t) => {
                 emit(rt, COND_AFTER, t.duration, self.after_timers.len() as i64);
                 self.after_timers.push(Timer {
@@ -961,16 +967,23 @@ fn set_command_timeline(
 }
 
 /// Marks states whose full name, own name or top-level mode is in `names`.
-fn states_named(names: &[String], tree: &ModeTree) -> Vec<bool> {
-    (0..tree.len())
-        .map(|idx| {
+fn states_named(names: &[String], tree: &ModeTree) -> Result<Vec<bool>, String> {
+    let mut marked = vec![false; tree.len()];
+    for name in names {
+        let mut found = false;
+        for (idx, flag) in marked.iter_mut().enumerate() {
             let leaf = tree.modes[idx];
             let root = tree.parents[idx].unwrap_or(leaf);
-            names
-                .iter()
-                .any(|name| [&tree.names[idx], &leaf.name, &root.name].contains(&name))
-        })
-        .collect()
+            if [&tree.names[idx], &leaf.name, &root.name].contains(&name) {
+                *flag = true;
+                found = true;
+            }
+        }
+        if !found {
+            return Err(format!("ACEMonitor.modes contains unknown mode '{name}'"));
+        }
+    }
+    Ok(marked)
 }
 
 /// Fills the monitor table; ACE clocks start at work slot `ace_timer_base`.
@@ -1002,7 +1015,7 @@ fn set_fdir(
                     next_ace_slot += 1;
                 }
                 if let Some(modes) = &m.modes {
-                    scope = states_named(modes, tree);
+                    scope = states_named(modes, tree)?;
                 }
                 (FDIR_ACE, m.max_ace, &m.target_mode)
             }
@@ -1289,6 +1302,14 @@ fn condition(holds: bool, available: bool) -> Decision {
     }
 }
 
+/// Direct measurements whose first sampling opportunity follows this OBC tick.
+#[derive(Clone, Copy, Default)]
+pub struct PendingReadings {
+    pub wheels: bool,
+    pub gyro: bool,
+    pub rate_error: bool, // Gyro pending, but the reference rate is available.
+}
+
 #[allow(clippy::too_many_arguments)]
 fn eval_cond_rpn(
     op_start: usize,
@@ -1305,8 +1326,12 @@ fn eval_cond_rpn(
     sun_pos: [f64; 3],
     est_valid: bool,
     body_rate: f64,
-) -> Decision {
+    pending: PendingReadings,
+) -> (Decision, bool) {
     let mut stack = [Decision::False; CONDITION_STACK_SIZE];
+    // Keep the reason for an unknown separate from its three-valued result.
+    // Only unresolved operands contribute to a strict error.
+    let mut missing = [false; CONDITION_STACK_SIZE];
     let mut sp = 0_usize;
     let mut wheel_norm = 0.0;
     if y.len() > BASE_SIZE {
@@ -1339,18 +1364,18 @@ fn eval_cond_rpn(
         + y[POSITION + 1] * y[POSITION + 1]
         + y[POSITION + 2] * y[POSITION + 2])
         .sqrt();
-    let alt_m = r_norm - R_EARTH_M;
+    let alt_m = r_norm - obc.reference_radius_m;
     for idx in op_start..op_end {
         let kind = obc.conditions.op_kind[idx];
         let param = obc.conditions.op_param[idx];
+        let previous = sp;
         match kind {
-            COND_AND => {
+            COND_AND | COND_OR => {
                 sp -= 1;
-                stack[sp - 1] = stack[sp - 1].min(stack[sp]);
-            }
-            COND_OR => {
-                sp -= 1;
-                stack[sp - 1] = stack[sp - 1].max(stack[sp]);
+                let (a, b) = (stack[sp - 1], stack[sp]);
+                missing[sp - 1] = (a == Decision::Unknown && missing[sp - 1])
+                    || (b == Decision::Unknown && missing[sp]);
+                stack[sp - 1] = if kind == COND_AND { a.min(b) } else { a.max(b) };
             }
             COND_NOT => {
                 stack[sp - 1] = match stack[sp - 1] {
@@ -1358,6 +1383,9 @@ fn eval_cond_rpn(
                     Decision::Unknown => Decision::Unknown,
                     Decision::True => Decision::False,
                 };
+            }
+            COND_UNAVAILABLE => {
+                stack[sp - 1] = condition(stack[sp - 1] == Decision::Unknown, true);
             }
             COND_RATE_BELOW => {
                 stack[sp] = condition(body_rate < param, body_rate >= 0.0);
@@ -1514,8 +1542,17 @@ fn eval_cond_rpn(
                 sp += 1;
             }
         }
+        if sp > previous && stack[previous] == Decision::Unknown {
+            missing[previous] = match kind {
+                COND_WHEEL_ABOVE | COND_WHEEL_BELOW | COND_WHEEL_SAT_ABOVE
+                | COND_WHEEL_SAT_BELOW => !pending.wheels,
+                COND_RATE_ABOVE | COND_RATE_BELOW => !pending.gyro,
+                COND_RATE_ERR_ABOVE | COND_RATE_ERR_BELOW => !pending.rate_error,
+                _ => true,
+            };
+        }
     }
-    stack[0]
+    (stack[0], stack[0] == Decision::Unknown && missing[0])
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1556,6 +1593,7 @@ fn eval_entry_conditions(
             sun_pos,
             est_valid,
             body_rate,
+            PendingReadings::default(),
         );
     }
 }
@@ -1637,6 +1675,7 @@ pub fn step_obc_with_matches(
         sun_pos,
         est_valid,
         body_rate,
+        PendingReadings::default(),
         matches,
         |_, _| {},
     )
@@ -1659,6 +1698,7 @@ pub fn step_obc_with_entries(
     sun_pos: [f64; 3],
     est_valid: bool,
     body_rate: f64,
+    pending: PendingReadings,
     mut matches: Option<&mut [bool]>,
     mut on_entry: impl FnMut(usize, Option<usize>),
 ) -> (usize, i64, i64, i64, i64) {
@@ -1676,7 +1716,7 @@ pub fn step_obc_with_entries(
             let mut missing = false;
             let tripped = match mkind {
                 FDIR_ANGULAR_RATE => {
-                    missing = body_rate.is_nan();
+                    missing = body_rate.is_nan() && !pending.gyro;
                     body_rate > limit
                 }
                 FDIR_WHEEL_SAT => {
@@ -1687,7 +1727,7 @@ pub fn step_obc_with_entries(
                         let n_check = (y.len() - BASE_SIZE).min(obc.rw_max_momentum.len());
                         for j in 0..n_check {
                             let h_max = obc.rw_max_momentum[j];
-                            if h_max <= 0.0 || y[BASE_SIZE + j].is_nan() {
+                            if h_max <= 0.0 || (y[BASE_SIZE + j].is_nan() && !pending.wheels) {
                                 missing = true;
                             } else if (y[BASE_SIZE + j].abs() / h_max) > limit {
                                 hit = true;
@@ -1899,7 +1939,7 @@ pub fn step_obc_with_entries(
         let c_end = obc.conditions.trans_end[state];
         if c_start < c_end {
             for k in c_start..c_end {
-                let decision = eval_cond_rpn(
+                let (decision, missing) = eval_cond_rpn(
                     obc.conditions.trans_op_start[k],
                     obc.conditions.trans_op_end[k],
                     y,
@@ -1914,11 +1954,9 @@ pub fn step_obc_with_entries(
                     sun_pos,
                     est_valid,
                     body_rate,
+                    pending,
                 );
-                if decision == Decision::Unknown
-                    && entered_state < 0
-                    && work[UNAVAILABLE_SLOT] == 0.0
-                {
+                if missing && entered_state < 0 && work[UNAVAILABLE_SLOT] == 0.0 {
                     work[UNAVAILABLE_SLOT] = (k + 1) as f64;
                 }
                 if decision == Decision::True && entered_state < 0 {

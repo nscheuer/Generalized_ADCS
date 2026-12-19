@@ -17,6 +17,8 @@
 #include <limits>
 #include <stdexcept>
 
+#include "correlation.hpp"
+
 namespace omni::hardware::estimator {
 namespace {
 
@@ -117,6 +119,13 @@ cholesky_psd(const Eigen::Matrix<double, N, N> &p) {
             c_mat(j, i) = val;
           }
         }
+      }
+    }
+    if (correlation_is_well_conditioned(c_mat)) {
+      Eigen::LLT<MatN> direct(c_mat);
+      if (direct.info() == Eigen::Success) {
+        const MatN lower = direct.matrixL();
+        return d.asDiagonal() * lower;
       }
     }
     Eigen::SelfAdjointEigenSolver<MatN> es(c_mat);

@@ -49,11 +49,12 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     EstimatorRuntime,
     EstimatorTable,
     FAULT_AGE,
+    TERMINAL,
     HOLD_COMMAND,
     UNAVAILABLE,
     GYRO_VALID,
     build_estimator_table,
-    end_thruster_interval,
+    end_actuator_interval,
     snapshot_thrusters,
     thruster_history,
 )
@@ -82,6 +83,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
 )
 from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
     OBCRuntime,
+    PendingReadings,
     _merge_adcs_command,
     _rate_norm,
     _step_obc_core,
@@ -91,7 +93,11 @@ from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
 )
 from GenADCS.backends.python.hardware.satellite import Satellite
 from GenADCS.backends.shared import _runtime_spec as layout
-from GenADCS.backends.shared._runtime_spec import ESTIMATOR_FAILED_SLOT, UNAVAILABLE_SLOT
+from GenADCS.backends.shared._runtime_spec import (
+    ESTIMATOR_FAILED_SLOT,
+    SENSOR_GYROSCOPE,
+    UNAVAILABLE_SLOT,
+)
 from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
     RuntimeParameters,
     prepare_runtime,
@@ -273,7 +279,9 @@ def prepare_control_loop(
 
         # Guards and FDIR use the controller's assumed capacity. Keep the
         # physical wheels for device masks and momentum saturation.
-        obc_runtime = obc_runtime._replace(rw_max_momentum=ctrl_runtime.wheel_max_momentum)
+        obc_runtime = obc_runtime._replace(
+            rw_max_momentum=ctrl_runtime.wheel_max_momentum, reference_radius_m=runtime.radius
+        )
 
         if _claim_session(member) is not None:
             obc_runtime = obc_runtime._replace(session_times=np.array([0.0, np.inf]))
@@ -435,10 +443,13 @@ def compute_obc_cond_inputs(
     failed: bool = False,
     gyro_valid: bool = False,
     orbit: OrbitRuntime | None = None,
+    before_sampling: bool = False,
+    has_gyro: bool = False,
 ):
     """Resolve OBC comparisons from the selected prior or last completed update."""
     ace_rad = np.nan
     rate_err = np.nan
+    has_goal_rate = False
     cold = estimate_p.size > 0 and estimator_kind in (EST_QUEST, EST_TRIAD, EST_REQUEST)
     est_valid = (
         not unavailable
@@ -457,6 +468,13 @@ def compute_obc_cond_inputs(
         # OBC precedes sampling. Read the prior or previous solution without
         # altering either the state seen by sensors or the interactive log.
         onboard = y.copy()
+        if orbit.wheels.speed.size:
+            # The initial OBC tick precedes acquisition. A partial vector is
+            # insufficient for aggregate wheel conditions and fault monitors.
+            if np.all(np.isfinite(orbit.wheels.momentum)):
+                onboard[13:] = orbit.wheels.momentum
+            else:
+                onboard[13:] = np.nan
         est_valid = est_valid and estimator_kind > 0
         attitude_valid = orbit.sources.ideal_attitude or est_valid
         if orbit.sources.ideal_attitude:
@@ -511,7 +529,8 @@ def compute_obc_cond_inputs(
             if dot_q > 1.0:
                 dot_q = 1.0
             ace_rad = 2.0 * math.acos(dot_q)
-        if obc_runtime.has_rate_err_cond and rate_valid and np.isfinite(w_g_ref[0]):
+        has_goal_rate = obc_runtime.has_rate_err_cond and np.all(np.isfinite(w_g_ref))
+        if has_goal_rate and rate_valid:
             dw0 = rate[0] - w_g_ref[0]
             dw1 = rate[1] - w_g_ref[1]
             dw2 = rate[2] - w_g_ref[2]
@@ -538,6 +557,10 @@ def compute_obc_cond_inputs(
             in_eclipse = in_u or in_p
     if not est_valid:
         cov_trace = np.nan
+    # A determination reads its gyro directly. No startup exemption for a
+    # missing estimator, navigation solution, goal or uninstalled device.
+    gyro = before_sampling and determination and has_gyro and not rate_valid
+    wheels = before_sampling and orbit is not None and orbit.wheels.speed.size > 0
     return (
         ace_rad,
         cov_trace,
@@ -549,6 +572,7 @@ def compute_obc_cond_inputs(
         bool(est_valid),
         body_rate,
         onboard,
+        PendingReadings(wheels, gyro, gyro and bool(has_goal_rate)),
     )
 
 
@@ -564,6 +588,7 @@ def initial_obc_inputs(
     runtime: RuntimeParameters,
     est_rt: EstimatorRuntime,
     est_inherit: int,
+    sensor_config: SensorConfig,
     orbit_rt: OrbitRuntime | None = None,
 ):
     """Preview the goal and estimator together before the first OBC decision.
@@ -587,6 +612,8 @@ def initial_obc_inputs(
         est_rt.rates[idx],
         est_rt.covariances[idx, : n * n].reshape((n, n)),
         orbit=orbit_rt,
+        before_sampling=True,
+        has_gyro=bool(np.any(sensor_config.code == SENSOR_GYROSCOPE)),
     )
 
 
@@ -643,6 +670,7 @@ def init_control_loop_state(
             init_ev,
             init_speed,
             init_onboard,
+            pending,
         ) = initial_obc_inputs(
             obc_runtime,
             adcs_sm_runtime,
@@ -654,6 +682,7 @@ def init_control_loop_state(
             runtime,
             est_rt,
             est_inherit,
+            sensor_config,
             orbit_rt,
         )
         active_obc_mode, cmd_m_0, cmd_g_0, _, _ = _step_obc_core(
@@ -673,6 +702,7 @@ def init_control_loop_state(
             init_ev,
             init_speed,
             init_onboard,
+            pending,
             (sensor_config[8], rw_enabled, mtq_enabled, runtime.thruster_enabled),
         )
         check_obc_inputs(obc_runtime, obc_work, init_obc_state, 0.0, orbit_rt)
@@ -766,6 +796,7 @@ def step_obc_and_sm(
             est_valid,
             body_rate,
             onboard,
+            pending,
         ) = compute_obc_cond_inputs(
             obc_runtime,
             adcs_sm_runtime,
@@ -804,6 +835,7 @@ def step_obc_and_sm(
             est_valid,
             body_rate,
             onboard,
+            pending,
             (sensor_config[8], rw_enabled, mtq_enabled, runtime.thruster_enabled),
         )
         check_obc_inputs(obc_runtime, obc_work, previous_obc_mode, elapsed_s, orbit_rt)
@@ -835,7 +867,18 @@ def step_obc_and_sm(
                 navigation = orbit_rt.x
             elif orbit_rt.sources.selected:
                 navigation = np.full(6, np.nan)
-        end_thruster_interval(thruster_changes, old_thrusters, elapsed_s, y, runtime, navigation)
+        measured = orbit_rt.wheels.speed if orbit_rt is not None else None
+        end_actuator_interval(
+            thruster_changes,
+            old_thrusters,
+            rw_enabled,
+            mtq_enabled,
+            elapsed_s,
+            y,
+            runtime,
+            navigation,
+            measured,
+        )
         sync_actuator_enable(
             rw_enabled,
             mtq_enabled,
@@ -956,9 +999,17 @@ def step_ctrl(
         target = adcs_sm_runtime.goal_kinds[active_adcs_goal] if active_adcs_goal > 0 else GOAL_NONE
         ctrl_q = estimate_q if estimator_kind else y[layout.QUATERNION]
         ctrl_w = estimate_w if estimator_kind else y[layout.RATES]
+        wheel_momentum = y[layout.WHEEL_MOMENTUM]
         inhibit = estimator_kind < 0
+        uses_estimate = True
         if orbit_rt is not None and selected and not independent:
             options = orbit_rt.sources
+            if orbit_rt.wheels.speed.size:
+                wheel_momentum = orbit_rt.wheels.momentum
+            uses_wheels = law in (CTRL_ATTITUDE, CTRL_CUSTOM) or (
+                law in (CTRL_LOVERA, CTRL_WISNIEWSKI, CTRL_WISNIEWSKI_PD)
+                and ctrl_rt.params[ctrl_idx, 1] != 0.0
+            )
             needs_attitude = target not in (GOAL_NONE, GOAL_ANGULAR_RATE) or law == CTRL_CUSTOM
             if options.ideal_attitude:
                 ctrl_q = y[layout.QUATERNION]
@@ -976,8 +1027,18 @@ def step_ctrl(
                 missing = "angular_rate"
             elif orbit_missing and _orbital_goal(target):
                 missing = "orbit"
-            # A numerical failure has its own bounded recovery policy.
-            if est_work is None or not est_work[FAULT_AGE]:
+            elif uses_wheels and not np.all(np.isfinite(wheel_momentum)):
+                missing = "wheel_momentum"
+            # A lost determination affects only feedback that uses it. A
+            # terminal numerical failure keeps its own latched recovery policy.
+            uses_estimate = not options.ideal_rate or (
+                needs_attitude and not options.ideal_attitude
+            )
+            if (
+                est_work is None
+                or not est_work[FAULT_AGE]
+                or (not uses_estimate and not est_work[TERMINAL])
+            ):
                 inhibit = len(missing) > 0
                 if inhibit and options.strict:
                     raise ValueError(
@@ -988,7 +1049,16 @@ def step_ctrl(
                     )
         if inhibit and not independent:
             # Keep applying plant limits and masks during a bounded hold.
-            if changed or estimator_kind != HOLD_COMMAND:
+            if (
+                changed
+                or estimator_kind != HOLD_COMMAND
+                or (
+                    selected
+                    and not uses_estimate
+                    and est_work is not None
+                    and not est_work[TERMINAL]
+                )
+            ):
                 runtime.requested_wheel[:] = 0.0
                 runtime.requested_dipole[:] = 0.0
             apply_plant_limits(runtime)
@@ -1036,7 +1106,7 @@ def step_ctrl(
             ctrl_w,
             q_g,
             w_g,
-            y[layout.WHEEL_MOMENTUM],
+            wheel_momentum,
             reading_row,
             sensor_config,
             ctrl_rt,
@@ -1059,6 +1129,32 @@ def step_ctrl(
         last_ff_w,
         last_ref_torque,
     )
+
+
+@register_jitable
+def allocate_control_logs(
+    rows: int, wheel_count: int, dipole_count: int, has_sm: bool, ctrl_log_flags: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Mode trace and the requested control logs, ``rows`` long (empty when off)."""
+    sm_trace = (
+        np.full((rows, 4), -1, dtype=np.int64) if has_sm else np.empty((0, 4), dtype=np.int64)
+    )
+    ctrl_log = (
+        np.full((rows, 20), np.nan, dtype=np.float64)
+        if (ctrl_log_flags & 31)
+        else np.empty((0, 20), dtype=np.float64)
+    )
+    cmd_wheel_log = (
+        np.full((rows, wheel_count), np.nan, dtype=np.float64)
+        if (ctrl_log_flags & 32)
+        else np.empty((0, 0), dtype=np.float64)
+    )
+    cmd_dipole_log = (
+        np.full((rows, dipole_count), np.nan, dtype=np.float64)
+        if (ctrl_log_flags & 64)
+        else np.empty((0, 0), dtype=np.float64)
+    )
+    return sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log
 
 
 @njit(cache=True, nogil=True)

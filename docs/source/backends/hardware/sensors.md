@@ -65,7 +65,7 @@ Rust backends.
 Sensor classes and `simulate()` manage their own draws. When calling the
 Rust measurement kernels through Python, pass `noise_draw` whenever
 `with_noise=True`. The draw contains independent standard normal samples.
-Use a scalar for a coarse Sun sensor, two components for a fine Sun or
+Use a scalar or a one-element array for a coarse Sun sensor, two components for a fine Sun or
 Earth sensor, three for a gyroscope, accelerometer, magnetometer or star
 tracker, and six for GNSS. The rotation-noise quaternion helper always
 requires a three-component draw. A missing required draw raises `ValueError`.
@@ -338,7 +338,7 @@ the Moon disc (`moon` is the Moon relative to the spacecraft, in metres).
 .. describe:: struct StarCatalogue
 
    Star directions and magnitudes; reads the bundled CDS V/50 file natively
-   (crate ``adcs-omni-rust-star-catalogue``).
+   (crate ``genadcs-rust-star-catalogue``).
 
 .. describe:: struct CoarseSunSensor
 

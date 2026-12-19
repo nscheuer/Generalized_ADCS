@@ -319,6 +319,7 @@ def simulate(
     sensor_every = (
         satellite.adcs.N
         if satellite.adcs.sensors
+        or getattr(flight, "_wheel_speed_config", None) is not None
         or satellite.adcs.estimator is not None
         or satellite.adcs.controller is not None
         or satellite.adcs.state_machine is not None

@@ -13,7 +13,7 @@ using namespace omni::hardware::estimator;
 
 namespace {
 Eigen::Matrix<double, 6, 1> to_inertia_vec6(py::handle value) {
-  auto arr = py::array_t < double, py::array::c_style | py::array::forcecast > ::ensure(value);
+  auto arr = py::array_t<double, py::array::c_style | py::array::forcecast>::ensure(value);
   if (!arr) {
     throw std::invalid_argument("inertia must be a 3x3 symmetric matrix or 6-vector");
   }
@@ -52,7 +52,7 @@ Eigen::Matrix<double, 6, 1> to_inertia_vec6(py::handle value) {
 
 template <int Size>
 Eigen::Matrix<double, Size, 1> to_psd_fixed(py::handle value, const char *name) {
-  auto arr = py::array_t < double, py::array::c_style | py::array::forcecast > ::ensure(value);
+  auto arr = py::array_t<double, py::array::c_style | py::array::forcecast>::ensure(value);
   if (!arr) {
     throw std::invalid_argument(std::string(name) + " must be a scalar, vector, or matrix");
   }
@@ -99,7 +99,7 @@ Eigen::Matrix<double, Size, 1> to_psd_fixed(py::handle value, const char *name) 
 
 void parse_bias_psd(py::handle value, bool &is_scalar, double &scalar_val,
                     Eigen::VectorXd &vec_val) {
-  auto arr = py::array_t < double, py::array::c_style | py::array::forcecast > ::ensure(value);
+  auto arr = py::array_t<double, py::array::c_style | py::array::forcecast>::ensure(value);
   if (!arr) {
     throw std::invalid_argument("sensor_bias_psd must be a scalar, vector, or matrix");
   }
@@ -171,49 +171,58 @@ void bind_estimator_augmented_srukf(py::module_ &m) {
                    psd = a.cast<Eigen::Matrix3d>();
                  }
 
-                 bool bias_is_scalar = true;
-                 double bias_scalar = 0.0;
-                 Eigen::VectorXd bias_vec;
-                 parse_bias_psd(sensor_bias_psd, bias_is_scalar, bias_scalar, bias_vec);
+             bool bias_is_scalar = true;
+             double bias_scalar = 0.0;
+             Eigen::VectorXd bias_vec;
+             parse_bias_psd(sensor_bias_psd, bias_is_scalar, bias_scalar, bias_vec);
 
-                 std::optional<Eigen::Matrix<double, 6, 1>> init_j;
-                 Eigen::Matrix<double, 6, 1> j_psd = Eigen::Matrix<double, 6, 1>::Zero();
-                 if (estimate_inertia) {
-                   if (initial_inertia.is_none()) {
-                     throw std::invalid_argument(
-                         "initial_inertia is required when estimate_inertia=True");
-                   }
-                   init_j = to_inertia_vec6(initial_inertia);
-                   j_psd = to_psd_fixed<6>(inertia_psd, "inertia_psd");
-                 }
+             std::optional<Eigen::Matrix<double, 6, 1>> init_j;
+             Eigen::Matrix<double, 6, 1> j_psd = Eigen::Matrix<double, 6, 1>::Zero();
+             if (estimate_inertia) {
+               if (initial_inertia.is_none()) {
+                 throw std::invalid_argument(
+                     "initial_inertia is required when estimate_inertia=True");
+               }
+               init_j = to_inertia_vec6(initial_inertia);
+               j_psd = to_psd_fixed<6>(inertia_psd, "inertia_psd");
+             }
 
-                 Eigen::Vector3d d_psd = Eigen::Vector3d::Zero();
-                 if (estimate_residual_dipole) {
-                   d_psd = to_psd_fixed<3>(residual_dipole_psd, "residual_dipole_psd");
-                 }
+             Eigen::Vector3d d_psd = Eigen::Vector3d::Zero();
+             if (estimate_residual_dipole) {
+               d_psd = to_psd_fixed<3>(residual_dipole_psd, "residual_dipole_psd");
+             }
 
-                 Eigen::Vector3d t_psd = Eigen::Vector3d::Zero();
-                 if (estimate_external_torque) {
-                   t_psd = to_psd_fixed<3>(external_torque_psd, "external_torque_psd");
-                 }
+             Eigen::Vector3d t_psd = Eigen::Vector3d::Zero();
+             if (estimate_external_torque) {
+               t_psd = to_psd_fixed<3>(external_torque_psd, "external_torque_psd");
+             }
 
-                 return AugmentedAttitudeSRUKF(
-                     q, w, p, psd, bias_is_scalar, bias_scalar, bias_vec, initial_sensor_bias,
-                     estimate_inertia, init_j, j_psd, estimate_residual_dipole,
-                     initial_residual_dipole, d_psd, estimate_external_torque,
-                     initial_external_torque, t_psd, inertia, alpha, beta, kappa, record,
-                     propagation, std::move(disturbance_torques), std::move(control_noise));
-               }),
+             return AugmentedAttitudeSRUKF(
+                 q, w, p, psd, bias_is_scalar, bias_scalar, bias_vec,
+                 initial_sensor_bias, estimate_inertia, init_j, j_psd,
+                 estimate_residual_dipole, initial_residual_dipole, d_psd,
+                 estimate_external_torque, initial_external_torque, t_psd,
+                 inertia, alpha, beta, kappa, record, propagation,
+                 std::move(disturbance_torques), std::move(control_noise));
+           }),
            py::arg("quaternion"), py::arg("rate"), py::arg("covariance"),
-           py::arg("acceleration_psd"), py::kw_only(), py::arg("sensor_bias_psd") = 0.0,
-           py::arg("initial_sensor_bias") = std::nullopt, py::arg("estimate_inertia") = false,
-           py::arg("initial_inertia") = py::none(), py::arg("inertia_psd") = 0.0,
+           py::arg("acceleration_psd"), py::kw_only(),
+           py::arg("sensor_bias_psd") = 0.0,
+           py::arg("initial_sensor_bias") = std::nullopt,
+           py::arg("estimate_inertia") = false,
+           py::arg("initial_inertia") = py::none(),
+           py::arg("inertia_psd") = 0.0,
            py::arg("estimate_residual_dipole") = false,
-           py::arg("initial_residual_dipole") = std::nullopt, py::arg("residual_dipole_psd") = 0.0,
+           py::arg("initial_residual_dipole") = std::nullopt,
+           py::arg("residual_dipole_psd") = 0.0,
            py::arg("estimate_external_torque") = false,
-           py::arg("initial_external_torque") = std::nullopt, py::arg("external_torque_psd") = 0.0,
-           py::arg("inertia") = std::nullopt, py::arg("alpha") = 1.0, py::arg("beta") = 2.0,
-           py::arg("kappa") = py::none(), py::arg("record") = py::tuple(),
+           py::arg("initial_external_torque") = std::nullopt,
+           py::arg("external_torque_psd") = 0.0,
+           py::arg("inertia") = std::nullopt,
+           py::arg("alpha") = 1.0,
+           py::arg("beta") = 2.0,
+           py::arg("kappa") = py::none(),
+           py::arg("record") = py::tuple(),
            py::arg("propagation") = "dynamics",
            py::arg("disturbance_torques") = std::vector<std::string>{},
            py::arg("control_noise") = std::optional<Eigen::VectorXd>{},
@@ -235,16 +244,23 @@ void bind_estimator_augmented_srukf(py::module_ &m) {
                                }
                                return py::cast(self.sensor_bias_psd_vec);
                              })
-      .def_readonly("initial_sensor_bias", &AugmentedAttitudeSRUKF::initial_sensor_bias)
+      .def_readonly("initial_sensor_bias",
+                    &AugmentedAttitudeSRUKF::initial_sensor_bias)
       .def_readonly("estimate_inertia", &AugmentedAttitudeSRUKF::estimate_inertia)
       .def_readonly("initial_inertia", &AugmentedAttitudeSRUKF::initial_inertia)
       .def_readonly("inertia_psd", &AugmentedAttitudeSRUKF::inertia_psd)
-      .def_readonly("estimate_residual_dipole", &AugmentedAttitudeSRUKF::estimate_residual_dipole)
-      .def_readonly("initial_residual_dipole", &AugmentedAttitudeSRUKF::initial_residual_dipole)
-      .def_readonly("residual_dipole_psd", &AugmentedAttitudeSRUKF::residual_dipole_psd)
-      .def_readonly("estimate_external_torque", &AugmentedAttitudeSRUKF::estimate_external_torque)
-      .def_readonly("initial_external_torque", &AugmentedAttitudeSRUKF::initial_external_torque)
-      .def_readonly("external_torque_psd", &AugmentedAttitudeSRUKF::external_torque_psd)
+      .def_readonly("estimate_residual_dipole",
+                    &AugmentedAttitudeSRUKF::estimate_residual_dipole)
+      .def_readonly("initial_residual_dipole",
+                    &AugmentedAttitudeSRUKF::initial_residual_dipole)
+      .def_readonly("residual_dipole_psd",
+                    &AugmentedAttitudeSRUKF::residual_dipole_psd)
+      .def_readonly("estimate_external_torque",
+                    &AugmentedAttitudeSRUKF::estimate_external_torque)
+      .def_readonly("initial_external_torque",
+                    &AugmentedAttitudeSRUKF::initial_external_torque)
+      .def_readonly("external_torque_psd",
+                    &AugmentedAttitudeSRUKF::external_torque_psd)
       .def_readonly("inertia", &AugmentedAttitudeSRUKF::inertia)
       .def_readonly("alpha", &AugmentedAttitudeSRUKF::alpha)
       .def_readonly("beta", &AugmentedAttitudeSRUKF::beta)

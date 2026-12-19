@@ -49,21 +49,46 @@ Set `center_of_mass` to the same offset. It determines the lever arms for panels
 
 | Input | What to check in the new simulation |
 | --- | --- |
-| Orbit elements | `OrbitalState.from_keplerian` and `to_keplerian` use metres and radians. Convert any old kilometre and degree inputs. The TLE methods are `from_tle` and `to_tle`. |
+| Orbit elements | `OrbitalState.from_keplerian` and `to_keplerian` use metres and radians. Convert any old kilometre and degree inputs. Rename `from_TLE` and `to_TLE` to `from_tle` and `to_tle`. |
 | Panel normal | `SatellitePanel.orientation` takes XYZ Euler angles in radians. For a normal along body +X, use `(0, np.pi / 2, 0)`. Passing `(1, 0, 0)` rotates the local +Z normal by one radian around X. Check the defaults `cd=2.2` and `eta_a=1.0`. |
 | Six-state covariance | The MEKF and six-state UKFs take attitude error first and body rate second. To move from rate-first order, permute both rows and columns, including the cross terms. This permutation alone does not convert units or attitude-error conventions. |
 | Estimator hardware | Pass your design as `model_satellite` in place of the old `est_satellite`. Use [per-filter overrides](../backends/hardware/satellite.md) when the filters have different calibrations. |
 
-For a coupled run with J2 alone, include
+The standard 0.2.2 simulation requested J2 automatically. For a coupled
+run with J2 as the only zonal term, include
 `ZonalForceModel(geometry, environment, degrees=(2,))` in `DynamicsConfig.forces`.
 With no zonal model the orbit has central gravity only unless you add other forces.
-`NRLMSISE00()` uses fixed solar fluxes of 150 sfu and Ap of 4. Supply
-[`space_weather`](../backends/environment/atmosphere.md) to use recorded values.
+
+Projected-area drag now uses velocity relative to the rotating atmosphere.
+The old drag disturbance used inertial velocity. Check both drag force and
+torque when comparing runs. To retain date-dependent solar activity,
+supply [`space_weather`](../backends/environment/atmosphere.md) to `NRLMSISE00`.
+The new default fixes both solar fluxes at 150 sfu and Ap at 4.
 
 The [attitude filters](../backends/hardware/estimator.md) include only the
 disturbance torques you select in `disturbance_torques`. The default is empty.
 For an estimated sensor bias, set `sensor_bias_psd` to model random walk
 in the filter. Its default is zero even when the simulated sensor drifts.
+
+### Sensor and wheel checks
+
+- **Star tracker.** The old `fov` was the full width of the star field. Set
+  `star_fov_half_angle` to half that value in radians and set `min_stars`
+  explicitly to retain the star-count check (formerly 2, now 0 by default).
+  The separate `fov_half_angle` sets the Sun exclusion cone.
+- **Tracker noise.** Replace the old four-component additive quaternion noise
+  with a 3 × 3 small-rotation covariance in rad². For small independent,
+  equal component errors of standard deviation $s$, a starting covariance
+  is $4s^2 I_3$. The vector part of a small error quaternion is half its
+  rotation vector. Compare angular errors when the old noise was anisotropic.
+- **Magnetic feedback.** The old B-dot controller reconstructed the field
+  from multiple instruments. Controllers that read a magnetometer directly
+  now use the first enabled one with a valid reading. Check the sensor order.
+- **Coarse Sun sensors.** Negative noisy readings are now clipped to zero.
+  A zero reading can occur with noise enabled.
+- **Reaction wheels.** At a momentum limit, a wheel can unload but cannot
+  gain more momentum in the saturated direction. Check the applied torque
+  as well as the command.
 
 ### Desaturation targets are per wheel
 
@@ -84,7 +109,8 @@ Version 0.2 always added the gyroscopic torque in `Lovera` and `Wisniewski`.
 Both now leave it out by default. Magnetorquers can only produce the
 part perpendicular to the magnetic field, and that part can slow down settling
 or, with stored wheel momentum, worsen the pointing. Pass
-`gyro_compensation=True` to get the 0.2 behaviour. It can help with
+`gyro_compensation=True` to restore that term. The actuator clipping
+rule still differs from 0.2.2. Compensation can help with
 larger wheel momentum, so compare both. Saved configurations without the option
 load with it off. `QuaternionPD` and `MRPFeedbackLinearized` always include the
 gyroscopic torque. The option does not add feedforward for a changing
@@ -174,6 +200,12 @@ The 3.0 filters, sensors and models are new implementations. The table gives the
 | `UKF`, `SRUKF` | `AttitudeSequentialUKF`, `AttitudeSequentialSRUKF`, and the new `AttitudeBatchedUKF` |
 | `AugmentedMEKF`, `AugmentedUKF`, `AugmentedSRUKF` | `AugmentedAttitudeMEKF`, `AugmentedAttitudeUKF`, `AugmentedAttitudeSRUKF` |
 | `Orbit_EKF`, `Orbit_GPS` | `OrbitEKF`, `OrbitGNSS` |
+| `BDot`, `MTQ_Lovera`, `MTQ_Wisniewski` | `BDot`, `Lovera`, `Wisniewski` |
+| `Fixed_Attitude_Goal`, `No_Goal` | `QuaternionGoal`, `NoGoal` |
+| `Nadir_Goal`, `Velocity_Goal`, `Sun_Goal`, `Coordinate_Goal` | `NadirGoal`, `VelocityGoal`, `SunGoal`, `CoordinateGoal` |
+| `Drag_Disturbance`, `SRP_Disturbance` | `ProjectedAreaDragTorqueModel`, `ProjectedAreaSRPTorqueModel` for torques. Select the force models separately. |
+| `GG_Disturbance`, `Dipole_Disturbance` | `StaticGravityGradientModel`, `StaticResidualDipoleModel` |
+| `est_satellite` | `model_satellite` |
 | `Orbital_State` | `OrbitalState` |
 | `WMM2025` | `WMM` |
 | `Ephemeris`, `DE421` | `DE421` |

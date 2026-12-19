@@ -67,6 +67,8 @@ from GenADCS.backends.python.hardware.ADCS_subsystem import (
     AttitudeEKF,
     AttitudeMEKF,
     AttitudeQUEST,
+    AttitudeREQUEST,
+    AttitudeTRIAD,
     AttitudeSequentialSRUKF,
     AttitudeSequentialUKF,
     AugmentedAttitudeMEKF,
@@ -685,3 +687,47 @@ def test_mekf_error_after_the_switch_matches_its_covariance(backend: str) -> Non
     # 96 samples of a chi-square with 3 degrees of freedom (correlated in
     # time within a seed): the mean stays within a factor of two of 3.
     assert 1.5 < np.mean(nees) < 6.0
+
+
+@pytest.mark.parametrize(("backend", "solver"), RUNS)
+@pytest.mark.parametrize("kind", [AttitudeQUEST, AttitudeTRIAD, AttitudeREQUEST])
+@pytest.mark.parametrize("backup", [False, True])
+def test_saturated_gyro_handoff(backend: str, solver: str, kind: type, backup: bool) -> None:
+    # The final gyro clips on one axis. The preceding one can see the full spin.
+    spin = np.array([0.0, 0.0, np.deg2rad(300.0)])
+    limit = np.deg2rad(250.0)
+    prior_rate = np.array([0.0, 0.0, -0.125])
+    prior = np.diag([0.1] * 3 + [1e-6] * 3)
+    modes = [
+        ADCSMode(name="acquire", estimator=kind()),
+        ADCSMode(
+            name="track",
+            estimator=AttitudeMEKF(IDENTITY, prior_rate, prior, NO_NOISE),
+            sensors={"*": False},
+        ),
+    ]
+    gyros = [
+        Gyroscope(np.zeros(3), IDENTITY, IDENTITY, bound, np.eye(3) * 1e-24, np.zeros(3))
+        for bound in ([2 * limit, limit] if backup else [limit])
+    ]
+    fields = _run(
+        [_magnetometer(), *_cube(), *gyros],
+        modes,
+        [(DT, "track")],
+        _state(Q0, spin),
+        DT,
+        backend,
+        solver,
+        gyroscope_reading=True,
+    )
+    assert fields["gyroscope_reading"][0, -1] == pytest.approx(limit)
+    assert _angle(fields["estimated_attitude"][0], Q0) < 0.05
+    if backup:
+        np.testing.assert_allclose(fields["estimated_rate"][0], spin, atol=1e-10)
+    else:
+        assert np.isnan(fields["estimated_rate"][0]).all()
+    np.testing.assert_allclose(
+        fields["estimated_rate"][1], spin if backup else prior_rate, atol=1e-10
+    )
+    # The spin-axis rate is constant. The transverse dynamics can change their covariance.
+    assert _covariances(fields)[1, 5, 5] == pytest.approx(prior[5, 5], abs=1e-15)

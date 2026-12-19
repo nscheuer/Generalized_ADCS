@@ -15,6 +15,7 @@ from numba import njit
 
 from ...sensors.sensor_config import SensorConfig
 from GenADCS.backends.shared import _runtime_spec as layout
+from ...sensors.wheel_speed import WheelTelemetry, prepare_wheel_telemetry
 from .base import (
     ORBIT_NONE,
     ORBIT_RECORD_WIDTH,
@@ -47,6 +48,7 @@ class OrbitRuntime(NamedTuple):
     process_noise: np.ndarray
     status: np.ndarray
     gnss_noise: np.ndarray
+    wheels: WheelTelemetry
     sources: FlightSources = FlightSources()
 
 
@@ -55,9 +57,11 @@ def prepare_orbit_runtime(
     use_estimated: bool = True,
     sensors: Sequence[Any] = (),
     satellite: Any = None,
+    model_satellite: Any = None,
 ) -> OrbitRuntime:
     """Validate the estimator against the sensors and copy its numeric state."""
     policy = getattr(satellite, "_onboard_inputs", None)
+    wheels = prepare_wheel_telemetry(satellite, model_satellite)
     sources = FlightSources()
     if policy is not None:
         sources = FlightSources(
@@ -79,6 +83,7 @@ def prepare_orbit_runtime(
             np.zeros((6, 6)),
             np.zeros(2, dtype=np.int64),
             np.empty((0, 6, 6)),
+            wheels,
             sources,
         )
     if not isinstance(estimator, OrbitEstimator):
@@ -100,6 +105,7 @@ def prepare_orbit_runtime(
         estimator.process_noise.copy(),
         np.array([int(state.valid), int(state.predicted)], dtype=np.int64),
         gnss_noise,
+        wheels,
         sources,
     )
 

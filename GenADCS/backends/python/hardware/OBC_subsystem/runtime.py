@@ -26,6 +26,7 @@ from GenADCS.backends.shared._runtime_spec import (
     COND_AND as _COND_AND,
     COND_OR as _COND_OR,
     COND_NOT as _COND_NOT,
+    COND_UNAVAILABLE as _COND_UNAVAILABLE,
     COND_RATE_BELOW as _COND_RATE_BELOW,
     COND_RATE_ABOVE as _COND_RATE_ABOVE,
     COND_ACE_BELOW as _COND_ACE_BELOW,
@@ -97,6 +98,7 @@ from .state_machine import (
     MissionTimeAfter,
     Mode,
     Not,
+    Unavailable,
     Or,
     RateAbove,
     RateBelow,
@@ -121,6 +123,17 @@ _CONDITION_STACK_SIZE = 32
 
 # A timed transition: duration (s), target state, priority, source states.
 _Timer = tuple[float, int, int, list[int]]
+
+
+class PendingReadings(NamedTuple):
+    """Direct measurements whose first sampling opportunity follows this OBC tick."""
+
+    wheels: bool = False
+    gyro: bool = False
+    rate_error: bool = False  # Gyro pending, but the reference rate is available.
+
+
+_NO_PENDING_READINGS = PendingReadings()
 
 
 class OBCRuntime(NamedTuple):
@@ -204,6 +217,7 @@ class OBCRuntime(NamedTuple):
     cond_fov_negate: np.ndarray
     cond_sun_boresights: np.ndarray
     cond_sun_cos: np.ndarray
+    reference_radius_m: float
     rw_max_momentum: np.ndarray
     n_hold_timers: int
     # hold_src_mask[i, s] is True when HoldFor timer i belongs to a transition
@@ -327,6 +341,7 @@ def _disabled_runtime() -> OBCRuntime:
         cond_fov_negate=np.zeros(0, dtype=np.bool_),
         cond_sun_boresights=np.zeros((0, 3), dtype=np.float64),
         cond_sun_cos=empty_f,
+        reference_radius_m=_R_EARTH_M,
         rw_max_momentum=empty_f,
         n_hold_timers=0,
         hold_src_mask=np.zeros((0, 0), dtype=np.bool_),
@@ -348,7 +363,7 @@ def _check_condition_stack(ops: Sequence[int], start: int, end: int) -> None:
             raise ValueError("unknown OBC condition opcode")
         if kind in (_COND_AND, _COND_OR):
             depth -= 1
-        elif kind not in (_COND_NOT, _COND_HOLD_FOR):
+        elif kind not in (_COND_NOT, _COND_UNAVAILABLE, _COND_HOLD_FOR):
             depth += 1
             if depth > _CONDITION_STACK_SIZE:
                 raise ValueError(
@@ -413,9 +428,9 @@ class _ConditionCompiler:
             for sub in trig.triggers[1:]:
                 self._visit(sub, sources)
                 self._emit(operator)
-        elif isinstance(trig, Not):
+        elif isinstance(trig, (Not, Unavailable)):
             self._visit(trig.trigger, sources)
-            self._emit(_COND_NOT)
+            self._emit(_COND_NOT if isinstance(trig, Not) else _COND_UNAVAILABLE)
         elif isinstance(trig, RateBelow):
             self._emit(_COND_RATE_BELOW, float(trig.threshold))
         elif isinstance(trig, RateAbove):
@@ -854,11 +869,16 @@ def _fdir_arrays(fdir: FDIR | None, tree: _ModeTree, ace_timer_base: int) -> dic
 
 def _states_named(names: Sequence[str], tree: _ModeTree) -> list[bool]:
     """Mark states whose full name, own name or top-level mode is in ``names``."""
-    allowed = set(names)
-    return [
-        bool({full, leaf.name, parent.name if parent is not None else leaf.name} & allowed)
-        for full, leaf, parent in zip(tree.names, tree.modes, tree.parents)
-    ]
+    marked = [False] * len(tree.names)
+    for name in names:
+        found = False
+        for i, (full, leaf, parent) in enumerate(zip(tree.names, tree.modes, tree.parents)):
+            if name == full or name == leaf.name or (parent is not None and name == parent.name):
+                marked[i] = True
+                found = True
+        if not found:
+            raise ValueError(f"ACEMonitor.modes contains unknown mode '{name}'")
+    return marked
 
 
 def _timer_arrays(
@@ -929,6 +949,7 @@ def prepare_obc(
         enabled=True,
         initial_state=initial_state,
         n_states=len(tree.names),
+        reference_radius_m=_R_EARTH_M,
         rw_max_momentum=np.asarray(
             [float(getattr(rw, "max_momentum", 0.0)) for rw in reaction_wheels], dtype=np.float64
         ),
@@ -1194,8 +1215,13 @@ def _eval_cond_rpn(
     sun_z: float,
     est_valid: bool,
     body_rate: float,
-) -> int:
+    pending: PendingReadings,
+) -> tuple[int, bool]:
     stack = np.empty(_CONDITION_STACK_SIZE, dtype=np.int8)
+    # Keep the reason for an unknown separate from its three-valued result.
+    # A decisive subexpression discards its missing inputs. NOT and HoldFor
+    # preserve an unknown, including the reason it is unknown.
+    missing = np.empty(_CONDITION_STACK_SIZE, dtype=np.bool_)
     sp = 0
     w_sq = 0.0
     for j in range(layout.BASE_SIZE, y.size):
@@ -1220,7 +1246,7 @@ def _eval_cond_rpn(
                 break
     r_sat = y[layout.POSITION]
     r_norm = np.sqrt(r_sat[0] * r_sat[0] + r_sat[1] * r_sat[1] + r_sat[2] * r_sat[2])
-    alt_m = r_norm - _R_EARTH_M
+    alt_m = r_norm - obc.reference_radius_m
     # Reuse the position within this expression only. The initial view avoids
     # a temporary allocation on guards that never need an Earth-fixed frame.
     sat_ecef = r_sat
@@ -1228,6 +1254,11 @@ def _eval_cond_rpn(
     for op_i in range(op_start, op_end):
         kind = obc.cond_op_kind[op_i]
         param = obc.cond_op_param[op_i]
+        previous = sp
+        if kind == _COND_AND or kind == _COND_OR:
+            missing[sp - 2] = (stack[sp - 2] == _UNKNOWN and missing[sp - 2]) or (
+                stack[sp - 1] == _UNKNOWN and missing[sp - 1]
+            )
         if kind == _COND_AND:
             sp -= 1
             stack[sp - 1] = min(stack[sp - 1], stack[sp])
@@ -1236,6 +1267,8 @@ def _eval_cond_rpn(
             stack[sp - 1] = max(stack[sp - 1], stack[sp])
         elif kind == _COND_NOT:
             stack[sp - 1] = -stack[sp - 1]
+        elif kind == _COND_UNAVAILABLE:
+            stack[sp - 1] = _condition(stack[sp - 1] == _UNKNOWN)
         elif kind == _COND_RATE_BELOW:
             stack[sp] = _condition(body_rate < param, not np.isnan(body_rate))
             sp += 1
@@ -1290,6 +1323,7 @@ def _eval_cond_rpn(
             idx = int(obc.cond_op_fov_idx[op_i])
             if not np.isfinite(r_norm):
                 stack[sp] = _UNKNOWN
+                missing[sp] = True
                 sp += 1
                 continue
             if not sat_ecef_ready:
@@ -1351,7 +1385,23 @@ def _eval_cond_rpn(
         elif kind == _COND_EST_VALID:
             stack[sp] = _condition(est_valid)
             sp += 1
-    return int(stack[0]) if sp > 0 else _FALSE
+        if sp > previous and stack[previous] == _UNKNOWN:
+            if kind in (
+                _COND_WHEEL_ABOVE,
+                _COND_WHEEL_BELOW,
+                _COND_WHEEL_SAT_ABOVE,
+                _COND_WHEEL_SAT_BELOW,
+            ):
+                missing[previous] = not pending.wheels
+            elif kind in (_COND_RATE_ABOVE, _COND_RATE_BELOW):
+                missing[previous] = not pending.gyro
+            elif kind in (_COND_RATE_ERR_ABOVE, _COND_RATE_ERR_BELOW):
+                missing[previous] = not pending.rate_error
+            else:
+                missing[previous] = True
+    if sp == 0:
+        return _FALSE, False
+    return int(stack[0]), stack[0] == _UNKNOWN and missing[0]
 
 
 @njit(cache=True, nogil=True)
@@ -1397,6 +1447,7 @@ def _eval_entry_conditions(
             sun_z,
             est_valid,
             body_rate,
+            _NO_PENDING_READINGS,
         )
 
 
@@ -1451,6 +1502,7 @@ def _step_obc_core(
     est_valid: bool = True,
     body_rate: float = -1.0,
     onboard_y: np.ndarray | None = None,
+    pending: PendingReadings = _NO_PENDING_READINGS,
     enabled: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None,
 ) -> tuple[int, int, int, int, int]:
     """Advance OBC FDIR, telecommands, auto-completion, and orbital swath triggers."""
@@ -1488,7 +1540,7 @@ def _step_obc_core(
             tripped = False
             missing = False
             if mkind == _FDIR_ANGULAR_RATE:
-                missing = np.isnan(body_rate)
+                missing = np.isnan(body_rate) and not pending.gyro
                 tripped = body_rate > limit
             elif mkind == _FDIR_WHEEL_SAT:
                 missing = (
@@ -1499,7 +1551,9 @@ def _step_obc_core(
                     n_rw_check = min(y.size - layout.BASE_SIZE, obc.rw_max_momentum.size)
                     for j in range(n_rw_check):
                         h_max = obc.rw_max_momentum[j]
-                        if h_max <= 0.0 or np.isnan(y[layout.BASE_SIZE + j]):
+                        if h_max <= 0.0 or (
+                            np.isnan(y[layout.BASE_SIZE + j]) and not pending.wheels
+                        ):
                             missing = True
                         elif abs(y[layout.BASE_SIZE + j]) / h_max > limit:
                             tripped = True
@@ -1694,7 +1748,7 @@ def _step_obc_core(
     c_start = obc.cond_trans_start[state]
     c_end = obc.cond_trans_end[state]
     for k in range(c_start, c_end):
-        decision = _eval_cond_rpn(
+        decision, missing = _eval_cond_rpn(
             obc.cond_trans_op_start[k],
             obc.cond_trans_op_end[k],
             y,
@@ -1711,8 +1765,9 @@ def _step_obc_core(
             sun_z,
             est_valid,
             body_rate,
+            pending,
         )
-        if decision == _UNKNOWN and entered_state < 0 and work[UNAVAILABLE_SLOT] == 0.0:
+        if missing and entered_state < 0 and work[UNAVAILABLE_SLOT] == 0.0:
             work[UNAVAILABLE_SLOT] = k + 1
         if decision == _TRUE and entered_state < 0:
             c_target = obc.cond_trans_target[k]

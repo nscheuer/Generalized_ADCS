@@ -265,8 +265,8 @@ def estimator_inputs(
 ) -> _ProcessInputs:
     """Gather the process-model inputs at a sensor tick and advance the model.
 
-    Reads the commands held since the previous control update, the simulated
-    (true) wheel momentum and the environment at the tick. Call once per
+    Reads the commands held since the previous control update, the selected
+    wheel momentum and the environment at the tick. Call once per
     estimator update, with the model of the row being updated.
     """
     if model[0][0] != 1:
@@ -346,60 +346,132 @@ def thruster_history(
 
     An OBC tick can change the torque between samples. The ADCS state
     machine runs on the sensor clock, so it needs at most one more slot.
-    Row zero counts the used slots. Each slot holds the boundary time,
-    previous thruster mask, commands and state including wheel momenta.
+    Row zero tracks the count and whether any filter models thrusters.
+    Each boundary stores its time, whether a command was cut, the prior
+    thruster mask, commands and the state including wheel momenta.
     """
-    if not sensor_every or not runtime.thruster_enabled.size or not any(
-        model[0][1] & THRUSTER for model in models
-    ):
+    thrusters = runtime.thruster_enabled.size and any(model[0][1] & THRUSTER for model in models)
+    commands = runtime.requested_wheel.size + runtime.requested_dipole.size
+    if not sensor_every or not (thrusters or commands) or not any(model[0][0] for model in models):
         return np.empty((0, 0))
     slots = 1 + (1 + (sensor_every - 1) // obc_every if obc_every else 0)
+    if not thrusters:
+        # A cut request stays zero until the next controller update.
+        slots = min(slots, commands)
     width = (
-        14
+        15
         + runtime.thruster_enabled.size
         + runtime.requested_wheel.size * 2
         + runtime.requested_dipole.size
     )
-    return np.zeros((1 + slots, width))
+    history = np.zeros((1 + slots, width))
+    history[0, 1] = thrusters
+    return history
 
 
 @njit(cache=True, nogil=True)
 def snapshot_thrusters(history: np.ndarray, runtime: "RuntimeParameters") -> np.ndarray:
     """Keep the previous mask until the active filter is known."""
-    if history.size:
+    if history.size and history[0, 1]:
         return runtime.thruster_enabled.copy()
     return runtime.thruster_enabled[:0]
 
 
 @njit(cache=True, nogil=True)
-def end_thruster_interval(
+def end_actuator_interval(
     history: np.ndarray,
     old: np.ndarray,
+    rw_enabled: np.ndarray,
+    mtq_enabled: np.ndarray,
     elapsed: float,
     y: np.ndarray,
     runtime: "RuntimeParameters",
     orbit_state: np.ndarray | None = None,
+    measured_speed: np.ndarray | None = None,
 ) -> None:
     """Capture a real change before sync clears disabled commands."""
-    if not history.size or np.array_equal(old, runtime.thruster_enabled):
+    if not history.size:
+        return
+    cut = False
+    for i in range(rw_enabled.size):
+        if not rw_enabled[i] and runtime.requested_wheel[i] != 0.0:
+            cut = True
+    for i in range(mtq_enabled.size):
+        if not mtq_enabled[i] and runtime.requested_dipole[i] != 0.0:
+            cut = True
+    if not cut and (not old.size or np.array_equal(old, runtime.thruster_enabled)):
         return
     slot = int(history[0, 0]) + 1
     if slot >= history.shape[0]:
-        raise RuntimeError("too many thruster changes in one sensor interval")
+        raise RuntimeError("too many actuator changes in one sensor interval")
     history[0, 0] = slot
     row = history[slot]
     row[0] = elapsed
-    wheel_start = 1 + old.size
-    row[1:wheel_start] = old
+    row[1] = cut
+    wheel_start = 2 + runtime.thruster_enabled.size
+    if old.size:
+        row[2:wheel_start] = old
     dipole_start = wheel_start + runtime.requested_wheel.size
     state_start = dipole_start + runtime.requested_dipole.size
     row[wheel_start:dipole_start] = runtime.requested_wheel
     row[dipole_start:state_start] = runtime.requested_dipole
     row[state_start:] = y[:row.size - state_start]
+    if measured_speed is not None and measured_speed.size:
+        # The next active filter converts the available speed using its own
+        # inertia. Never synthesize encoder readings at intermediate steps.
+        row[state_start + 13 :] = measured_speed
     if orbit_state is not None:
         # Record the navigation solution available at this change. Replaying
         # an interior boundary must not use a later GNSS fix.
         row[state_start + 7 : state_start + 13] = orbit_state
+
+
+@njit(cache=True, nogil=True)
+def select_actuator_changes(history: np.ndarray, process: tuple[np.ndarray, ...]) -> None:
+    """Ignore boundaries that cannot affect this filter's prediction."""
+    if not history.size:
+        return
+    if not process[0][0]:
+        history[0, 0] = 0
+    elif history[0, 1] and not process[0][1] & THRUSTER:
+        count = 0
+        for i in range(1, int(history[0, 0]) + 1):
+            if history[i, 1]:  # A wheel or magnetic rod was cut too.
+                count += 1
+                if count != i:
+                    history[count, :] = history[i, :]
+        history[0, 0] = count
+
+
+@njit(cache=True, nogil=True)
+def held_gap_inputs(
+    history: np.ndarray, runtime: "RuntimeParameters", flags: int, first: bool
+) -> bool:
+    """Save or compare the first span's requests across a navigation gap.
+
+    Row zero has space for one held vector. A change coinciding with the
+    recovery tick closes the previous span with its pre-change requests.
+    """
+    if not history.size:
+        return True
+    wheel = 2 + runtime.thruster_enabled.size
+    dipole = wheel + runtime.requested_wheel.size
+    end = dipole + runtime.requested_dipole.size
+    start = 2 if flags & THRUSTER else wheel
+    if history[0, 0]:
+        if first:
+            history[0, start:end] = history[1, start:end]
+        return np.array_equal(history[0, start:end], history[1, start:end])
+    if first:
+        history[0, 2:wheel] = runtime.thruster_enabled
+        history[0, wheel:dipole] = runtime.requested_wheel
+        history[0, dipole:end] = runtime.requested_dipole
+        return True
+    return (
+        (not flags & THRUSTER or np.array_equal(history[0, 2:wheel], runtime.thruster_enabled))
+        and np.array_equal(history[0, wheel:dipole], runtime.requested_wheel)
+        and np.array_equal(history[0, dipole:end], runtime.requested_dipole)
+    )
 
 
 @njit(cache=True, nogil=True)
@@ -521,13 +593,13 @@ def prediction_interval(
     A failed intermediate prediction must never reach the measurement update.
     """
     count = 0
-    if history.size and (model[0][1] & THRUSTER):
+    if history.size:
         count = int(history[0, 0])
     if not count and (augmented is None or model[0][0] == 0):
         inputs = estimator_inputs(model, y, jd, runtime, runtime.thruster_enabled, orbit_state)
         return dt, inputs, True
     start = now - dt
-    wheel_start = 1 + runtime.thruster_enabled.size
+    wheel_start = 2 + runtime.thruster_enabled.size
     c = wheel_start + runtime.requested_wheel.size + runtime.requested_dipole.size
     for i in range(1, count + 1):
         row = history[i]
@@ -540,7 +612,7 @@ def prediction_interval(
             row[c:],
             jd - (now - end) / 86400.0,
             runtime,
-            row[1:wheel_start],
+            row[2:wheel_start],
             orbit_state if last else None,
         )
         inputs[0][:] = row[wheel_start:c]
@@ -962,6 +1034,8 @@ FAULT_AGE = 5  # zero when clear, one on the first failed ADCS update
 TERMINAL = 6  # failed estimator row, or 0 (reserved for EST_NONE) when clear
 UNAVAILABLE = 7
 GYRO_VALID = 8  # a fresh body-rate observation on the last determination tick
+PREDICTION_GAP = 9  # skipped sensor periods, -1 if the input history was lost
+ATTITUDE_STARTED = 10  # run-wide, including across mode switches
 ZERO_COMMAND = -1
 HOLD_COMMAND = -2
 
@@ -969,7 +1043,7 @@ HOLD_COMMAND = -2
 def new_estimator_work(obc: "OBCSubsystem | None" = None) -> np.ndarray:
     """Prepare switch bookkeeping, recovery policy and per-satellite health."""
     hold = -1 if obc is None or obc.estimator_failure == "raise" else obc.estimator_hold_ticks
-    return np.array([-1, -1, 0, hold, 0, 0, 0, 0, 0], dtype=np.int64)
+    return np.array([-1, -1, 0, hold, 0, 0, 0, 0, 0, 0, 0], dtype=np.int64)
 
 
 @njit(cache=True, nogil=True)
@@ -1042,10 +1116,20 @@ def switch_estimator(
     est_work[1] = mode
     if est_idx == previous and not (mode_changed and reset):
         return est_rt.kinds[est_idx]
+    # Preserve rate availability across an intervening mode without a filter.
+    carry_rate = previous >= 0 and (
+        est_rt.kinds[previous] not in (EST_QUEST, EST_TRIAD, EST_REQUEST, EST_NONE)
+        or est_work[GYRO_VALID] != 0
+    )
     est_work[GYRO_VALID] = 0
     est_work[ACQUIRED] = 0
     kind = est_rt.kinds[est_idx]
     if kind == EST_NONE:
+        est_work[GYRO_VALID] = carry_rate
+        if est_work[PREDICTION_GAP]:
+            # Do not hand a stale mean to a later estimator.
+            est_work[2] = 0
+            est_work[PREDICTION_GAP] = 0
         est_work[0] = est_idx
         return kind
     # The same estimator can be bound to several modes. A gap without
@@ -1055,6 +1139,8 @@ def switch_estimator(
         return kind
     est_work[TERMINAL] = 0
     keep = not reset and est_work[2] != 0 and est_work[FAULT_AGE] == 0
+    if not keep:
+        est_work[PREDICTION_GAP] = 0
     held = keep and (
         previous < 0
         or est_rt.kinds[previous] == EST_NONE
@@ -1074,12 +1160,13 @@ def switch_estimator(
         if kind == EST_EKF:
             recenter_ekf_covariance(p, q, live.q)
         q[:] = live.q
-        w[:] = live.w
+        if carry_rate:
+            w[:] = live.w
     if carry:
         n_src = est_rt.p_dims[previous]
         a_src = est_rt.aug_lens[previous]
         src_q = live.q.copy()
-        src_w = live.w.copy()
+        src_w = live.w.copy() if carry_rate else w.copy()
         src_p = live.p[: n_src * n_src].copy().reshape((n_src, n_src))
         src_aug = live.aug[:a_src].copy()
         if (

@@ -120,6 +120,43 @@ def _ground_kinematics(r: np.ndarray, v: np.ndarray) -> tuple[np.ndarray, np.nda
 
 
 @njit(cache=True)
+def _fmc_aim(
+    position: np.ndarray,
+    velocity: np.ndarray,
+    aim_unit: np.ndarray,
+    aim_unit_dot: np.ndarray,
+    height_m: float,
+) -> tuple[bool, np.ndarray, np.ndarray, float, float]:
+    """Convert a moving Earth-fixed aim direction into a sightline and its inertial rate."""
+    earth_rate = np.array([0.0, 0.0, _EARTH_RATE])
+    # Add geodetic height along the local vertical at the new surface point.
+    gradient = _wgs84_metric(aim_unit)
+    gradient_dot = _wgs84_metric(aim_unit_dot)
+    quadric = np.dot(aim_unit, gradient)
+    radius = _WGS84_A / math.sqrt(quadric)
+    radius_dot = -radius * np.dot(aim_unit_dot, gradient) / quadric
+    normal, normal_dot = unit_rate(gradient, gradient_dot)
+    aim = radius * aim_unit + height_m * normal
+    aim_dot = radius_dot * aim_unit + radius * aim_unit_dot + height_m * normal_dot
+
+    # Line of sight, off-nadir angle and elevation at the aim point. The
+    #    spacecraft moves at v - w x r in Earth-fixed axes, and the Earth-fixed
+    #    line of sight turns with the Earth in the inertial frame.
+    relative = aim - position
+    distance = np.linalg.norm(relative)
+    if distance == 0.0:
+        return False, np.zeros(3), np.zeros(3), 0.0, 0.0
+    position_radius = np.linalg.norm(position)
+    cos_off_nadir = -np.dot(relative, position) / (distance * position_radius)
+    sin_elevation = -np.dot(relative, normal) / distance
+    line_of_sight, fixed_rate = unit_rate(
+        relative, aim_dot - velocity + np.cross(earth_rate, position)
+    )
+    rate = fixed_rate + np.cross(earth_rate, line_of_sight)
+    return True, line_of_sight, rate, cos_off_nadir, sin_elevation
+
+
+@njit(cache=True)
 def _fmc_line_of_sight(
     position: np.ndarray,
     velocity: np.ndarray,
@@ -149,6 +186,26 @@ def _fmc_line_of_sight(
     """
     line_of_sight = np.zeros(3)
     rate = np.zeros(3)
+    # A circular equatorial track has constant longitude drift. Work in
+    # relative longitude so two very long arcs never have to cancel.
+    radius = np.linalg.norm(position)
+    tol = 32.0 * np.finfo(np.float64).eps
+    if abs(position[2]) <= tol * radius:
+        motion = math.copysign(math.sqrt(mu / radius**3), np.cross(position, velocity)[2])
+        circular = motion * np.array([-position[1], position[0], 0.0])
+        if np.linalg.norm(velocity - circular) <= tol * abs(motion) * radius:
+            drift = motion - _EARTH_RATE
+            if abs(drift) <= tol * _EARTH_RATE:
+                # A stationary ground track has no unique closest pass.
+                return False, line_of_sight, rate, 0.0, 0.0
+            phase = math.atan2(
+                target_ground[0] * position[1] - target_ground[1] * position[0],
+                target_ground[0] * position[0] + target_ground[1] * position[1],
+            )
+            aim = _rotate_about_z(target_ground / np.linalg.norm(target_ground), phase / fmc_level)
+            aim_dot = (drift / fmc_level) * np.array([-aim[1], aim[0], 0.0])
+            return _fmc_aim(position, velocity, aim, aim_dot, height_m)
+
     # 1. Newton on the squared chord between two WGS84 surface points.
     offset = offset_guess
     converged = False
@@ -230,31 +287,7 @@ def _fmc_line_of_sight(
         + axis_dot * along
         + axis * along_dot,
     )
-    # Add geodetic height along the local vertical at the new surface point.
-    gradient = _wgs84_metric(aim_unit)
-    gradient_dot = _wgs84_metric(aim_unit_dot)
-    quadric = np.dot(aim_unit, gradient)
-    radius = _WGS84_A / math.sqrt(quadric)
-    radius_dot = -radius * np.dot(aim_unit_dot, gradient) / quadric
-    normal, normal_dot = unit_rate(gradient, gradient_dot)
-    aim = radius * aim_unit + height_m * normal
-    aim_dot = radius_dot * aim_unit + radius * aim_unit_dot + height_m * normal_dot
-
-    # 4. Line of sight, off-nadir angle and elevation at the aim point. The
-    #    spacecraft moves at v - w x r in Earth-fixed axes, and the Earth-fixed
-    #    line of sight turns with the Earth in the inertial frame.
-    relative = aim - position
-    distance = np.linalg.norm(relative)
-    if distance == 0.0:
-        return False, line_of_sight, rate, 0.0, 0.0
-    position_radius = np.linalg.norm(position)
-    cos_off_nadir = -np.dot(relative, position) / (distance * position_radius)
-    sin_elevation = -np.dot(relative, normal) / distance
-    line_of_sight, fixed_rate = unit_rate(
-        relative, aim_dot - velocity + np.cross(earth_rate, position)
-    )
-    rate = fixed_rate + np.cross(earth_rate, line_of_sight)
-    return True, line_of_sight, rate, cos_off_nadir, sin_elevation
+    return _fmc_aim(position, velocity, aim_unit, aim_unit_dot, height_m)
 
 
 @njit(cache=True, nogil=True)

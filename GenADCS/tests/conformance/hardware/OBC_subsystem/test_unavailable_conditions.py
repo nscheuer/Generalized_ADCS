@@ -41,6 +41,7 @@ from GenADCS.backends.python.hardware.OBC_subsystem import (
     Telecommand,
     Transition,
     Trigger,
+    Unavailable,
 )
 
 INHIBIT = OnboardInputs(on_missing="inhibit")
@@ -48,10 +49,11 @@ INHIBIT = OnboardInputs(on_missing="inhibit")
 
 def _modes(
     backend: str,
-    guard: Trigger,
+    guard: Trigger | list[Transition],
     *,
     command: bool = False,
     inputs: OnboardInputs = INHIBIT,
+    replay: bool = False,
 ) -> np.ndarray:
     # QUEST has no prior and no measurements. In particular the real zero
     # attitude error cannot justify leaving acquisition.
@@ -67,14 +69,18 @@ def _modes(
         sensors=[Gyroscope(zero, identity, identity, 1.0, 1e-8 * np.eye(3), zero)],
         state_machine=ADCSStateMachine(initial="track", modes=[track]),
     )
+    if isinstance(guard, list):
+        transitions = guard
+    else:
+        transitions = [
+            Transition("acquire", "auto", guard),
+            Transition("acquire", "manual", Telecommand("override")),
+        ]
     obc = OBCSubsystem(
         state_machine=StateMachine(
             initial="acquire",
             modes=[Mode("acquire"), Mode("auto"), Mode("manual")],
-            transitions=[
-                Transition("acquire", "auto", guard),
-                Transition("acquire", "manual", Telecommand("override")),
-            ],
+            transitions=transitions,
             timeline=[(0.25, "override")] if command else [],
         )
     )
@@ -91,6 +97,8 @@ def _modes(
         onboard_inputs=inputs,
         resultsformat=ResultsFormat(obc_mode=True),
     )
+    if replay:
+        result = result.rerun(backend=backend)
     return result.satellites["sat_000"].fields["obc_mode"][:, 0]
 
 
@@ -155,6 +163,17 @@ def test_strict_requires_a_source(backend: str, guard: Trigger, signal: str) -> 
         (AltitudeAbove(100_000.0), OnboardInputs(orbit="ideal"), [1, 1, 1]),
         # Ideal feedback does not turn an uninitialized estimator into a valid one.
         (EstimatorValid(), OnboardInputs(attitude="ideal"), [0, 0, 0]),
+        # Only an unresolved expression requests the backup mode.
+        (Unavailable(ACEAbove(0.1)), OnboardInputs(), [1, 1, 1]),
+        (Unavailable(Not(ACEAbove(0.1))), OnboardInputs(), [1, 1, 1]),
+        (Unavailable(RateBelow(0.1)), OnboardInputs(), [1, 1, 1]),
+        (Unavailable(AltitudeAbove(0.0)), OnboardInputs(), [1, 1, 1]),
+        (Unavailable(ACEAbove(0.1)), OnboardInputs(attitude="ideal"), [0, 0, 0]),
+        (Unavailable(ACEBelow(0.1)), OnboardInputs(attitude="ideal"), [0, 0, 0]),
+        (~Unavailable(ACEBelow(0.1)), OnboardInputs(), [0, 0, 0]),
+        (Unavailable(ACEAbove(0.1) | MissionTimeAfter(0.0)), OnboardInputs(), [0, 0, 0]),
+        (Unavailable(ACEAbove(0.1) & MissionTimeAfter(1.0)), OnboardInputs(), [0, 0, 0]),
+        (HoldFor(Unavailable(ACEAbove(0.1)), 0.25), OnboardInputs(), [0, 1, 1]),
         # An unavailable reading need not decide the compound condition.
         (ACEBelow(0.1) | MissionTimeAfter(0.0), OnboardInputs(), [1, 1, 1]),
         (ACEBelow(0.1) & MissionTimeAfter(1.0), OnboardInputs(), [0, 0, 0]),
@@ -164,3 +183,40 @@ def test_strict_accepts_a_definite_decision(
     backend: str, guard: Trigger, inputs: OnboardInputs, expected: list[int]
 ) -> None:
     np.testing.assert_array_equal(_modes(backend, guard, inputs=inputs), expected)
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+def test_strict_recovery_checks_priority_then_declaration_order(backend: str) -> None:
+    aligned = ACEBelow(0.1)
+    point = Transition("acquire", "auto", aligned)
+    recover = Transition("acquire", "manual", Unavailable(aligned))
+    first = Transition("acquire", "manual", Unavailable(aligned), priority=1)
+    strict = OnboardInputs()
+    with pytest.raises(ValueError, match="attitude"):
+        _modes(backend, [point, recover], inputs=strict)
+    for transitions in ([recover, point], [point, first]):
+        np.testing.assert_array_equal(_modes(backend, transitions, inputs=strict), [2, 2, 2])
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+def test_guarded_comparison_can_wait_for_recovery(backend: str) -> None:
+    aligned = ACEBelow(0.1)
+    point = Transition("acquire", "auto", ~Unavailable(aligned) & aligned)
+    recover = Transition("acquire", "manual", HoldFor(Unavailable(aligned), 0.25))
+    for transitions in ([point, recover], [recover, point]):
+        missing = _modes(backend, transitions, inputs=OnboardInputs())
+        available = _modes(backend, transitions, inputs=OnboardInputs(attitude="ideal"))
+        np.testing.assert_array_equal(missing, [0, 2, 2])
+        np.testing.assert_array_equal(available, [1, 1, 1])
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+def test_replay_missing_reading_recovery(backend: str) -> None:
+    guard = HoldFor(Unavailable(ACEAbove(0.1)), 0.25)
+    modes = _modes(backend, guard, inputs=OnboardInputs(), replay=True)
+    np.testing.assert_array_equal(modes, [0, 1, 1])
+
+
+def test_unavailable_requires_a_condition() -> None:
+    with pytest.raises(TypeError, match="cannot be combined"):
+        Unavailable(Telecommand("override"))

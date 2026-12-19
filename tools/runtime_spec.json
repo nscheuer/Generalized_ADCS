@@ -26,7 +26,8 @@
     "RATE_ERR_BELOW": 24,
     "RATE_ERR_ABOVE": 25,
     "EST_VALID": 26,
-    "EST_FAILED": 27
+    "EST_FAILED": 27,
+    "UNAVAILABLE": 28
   },
   "monitors": {
     "ANGULAR_RATE": 1,

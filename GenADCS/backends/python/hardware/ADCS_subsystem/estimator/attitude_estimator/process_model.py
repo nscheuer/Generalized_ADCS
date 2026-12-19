@@ -2,9 +2,9 @@
 
 The plain and augmented attitude filters propagate their
 mean by default using nominal inertia, the commanded
-wheel torques and magnetorquer dipoles held over the step, the simulated
-(true) wheel momentum as the augmented filters use (there is no wheel-speed
-sensor model yet), and the disturbance torques the estimator is configured with.
+wheel torques and magnetorquer dipoles held over the step, the selected
+wheel momentum (measured speed times modeled rotor inertia or explicit
+ideal momentum), and the configured disturbance torques.
 The linearised filters (EKF, MEKF, augmented MEKF) propagate covariance with
 the exact derivative of the RK4 step the mean takes (:func:`propagate_sensitivity`):
 the transition, the held-command columns and the augmented-parameter columns.
@@ -714,18 +714,8 @@ def propagate_sensitivity(
 
 
 @njit(cache=True, nogil=True)
-def error_jacobians(
-    q: np.ndarray, w: np.ndarray, model: Any, inputs: Any
-) -> tuple[np.ndarray, np.ndarray]:
-    r"""Continuous left-error Jacobians ``F`` (6x6) and ``B`` (6xm) at step start.
-
-    Error ``[dtheta, dw]`` with ``q_true = Exp(dtheta) q``:
-    ``d(dtheta)/dt = -[w]x dtheta - dw``; ``d(dw)/dt`` has the analytic
-    gyroscopic block ``J_bus^-1([H]x - [w]x J)`` and the attitude block
-    ``J_bus^-1 d(tau)/d(dtheta)`` of :func:`body_torque_attitude_jacobian`. ``B`` holds
-    ``d(wdot)/du``: ``J_bus^-1 a_i`` per wheel, ``J_bus^-1 (a_j x B_b)`` per
-    magnetorquer.
-    """
+def _error_dynamics(q: np.ndarray, w: np.ndarray, model: Any, inputs: Any) -> np.ndarray:
+    """State block F. Diffusion does not need the actuator columns B."""
     inertia = model[1]
     inverse_bus = model[2]
     wheel_axes = model[3]
@@ -743,6 +733,28 @@ def error_jacobians(
     # With only body-fixed wheel torques, the attitude derivative is zero.
     if model[0][1] != 0 or n_m > 0:
         f[3:, :3] = inverse_bus @ body_torque_attitude_jacobian(q, model, inputs, 0.0)
+    return f
+
+
+@njit(cache=True, nogil=True)
+def error_jacobians(
+    q: np.ndarray, w: np.ndarray, model: Any, inputs: Any
+) -> tuple[np.ndarray, np.ndarray]:
+    r"""Continuous left-error Jacobians ``F`` (6x6) and ``B`` (6xm) at step start.
+
+    Error ``[dtheta, dw]`` with ``q_true = Exp(dtheta) q``:
+    ``d(dtheta)/dt = -[w]x dtheta - dw``; ``d(dw)/dt`` has the analytic
+    gyroscopic block ``J_bus^-1([H]x - [w]x J)`` and the attitude block
+    ``J_bus^-1 d(tau)/d(dtheta)`` of :func:`body_torque_attitude_jacobian`. ``B`` holds
+    ``d(wdot)/du``: ``J_bus^-1 a_i`` per wheel, ``J_bus^-1 (a_j x B_b)`` per
+    magnetorquer.
+    """
+    f = _error_dynamics(q, w, model, inputs)
+    inverse_bus = model[2]
+    wheel_axes = model[3]
+    mtq_axes = model[5]
+    n_w = wheel_axes.shape[0]
+    n_m = mtq_axes.shape[0]
     b = np.zeros((6, n_w + n_m))
     for i in range(n_w):
         b[3:, i] = inverse_bus @ wheel_axes[i]
@@ -770,7 +782,11 @@ def acceleration_noise(
     The kernel ``exp(F s)`` uses the continuous left-error Jacobian at the
     prior mean (:func:`error_jacobians`).
     """
-    f, _ = error_jacobians(q, w, model, inputs)
+    f = _error_dynamics(q, w, model, inputs)
+    # The integral of Phi Qc Phi.T vanishes for zero diffusion. Keep the
+    # ordinary validation path for invalid time or non-finite dynamics.
+    if dt >= 0.0 and np.isfinite(dt) and np.all(acceleration_psd == 0.0) and np.all(np.isfinite(f)):
+        return np.zeros((6, 6))
     qc = np.zeros((6, 6))
     qc[3:, 3:] = acceleration_psd
     return van_loan_discretize(f, qc, dt)[1]

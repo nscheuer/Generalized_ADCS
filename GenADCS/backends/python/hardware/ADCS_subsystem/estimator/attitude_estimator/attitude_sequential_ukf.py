@@ -230,15 +230,26 @@ def _cholesky_psd(p: np.ndarray) -> np.ndarray:
                         raise ValueError("UKF covariance correlation must be finite")
                     c_mat[i, j] = val
                     c_mat[j, i] = val
+    # Gershgorin bounds the smallest correlation eigenvalue from below.
+    # Leave a wide margin above the 1e-12 repair threshold for roundoff.
+    well_conditioned = True
+    for i in range(n):
+        radius = 0.0
+        for j in range(n):
+            if i != j:
+                radius += abs(c_mat[i, j])
+        if radius >= 1.0 - 1.0e-8:
+            well_conditioned = False
+            break
     try:
-        vals, vecs = np.linalg.eigh(c_mat)
-        if vals[0] > 1.0e-12:
-            l_c = np.linalg.cholesky(c_mat)
-        else:
-            for i in range(n):
-                vals[i] = max(vals[i], 0.0)
-            reconstructed = (vecs * vals) @ vecs.T + 1.0e-12 * np.eye(n)
-            l_c = np.linalg.cholesky(0.5 * (reconstructed + reconstructed.T))
+        if not well_conditioned:
+            vals, vecs = np.linalg.eigh(c_mat)
+            if vals[0] <= 1.0e-12:
+                for i in range(n):
+                    vals[i] = max(vals[i], 0.0)
+                reconstructed = (vecs * vals) @ vecs.T + 1.0e-12 * np.eye(n)
+                c_mat = 0.5 * (reconstructed + reconstructed.T)
+        l_c = np.linalg.cholesky(c_mat)
         for i in range(n):
             for j in range(i + 1):
                 l_c[i, j] *= d[i]

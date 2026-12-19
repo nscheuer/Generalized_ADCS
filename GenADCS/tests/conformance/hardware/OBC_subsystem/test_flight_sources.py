@@ -1,5 +1,7 @@
 """Exercise independent flight inputs through the OBC and controller at real ticks."""
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -212,9 +214,19 @@ def test_gravity_gradient_waits_for_navigation(backend: str, path: str) -> None:
         transitions=[Transition("off", "on", After(DT))],
     )
     requested = g.ResultsFormat(estimated_rate=True, estimated_position=True)
-    with pytest.raises(ValueError, match="estimator needs orbit"):
-        _run(backend, path, adcs, machine, g.OnboardInputs(), requested)
-    fields = _run(backend, path, adcs, machine, g.OnboardInputs(on_missing="inhibit"), requested)
-    for name in ("estimated_position", "estimated_rate"):
-        assert np.isnan(fields[name][0]).all()
-        assert np.isfinite(fields[name][1:]).all()
+    for inputs in (g.OnboardInputs(), g.OnboardInputs(on_missing="inhibit")):
+        fields = _run(backend, path, adcs, machine, inputs, requested)
+        for name in ("estimated_position", "estimated_rate"):
+            assert np.isnan(fields[name][0]).all()
+            assert np.isfinite(fields[name][1:]).all()
+
+    # Strict mode still catches a missing source at configuration time.
+    with pytest.raises(ValueError, match="(?i)estimator needs orbit"):
+        _run(
+            backend,
+            path,
+            replace(adcs, orbit_estimator=None),
+            machine,
+            g.OnboardInputs(),
+            g.ResultsFormat(estimated_rate=True),
+        )
