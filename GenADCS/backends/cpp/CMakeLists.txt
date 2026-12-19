@@ -606,6 +606,7 @@ add_library(controllers_native_core STATIC
     hardware/ADCS_subsystem/controllers/lovera.cpp
     hardware/ADCS_subsystem/controllers/magspin.cpp
     hardware/ADCS_subsystem/controllers/wisniewski.cpp
+    hardware/ADCS_subsystem/controllers/wisniewski_pd.cpp
     hardware/ADCS_subsystem/controllers/attitude_controller.cpp
     hardware/ADCS_subsystem/controllers/runtime.cpp
     hardware/ADCS_subsystem/controllers/feedforward/passthrough.cpp
@@ -626,9 +627,15 @@ target_compile_features(controllers_native_core PUBLIC cxx_std_17)
 # Python (Numba) and Rust never fuse a*b + c into an fma; GCC and Clang may. The QP
 # allocator's effort term amplifies such last-bit differences in A into different
 # commands, so build it without contraction to match the other backends.
+# The feedback error also needs separately rounded products. An FMA can
+# give an exact half-turn a small signed scalar and reverse the torque.
+# Wheel encoder rounding at half a count likewise depends on separate
+# products for drift, gain and noise.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
     set_source_files_properties(
         hardware/ADCS_subsystem/controllers/allocator/qpallocator.cpp
+        hardware/ADCS_subsystem/controllers/controller.cpp
+        hardware/ADCS_subsystem/sensors/wheel_speed.cpp
         PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 target_include_directories(controllers_native_core PUBLIC
@@ -645,6 +652,7 @@ if(BUILD_TESTING)
         test_lovera
         test_magspin
         test_wisniewski
+        test_wisniewski_pd
         test_attitudecontroller
         feedforward/test_passthrough
         feedback/test_mrpfeedbacklinearization
@@ -948,6 +956,7 @@ add_library(separate_propagation_native STATIC
     propagation/coupled_propagators/coupled_rk4_propagator.cpp
     propagation/coupled_propagators/coupled_dop853_propagator.cpp
     propagation/attitude_propagators/simulation_sampling.cpp
+    hardware/ADCS_subsystem/sensors/wheel_speed.cpp
     propagation/coupled_propagators/sensor_sampling.cpp
     hardware/ADCS_subsystem/sensors/gyroscope.cpp
     hardware/ADCS_subsystem/sensors/magnetometer.cpp
@@ -1156,7 +1165,7 @@ pybind11_add_module(_attitude_estimator ${GENADCS_PYBIND_OPTIONS}
 target_link_libraries(_attitude_estimator PRIVATE attitude_estimator_native)
 set_target_properties(_attitude_estimator PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${GENADCS_EXTENSION_OUTPUT_ROOT}/${ATTITUDE_ESTIMATOR_DIR}")
 if(BUILD_TESTING)
-    foreach(component base censored_measurement coarse_sun_censoring fine_sensor_no_reading attitude_mekf attitude_ekf attitude_sequential_ukf attitude_batched_ukf attitude_sequential_srukf attitude_determination augmented_validation handoff process_model)
+    foreach(component base censored_measurement coarse_sun_censoring fine_sensor_no_reading attitude_mekf attitude_ekf attitude_sequential_ukf attitude_batched_ukf attitude_sequential_srukf attitude_determination augmented_validation handoff process_model measurement_jacobians dynamics_jacobians rk4_transition)
         add_executable(cpp_test_estimator_${component}
             "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/backends/cpp/hardware/ADCS_subsystem/estimator/attitude_estimator/test_${component}.cpp")
         target_link_libraries(cpp_test_estimator_${component} PRIVATE attitude_estimator_native)

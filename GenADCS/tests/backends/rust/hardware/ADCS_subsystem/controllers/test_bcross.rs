@@ -96,7 +96,8 @@ fn test_bcross_damps_angular_rate_in_loop() {
             &mut ctrl_work,
             &mut wheel_cmd,
             &mut dipole_cmd,
-        );
+        )
+        .unwrap();
         let m = Vector3::new(dipole_cmd[0], dipole_cmd[1], dipole_cmd[2]);
         let w_v = Vector3::new(omega[0], omega[1], omega[2]);
         let torque = m.cross(&b_body_v);

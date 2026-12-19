@@ -1,25 +1,30 @@
 //! Augmented unscented Kalman filter with optional sensor bias, inertia, dipole, and torque estimation.
 
+use crate::runtime_codes::{
+    sensor_residual_width, sensor_width, SENSOR_AUTONOMOUS_STAR_TRACKER, SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR, SENSOR_FINE_SUN_SENSOR, SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER,
+};
 use std::f64::consts::PI;
 
-use super::innovation::innovation_solve;
 use super::attitude_mekf::SensorConfig;
-use super::attitude_sequential_ukf::{fine_deviations, sensor_noise_matrix, wrap_angle};
+use super::attitude_sequential_ukf::{
+    chart_limit_angle, fine_deviations, sensor_noise_matrix, wrap_angle,
+};
 use super::augmented_attitude_mekf::{
-    diagnostic_nis, direction_measurement_with_bias_ungated, identity_dyn, matmul_dyn,
-    matmul_nt_dyn, mul, mul3v, normalize, record_augmented_measurement, rk4_propagate_state,
-    sym_dyn, AugmentedAttitudeMEKF, AugmentedConfig, AugmentedEstimate, AugmentedMeta,
-    AugmentedRuntimeState, PsdSpec,
+    clamp_inertia_augmented, diagnostic_nis, identity_dyn, matmul_dyn, matmul_nt_dyn, mul, mul3v,
+    normalize, record_augmented_measurement, rk4_propagate_state, sym_dyn, AugmentedAttitudeMEKF,
+    AugmentedConfig, AugmentedEstimate, AugmentedMeta, AugmentedRuntimeState, PsdSpec,
 };
 use super::base::Mat3;
+use super::direction_correction::direction_prediction_ungated_with_bias;
+use super::innovation::innovation_solve;
 use math_native::{
-    qconj as conjugate, quat_to_mat3 as dcm, dot3, quat_to_rotvec as quaternion_to_rotation_vector, rotvec_to_quat as rotation_to_q, so3_left_jacobian,
+    dot3, qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector,
+    rotvec_to_quat as rotation_to_q, so3_left_jacobian,
 };
 
-#[inline]
-pub(crate) fn chart_limit_angle() -> f64 {
-    2.0 * 0.95_f64.asin()
-}
+use super::direction_correction::raw_magnetic_prediction;
+use super::saturation::{mask_diagnostics, Saturation};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AugmentedAttitudeUKF {
@@ -273,27 +278,32 @@ pub(crate) fn cholesky_psd_dyn(p: &[f64], n: usize) -> Result<Vec<f64>, &'static
             }
         }
     }
-    let (mut vals, vecs) = jacobi_eigh_dyn(&c_mat, n);
-    let min_val = vals.iter().copied().fold(f64::INFINITY, f64::min);
-    let mut l_c = if min_val > 1.0e-12 {
+    use super::attitude_sequential_ukf::correlation_is_well_conditioned;
+    let mut l_c = if correlation_is_well_conditioned(n, |i, j| c_mat[i * n + j]) {
         cholesky_dyn(&c_mat, n)?
     } else {
-        for v in &mut vals {
-            if *v < 0.0 {
-                *v = 0.0;
-            }
-        }
-        let mut reconstructed = vec![0.0; n * n];
-        for i in 0..n {
-            for j in 0..n {
-                let mut sum = if i == j { 1.0e-12 } else { 0.0 };
-                for k in 0..n {
-                    sum += vecs[i * n + k] * vals[k] * vecs[j * n + k];
+        let (mut vals, vecs) = jacobi_eigh_dyn(&c_mat, n);
+        let min_val = vals.iter().copied().fold(f64::INFINITY, f64::min);
+        if min_val > 1.0e-12 {
+            cholesky_dyn(&c_mat, n)?
+        } else {
+            for v in &mut vals {
+                if *v < 0.0 {
+                    *v = 0.0;
                 }
-                reconstructed[i * n + j] = sum;
             }
+            let mut reconstructed = vec![0.0; n * n];
+            for i in 0..n {
+                for j in 0..n {
+                    let mut sum = if i == j { 1.0e-12 } else { 0.0 };
+                    for k in 0..n {
+                        sum += vecs[i * n + k] * vals[k] * vecs[j * n + k];
+                    }
+                    reconstructed[i * n + j] = sum;
+                }
+            }
+            cholesky_dyn(&sym_dyn(&reconstructed, n), n)?
         }
-        cholesky_dyn(&sym_dyn(&reconstructed, n), n)?
     };
     for i in 0..n {
         for j in 0..=i {
@@ -359,22 +369,33 @@ pub(crate) fn quaternion_mean_dyn(quaternions: &[[f64; 4]], weights: &[f64]) -> 
     mean
 }
 
-#[inline]
-pub(crate) fn clamp_inertia_augmented(aug_state: &mut [f64], aug_meta: &AugmentedMeta) {
-    if aug_meta.estimate_inertia {
-        let idx_j = aug_meta.idx_inertia;
-        for k in 0..3 {
-            if aug_state[idx_j + k] < 1.0e-5 {
-                aug_state[idx_j + k] = 1.0e-5;
-            }
-        }
+/// One row per sigma point, including empty rows for a six-state filter.
+/// Keep the variable-width bias and dynamics states in one allocation.
+pub(crate) struct AugmentedRows {
+    data: Vec<f64>,
+    width: usize,
+}
+
+impl std::ops::Index<usize> for AugmentedRows {
+    type Output = [f64];
+
+    fn index(&self, k: usize) -> &Self::Output {
+        let start = k * self.width;
+        &self.data[start..start + self.width]
+    }
+}
+
+impl std::ops::IndexMut<usize> for AugmentedRows {
+    fn index_mut(&mut self, k: usize) -> &mut Self::Output {
+        let start = k * self.width;
+        &mut self.data[start..start + self.width]
     }
 }
 
 pub(crate) struct AugmentedSigmaPoints {
     pub q_pts: Vec<[f64; 4]>,
     pub w_pts: Vec<[f64; 3]>,
-    pub aug_pts: Vec<Vec<f64>>,
+    pub aug_pts: AugmentedRows,
     pub w_m: Vec<f64>,
     pub w_c: Vec<f64>,
 }
@@ -408,18 +429,16 @@ pub(crate) fn sigma_points_from_factor_augmented(
     let count = 2 * n_total + 1;
     let mut q_pts = vec![[0.0; 4]; count];
     let mut w_pts = vec![[0.0; 3]; count];
-    let mut aug_pts = vec![vec![0.0; n_aug]; count];
+    let mut aug_pts = AugmentedRows {
+        data: vec![0.0; count * n_aug],
+        width: n_aug,
+    };
     q_pts[0] = normalize(q);
     w_pts[0] = w;
-    if n_aug > 0 {
-        aug_pts[0].copy_from_slice(aug_state);
-    }
-    let mut offset = vec![0.0; n_total];
+    aug_pts[0].copy_from_slice(aug_state);
     for i in 0..n_total {
-        for r in 0..n_total {
-            offset[r] = gamma * s_mat[r * n_total + i];
-        }
-        let d_theta = [offset[0], offset[1], offset[2]];
+        let offset = |row: usize| gamma * s_mat[row * n_total + i];
+        let d_theta = [offset(0), offset(1), offset(2)];
         // Normalizing the center again can create a false measurement spread.
         if d_theta == [0.0; 3] {
             q_pts[1 + i] = q_pts[0];
@@ -429,13 +448,15 @@ pub(crate) fn sigma_points_from_factor_augmented(
             q_pts[1 + i] = normalize(mul(dq, q_pts[0]));
             q_pts[1 + n_total + i] = normalize(mul(conjugate(dq), q_pts[0]));
         }
-        w_pts[1 + i] = [w[0] + offset[3], w[1] + offset[4], w[2] + offset[5]];
-        w_pts[1 + n_total + i] = [w[0] - offset[3], w[1] - offset[4], w[2] - offset[5]];
-        if n_aug > 0 {
-            for j in 0..n_aug {
-                aug_pts[1 + i][j] = aug_state[j] + offset[6 + j];
-                aug_pts[1 + n_total + i][j] = aug_state[j] - offset[6 + j];
-            }
+        for j in 0..3 {
+            let delta = offset(3 + j);
+            w_pts[1 + i][j] = w[j] + delta;
+            w_pts[1 + n_total + i][j] = w[j] - delta;
+        }
+        for j in 0..n_aug {
+            let delta = offset(6 + j);
+            aug_pts[1 + i][j] = aug_state[j] + delta;
+            aug_pts[1 + n_total + i][j] = aug_state[j] - delta;
         }
     }
     Ok(AugmentedSigmaPoints {
@@ -450,7 +471,7 @@ pub(crate) fn sigma_points_from_factor_augmented(
 pub(crate) fn state_deviations_augmented(
     q_pts: &[[f64; 4]],
     w_pts: &[[f64; 3]],
-    aug_pts: &[Vec<f64>],
+    aug_pts: &AugmentedRows,
     q_ref: [f64; 4],
     w_ref: [f64; 3],
     aug_ref: &[f64],
@@ -481,56 +502,68 @@ pub(crate) fn state_deviations_augmented(
     deviations
 }
 
+/// Prediction owns these points. Propagate them in place before computing the mean.
+#[allow(clippy::type_complexity)]
 pub(crate) fn propagate_sigma_points_augmented(
-    q_pts: &[[f64; 4]],
-    w_pts: &[[f64; 3]],
-    aug_pts: &[Vec<f64>],
-    w_m: &[f64],
+    pts: &mut AugmentedSigmaPoints,
     aug_meta: &AugmentedMeta,
     nominal_inertia: Mat3,
     applied_torque: [f64; 3],
     wheel_momentum: [f64; 3],
     mag_field_i: [f64; 3],
     dt: f64,
-) -> Result<AugmentedEstimate, &'static str> {
-    let count = q_pts.len();
-    let mut q_prop = vec![[0.0; 4]; count];
-    let mut w_prop = vec![[0.0; 3]; count];
-    let mut aug_prop = aug_pts.to_vec();
+) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
     let dynamic_mode = aug_meta.estimate_inertia
         || aug_meta.estimate_residual_dipole
         || aug_meta.estimate_external_torque;
 
-    for k in 0..count {
-        clamp_inertia_augmented(&mut aug_prop[k], aug_meta);
+    use super::augmented_attitude_mekf::InertiaSolve;
+    let fixed = if dynamic_mode && !aug_meta.estimate_inertia {
+        Some(InertiaSolve::new(&[], aug_meta, nominal_inertia)?)
+    } else {
+        None
+    };
+    for k in 0..pts.q_pts.len() {
+        clamp_inertia_augmented(&mut pts.aug_pts[k], aug_meta);
+        let (q, w) = (pts.q_pts[k], pts.w_pts[k]);
         if !dynamic_mode {
-            let increment = rotation_to_q([-w_pts[k][0] * dt, -w_pts[k][1] * dt, -w_pts[k][2] * dt]);
-            q_prop[k] = normalize(mul(increment, q_pts[k]));
-            w_prop[k] = w_pts[k];
+            let increment = rotation_to_q([-w[0] * dt, -w[1] * dt, -w[2] * dt]);
+            pts.q_pts[k] = normalize(mul(increment, q));
         } else {
-            let (qp, wp) = rk4_propagate_state(
-                q_pts[k],
-                w_pts[k],
-                &aug_prop[k],
+            let local;
+            let factor = if let Some(factor) = &fixed {
+                factor
+            } else {
+                local = InertiaSolve::new(&pts.aug_pts[k], aug_meta, nominal_inertia)?;
+                &local
+            };
+            (pts.q_pts[k], pts.w_pts[k]) = rk4_propagate_state(
+                q,
+                w,
+                &pts.aug_pts[k],
                 aug_meta,
-                nominal_inertia,
+                factor,
                 applied_torque,
                 wheel_momentum,
                 mag_field_i,
                 dt,
             )?;
-            q_prop[k] = qp;
-            w_prop[k] = wp;
         }
     }
 
-    Ok(propagated_statistics(&q_prop, &w_prop, &aug_prop, w_m, aug_meta))
+    Ok(propagated_statistics(
+        &pts.q_pts,
+        &pts.w_pts,
+        &pts.aug_pts,
+        &pts.w_m,
+        aug_meta,
+    ))
 }
 
 pub(crate) fn propagated_statistics(
     q_prop: &[[f64; 4]],
     w_prop: &[[f64; 3]],
-    aug_prop: &[Vec<f64>],
+    aug_prop: &AugmentedRows,
     w_m: &[f64],
     aug_meta: &AugmentedMeta,
 ) -> ([f64; 4], [f64; 3], Vec<f64>, Vec<f64>) {
@@ -611,14 +644,10 @@ pub fn predict_augmented_ukf(
         return Ok((q, w, aug_state.to_vec(), sym_dyn(p, n_total)));
     }
     let s_mat = cholesky_psd_dyn(p, n_total)?;
-    let pts = sigma_points_from_factor_augmented(
-        q, w, aug_state, &s_mat, n_total, alpha, beta, kappa,
-    )?;
+    let mut pts =
+        sigma_points_from_factor_augmented(q, w, aug_state, &s_mat, n_total, alpha, beta, kappa)?;
     let (q_mean, w_mean, aug_mean, deviations) = propagate_sigma_points_augmented(
-        &pts.q_pts,
-        &pts.w_pts,
-        &pts.aug_pts,
-        &pts.w_m,
+        &mut pts,
         aug_meta,
         nominal_inertia,
         applied_torque,
@@ -670,7 +699,7 @@ impl UnscentedCorrection {
     ) -> [f64; 3] {
         let (q, w, aug, _) = &self.next;
         let kind = config.code[i];
-        if kind == 2 {
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER {
             let mount = normalize(mul(config.misalignment[i], config.orientation[i]));
             let predicted = normalize(mul(mount, *q));
             let obs = normalize([observed[0], observed[1], observed[2], observed[3]]);
@@ -684,20 +713,27 @@ impl UnscentedCorrection {
         } else {
             &config.bias[i][..m]
         };
-        if kind == 0 {
+        if kind == SENSOR_GYROSCOPE {
             let mount = normalize(mul(config.misalignment[i], config.orientation[i]));
             let rotated = mul3v(dcm(mount), *w);
             return std::array::from_fn(|j| observed[j] - (rotated[j] + bias[j]));
         }
 
         let mut post = [f64::NAN; 3];
-        if let Ok((_, predicted)) =
-            direction_measurement_with_bias_ungated(*q, i, config, bias, offset >= 0)
-        {
+        let prediction = if Saturation::new(config, i, observed).latent_field {
+            raw_magnetic_prediction(config, i, *q, bias)
+        } else {
+            direction_prediction_ungated_with_bias(config, i, *q, bias)
+        };
+        if let Ok((_, predicted)) = prediction {
             for j in 0..m {
                 let r = observed[j] - predicted[j];
                 if r.is_finite() {
-                    post[j] = if matches!(kind, 4 | 5) { wrap_angle(r) } else { r };
+                    post[j] = if matches!(kind, SENSOR_FINE_SUN_SENSOR | SENSOR_FINE_EARTH_SENSOR) {
+                        wrap_angle(r)
+                    } else {
+                        r
+                    };
                 }
             }
         }
@@ -808,7 +844,7 @@ pub(crate) fn compute_measurement_sigma_points(
     sensor_bias_map: &[[isize; 2]],
 ) -> Option<(Vec<f64>, Vec<f64>, [f64; 2])> {
     let count = pts.q_pts.len();
-    if kind == 0 {
+    if kind == SENSOR_GYROSCOPE {
         let mount_q = normalize(mul(
             sensor_config.misalignment[i],
             sensor_config.orientation[i],
@@ -849,11 +885,11 @@ pub(crate) fn compute_measurement_sigma_points(
             z_mean[1] += pts.w_m[k] * mw[1];
             z_mean[2] += pts.w_m[k] * mw[2];
         }
-        let mut dz = vec![0.0; count * 3];
-        for k in 0..count {
-            dz[k * 3] = z_pts[k * 3] - z_mean[0];
-            dz[k * 3 + 1] = z_pts[k * 3 + 1] - z_mean[1];
-            dz[k * 3 + 2] = z_pts[k * 3 + 2] - z_mean[2];
+        let mut dz = z_pts;
+        for row in dz.as_chunks_mut::<3>().0 {
+            for a in 0..3 {
+                row[a] -= z_mean[a];
+            }
         }
         let res = vec![
             observed[0] - z_mean[0],
@@ -861,7 +897,7 @@ pub(crate) fn compute_measurement_sigma_points(
             observed[2] - z_mean[2],
         ];
         Some((dz, res, [0.0; 2]))
-    } else if kind == 2 {
+    } else if kind == SENSOR_AUTONOMOUS_STAR_TRACKER {
         let mount_q = normalize(mul(
             sensor_config.misalignment[i],
             sensor_config.orientation[i],
@@ -884,23 +920,22 @@ pub(crate) fn compute_measurement_sigma_points(
         Some((dz, vec![r_vec[0], r_vec[1], r_vec[2]], [0.0; 2]))
     } else {
         let b_off = sensor_bias_map.get(i).map(|m| m[0]).unwrap_or(-1);
-        let use_override = b_off >= 0;
         let mut z_pts = vec![0.0; count * meas_width];
+        let raw = Saturation::new(sensor_config, i, observed).latent_field;
         for k in 0..count {
-            let b_k: Vec<f64> = if use_override {
+            let bias = if b_off >= 0 {
                 let u = b_off as usize;
-                pts.aug_pts[k][u..u + meas_width].to_vec()
+                &pts.aug_pts[k][u..u + meas_width]
             } else {
-                vec![0.0; meas_width]
+                &[]
             };
-            // No field-of-view test on sigma points: the finite reading is the gate.
-            let Ok((_, z_k)) = direction_measurement_with_bias_ungated(
-                pts.q_pts[k],
-                i,
-                sensor_config,
-                &b_k,
-                use_override,
-            ) else {
+            // The finite reading gates the measurement for every sigma point.
+            let prediction = if raw {
+                raw_magnetic_prediction(sensor_config, i, pts.q_pts[k], bias)
+            } else {
+                direction_prediction_ungated_with_bias(sensor_config, i, pts.q_pts[k], bias)
+            };
+            let Ok((_, z_k)) = prediction else {
                 return None;
             };
             if z_k[..meas_width].iter().any(|x| !x.is_finite()) {
@@ -910,14 +945,14 @@ pub(crate) fn compute_measurement_sigma_points(
                 z_pts[k * meas_width + a] = z_k[a];
             }
         }
-        if kind == 4 || kind == 5 {
-            let mut dz = vec![0.0; count * meas_width];
+        if kind == SENSOR_FINE_SUN_SENSOR || kind == SENSOR_FINE_EARTH_SENSOR {
+            let mut dz = z_pts;
             let mut res = vec![0.0; meas_width];
             let mut extra = [0.0; 2];
             let mut angles = vec![0.0; count];
             for a in 0..meas_width {
                 for k in 0..count {
-                    angles[k] = z_pts[k * meas_width + a];
+                    angles[k] = dz[k * meas_width + a];
                 }
                 let (mean, variance) = fine_deviations(&mut angles, &pts.w_m);
                 for k in 0..count {
@@ -934,10 +969,10 @@ pub(crate) fn compute_measurement_sigma_points(
                     z_mean[a] += pts.w_m[k] * z_pts[k * meas_width + a];
                 }
             }
-            let mut dz = vec![0.0; count * meas_width];
-            for k in 0..count {
+            let mut dz = z_pts;
+            for row in dz.chunks_exact_mut(meas_width) {
                 for a in 0..meas_width {
-                    dz[k * meas_width + a] = z_pts[k * meas_width + a] - z_mean[a];
+                    row[a] -= z_mean[a];
                 }
             }
             let mut res = vec![0.0; meas_width];
@@ -977,6 +1012,8 @@ pub fn step_augmented_ukf(
     )
 }
 
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 fn step_impl(
     q: [f64; 4],
     w: [f64; 3],
@@ -1020,27 +1057,31 @@ fn step_impl(
 
     for i in 0..sensor_config.code.len() {
         let kind = sensor_config.code[i];
-        if !sensor_config.enabled[i] || !(0..=5).contains(&kind) {
+        if !sensor_config.enabled[i]
+            || !(SENSOR_GYROSCOPE..=SENSOR_FINE_EARTH_SENSOR).contains(&kind)
+        {
             continue;
         }
-        let obs_width = match kind {
-            2 => 4,
-            0 | 1 => 3,
-            3 => 1,
-            _ => 2,
-        };
+        let obs_width = sensor_width(kind);
         let off = sensor_config.offsets[i];
         if off + obs_width > readings.len() {
             continue;
         }
         let observed = &readings[off..off + obs_width];
-        if kind == 2 && observed == [0.0; 4] {
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER && observed == [0.0; 4] {
             continue;
         }
         if observed.iter().any(|x| !x.is_finite()) {
             continue;
         }
-        if matches!(kind, 1 | 3 | 4 | 5) && sensor_config.reference.get(i).is_none() {
+        if matches!(
+            kind,
+            SENSOR_MAGNETOMETER
+                | SENSOR_COARSE_SUN_SENSOR
+                | SENSOR_FINE_SUN_SENSOR
+                | SENSOR_FINE_EARTH_SENSOR
+        ) && sensor_config.reference.get(i).is_none()
+        {
             continue;
         }
 
@@ -1058,7 +1099,7 @@ fn step_impl(
             w,
             &aug_state,
         );
-        let meas_width = if matches!(kind, 0..=2) { 3 } else { obs_width };
+        let meas_width = sensor_residual_width(kind);
         let scalars_i = sensor_config.scalars.get(i).copied().unwrap_or([0.0; 3]);
         let r_mat3 = sensor_noise_matrix(kind, meas_width, &sensor_config.noise_cholesky[i], scalars_i);
         let mut r_cov = vec![0.0; meas_width * meas_width];
@@ -1068,7 +1109,7 @@ fn step_impl(
             }
         }
 
-        let Some((dz_pts, residual, extra)) = compute_measurement_sigma_points(
+        let Some((mut dz_pts, mut residual, extra)) = compute_measurement_sigma_points(
             kind,
             i,
             meas_width,
@@ -1084,6 +1125,16 @@ fn step_impl(
             );
             continue;
         };
+
+        let mut saturation = Saturation::new(sensor_config, i, observed);
+        if !saturation.unscented(
+            dz_pts.as_chunks_mut::<3>().0,
+            &pts.w_c,
+            &mut residual,
+            &mut r_cov,
+        ) {
+            continue;
+        }
 
         if meas_width == 2 {
             r_cov[0] += extra[0];
@@ -1105,11 +1156,15 @@ fn step_impl(
             aug_meta,
         ) {
             if let Some(out) = diagnostics.as_deref_mut() {
-                let post = corr.post_fit(i, observed, sensor_config, sensor_bias_map);
+                let mut post = corr.post_fit(i, observed, sensor_config, sensor_bias_map);
+                for a in 0..3 {
+                    post[a] += saturation.shift[a];
+                }
                 let nis = diagnostic_nis(&corr.innovation, &residual);
                 record_augmented_measurement(
                     out, &residual, &corr.innovation, nis, &post, &corr.gain,
                 );
+                mask_diagnostics(out, 43, saturation.discarded());
             }
             (q, w, aug_state, p) = corr.next;
         } else {

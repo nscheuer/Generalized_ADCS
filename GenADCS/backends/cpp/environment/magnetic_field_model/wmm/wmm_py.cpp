@@ -19,8 +19,13 @@ namespace env = omni::environment;
 
 void bind_magnetic_field_model_wmm_wmm(py::module_ &module) {
   py::class_<env::WMM, env::MagneticFieldModel, std::shared_ptr<env::WMM>>(
-      module, "WMM")
-      .def(py::init<>())
-      .def("field", &env::WMM::field)
-      .def("field_inertial_tesla", &env::WMM::field_inertial_tesla);
+      module, "WMM", "NOAA World Magnetic Model WMM2025 with the bundled coefficients.")
+      .def(py::init<>(), "Load the bundled WMM2025 coefficients.")
+      .def("field", &env::WMM::field, py::arg("position_inertial_m"), py::arg("epoch_jd"),
+           "Return the magnetic field in GCRF axes (tesla) at a GCRF position (m) and a Julian "
+           "date (UTC). Same as field_inertial_tesla.")
+      .def("field_inertial_tesla", &env::WMM::field_inertial_tesla, py::arg("position_inertial_m"),
+           py::arg("epoch_jd"),
+           "Return the magnetic field in GCRF axes (tesla) at a GCRF position (m) and a Julian "
+           "date (UTC).");
 }

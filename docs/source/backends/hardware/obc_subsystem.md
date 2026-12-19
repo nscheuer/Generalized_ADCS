@@ -42,8 +42,17 @@ mission entries precede the subsystem entries, preserving order within each
 schedule. Each simulation takes a snapshot at preparation. Editing the
 list from a callback affects the next run only.
 
+If several commands arrive before one OBC poll, each match enters its
+destination mode. The OBC applies the mode's hardware switches followed by
+the command's switches. Changes persist until another switch names the same
+device. For example, disabling a wheel and then disabling a gyro on the same
+poll leaves both off. A later ADCS mode entry can override those switches.
+
 The [ADCS subsystem](adcs_subsystem.md) has a separate, fixed mode and
-goal timeline. It executes on ADCS ticks.
+goal timeline. It executes on ADCS ticks, after any pending OBC mode and
+goal commands. A scheduled goal can therefore replace a braking goal even
+when fault protection selected the braking mode. Check for overlapping
+entries when designing a safe mode.
 
 ## Pausing a simulation to send a command
 
@@ -128,6 +137,12 @@ Swath-cone (`InFOV`) triggers evaluate whether a WGS84 target $(\phi, \lambda, h
 
 $$\cos\theta = \frac{\mathbf{r}_{\text{sat}} \cdot (\mathbf{r}_{\text{sat}} - \mathbf{r}_{\text{tgt}})}{\|\mathbf{r}_{\text{sat}}\| \, \|\mathbf{r}_{\text{sat}} - \mathbf{r}_{\text{tgt}}\|} \ge \cos\theta_{\max}.$$
 
+A direct visibility transition, like a Boolean condition, cannot leave a
+mode on the poll that just entered it. If a timer enters coast at 2 s and
+the target is already visible, the first visibility exit is at 3 s on a
+1 s OBC clock. A continuously true `HoldFor` still starts timing on entry.
+Conditions of the initial mode can fire on the first poll.
+
 ## Mode bindings
 
 The simulator reads three case-sensitive keys in `Mode.bindings`.
@@ -135,11 +150,35 @@ The simulator reads three case-sensitive keys in `Mode.bindings`.
 - `adcs` selects a mode by name, a goal object, or a pair `(mode_name, goal)`.
 - `sensors` and `actuators` each take a device mask, for example `{"actuators": {"main": False}}`.
 
+An OBC state machine supports top-level modes and one level of submodes.
 A submode inherits each omitted key separately from its parent.
+If a submode contains another mode, simulation preparation reports the
+unsupported path. Move the inner modes up one level and update their
+transition targets and bindings.
 The simulator warns about `sensor`, `actuator`, `goal` and capitalization mistakes.
 It ignores these keys during simulation and leaves other metadata alone.
 For example, `{"actuator": {"main": False}}` leaves the thruster enabled if it was already on.
 The diagram can display `goal`, but only `adcs` commands that goal.
+
+## Pointing-error persistence
+
+Leave `modes=None` to monitor every mode. To limit coverage, list exact
+mode names. For example, `mission` covers all its submodes, `mission.track`
+selects one submode, and `track` matches each leaf with that name. Transition
+patterns such as `mission.*` do not expand here. Setup rejects any entry
+that matches no state, even when other entries match.
+
+An `ACEMonitor` measures continuous time above its threshold. A mode change
+preserves that interval if both modes are in the monitor's scope. For example,
+a monitor covering both `acquire` and `track` with a two-second duration
+trips at 2 s if the pointing error stays high from 0 s and the mode changes
+at 1 s. Leaving its scope, a missing reading, a reading at or below the
+threshold or a latched fault clears the interval.
+
+When any fault trips, the OBC enters its recovery mode and suspends all
+FDIR monitors until a transition to a different state clears the latch.
+An overspeed monitor therefore cannot trigger a second fault while the
+spacecraft stays in that recovery mode.
 
 ## Timed transitions
 
@@ -162,9 +201,142 @@ transitions in declaration order.
 All three backends allow for floating-point roundoff when checking OBC and
 ADCS deadlines. At elapsed time $t$, a deadline $D$ is due if
 $D - t \le 4 \epsilon |t|$, where $\epsilon = 2^{-52}$ is binary64 machine
-epsilon. The same comparison treats deadlines such as $0.3 + 0.6$ and $0.9$
-seconds as tied. Two genuinely different deadlines can fall on the same tick
-and still be ordered by time.
+epsilon. The same comparison treats timed transition deadlines such as
+$0.3 + 0.6$ and $0.9$ seconds as tied. Telecommands are sorted by the
+stored arrival time before polling. In binary64, `0.3 + 0.6` sorts before
+`0.9` even when both are due on the same tick. Use one shared timestamp
+when commands must follow the equal-time precedence rule.
+
+## What the flight software can see
+
+Pass an `OnboardInputs` selection to `simulate`, `simulate_constellation`,
+`simulate_mc` or a simulation session. For example, to test a controller
+with a real attitude filter, a perfectly known orbit and ideal wheel readings,
+add this argument to the simulation.
+
+```python
+from GenADCS import OnboardInputs
+
+inputs = OnboardInputs(orbit="ideal", wheel_momentum="ideal")
+# Pass onboard_inputs=inputs alongside the usual simulation arguments.
+```
+
+| Input | Default in `OnboardInputs()` | Explicit alternative |
+| --- | --- | --- |
+| `attitude` | Active estimator's quaternion | `"ideal"` gives the simulated orientation |
+| `angular_rate` | Active rate estimate or an available gyro reading for a determination method | `"ideal"` gives the simulated body rate |
+| `orbit` | Navigation prior or latest solution | `"ideal"` gives the simulated position and velocity |
+| `wheel_momentum` | No telemetry | `"measured"` uses wheel encoders, `"ideal"` supplies simulated rotor momentum |
+
+Each choice is independent. An ideal orbit leaves the attitude and rate
+estimates in use. A fixed quaternion controller can work without an orbit.
+For an idealized pointing experiment without an estimator, set
+`attitude="ideal"` and `angular_rate="ideal"` and supply the other signals
+the experiment needs. A passive spacecraft needs none of these choices.
+
+Hardware knowledge is a separate question. Passing `model_satellite=satellite`
+gives the onboard models the spacecraft's hardware parameters. It cannot supply
+a missing orbit, attitude, rate or wheel reading. Choose a wheel source
+at setup if a consumer in any mode needs momentum. For `"measured"`, fit
+each physical wheel with a [speed sensor](actuators.md). The OBC reads
+the last completed sample. The controller can use a new reading later
+on the same tick.
+At time zero the OBC runs before the first sensor sample. A comparison
+waiting for a wheel encoder or a gyro used by QUEST, TRIAD or REQUEST is
+unknown, even with `on_missing="raise"`. It cannot trip a fault monitor,
+fire a transition or start a `HoldFor` timer by itself. At the next OBC
+tick a missing reading, for example from a disabled sensor, follows
+`on_missing` as usual. This startup rule does not postpone checks for a
+missing attitude, navigation solution, covariance or reference rate.
+
+An attitude estimator can wait for a configured receiver's first fix
+under either policy. This exception applies to the estimator itself.
+With `on_missing="raise"`, a controller or OBC condition that needs the
+missing orbit still stops the run. To inhibit those actions instead, choose
+`on_missing="inhibit"`. Unknown comparisons cannot select a mode, and a
+dependent controller requests zero until it has the inputs it needs.
+Independent telecommands, valid alternative transitions and sensor-only
+controllers can still run. A numerical estimator failure follows the separate
+fault policy below. The OBC uses the prior or the most recent completed
+update. A controller can use a measurement made later on that same tick.
+
+For example, B-cross can change the magnetic dipole while an attitude
+filter waits for its first GNSS fix. If those commands cannot be replayed,
+the filter starts from its prior at the fix and uses the current readings.
+With constant commands it predicts over the full wait. This [startup
+rule](estimator.md) applies only before the first attitude update. It
+cannot reset a running or failed filter.
+
+For a fleet, pass one selection or a list with one per member. The saved run
+configuration records the selection for replay. Physics, sensor generation
+and truth logs continue to use the simulated state.
+
+Omitting `onboard_inputs` or passing `None` is equivalent to `OnboardInputs()`.
+To change the sources for a saved run, call `to_inputs()`, replace the
+`onboard_inputs` entry and start a new simulation. This requires
+run configuration version 4.
+
+## Body rate for transitions and fault monitors
+
+`RateAbove`, `RateBelow` and `AngularRateMonitor` compare the magnitude of
+the onboard body rate. `RateErrorAbove` and `RateErrorBelow` subtract the
+goal rate before taking the magnitude. With an active rate filter, the OBC
+uses the prior of the selected ADCS mode at time zero, then the last
+completed estimate. The OBC runs before sensor sampling, so a gyro update
+can change the decision on the next OBC tick at the earliest. Older runs
+used the simulated body rate and may switch modes at different times.
+
+QUEST, TRIAD and REQUEST have no rate prior. An enabled gyro can supply a
+rate before the first attitude solution, starting at the OBC tick after the
+sample. Without a finite gyro reading on the last sample, rate comparisons
+are unavailable. A moving free-roll reference also needs an attitude fix.
+A failed filter leaves these comparisons unavailable. Use `EstimatorFailed()`
+for recovery. A mode without a rate estimate needs an explicit ideal rate
+if it uses a rate condition.
+
+### When a reading is unavailable
+
+An unavailable comparison stays unknown under `Not`. For example,
+`Not(ACEAbove(0.1))` cannot establish that the pointing error is small
+before the first attitude solution. A missing reading breaks a continuous
+`HoldFor` interval. An independent true alternative in an OR condition
+can still trigger a transition. A measured rate of zero is a valid reading.
+
+Use `Unavailable(condition)` for an explicit recovery transition. For example,
+`Unavailable(RateBelow(0.1))` is true when the rate comparison cannot be
+made. A known rate above or below the threshold makes this trigger false.
+`~Unavailable(condition)` tests whether the answer is known.
+
+The wrapper checks the result of the entire expression. A true alternative
+in an OR makes the answer known even if the other comparison lacks a reading.
+`HoldFor(Unavailable(RateBelow(0.1)), 2.0)` requires two seconds of
+continuous unavailability. This trigger handles its own comparison only.
+Other consumers still follow `on_missing`. The trigger checks availability
+at the decision time and does not measure the age of a sample.
+
+With the default `on_missing="raise"`, an unresolved comparison stops
+the run even if a later transition can fire. The OBC checks general
+conditions in descending priority, breaking ties in declaration order.
+For example, to leave acquisition when pointing error falls below 0.1 rad
+and enter safe mode when that error is unavailable, check recovery first.
+
+```python
+from GenADCS.backends.python.hardware import ACEBelow, Transition, Unavailable
+
+aligned = ACEBelow(0.1)
+transitions = [
+    Transition("acquire", "safe", Unavailable(aligned), priority=1),
+    Transition("acquire", "point", aligned),
+]
+```
+
+To make the two conditions work in either order, use
+`~Unavailable(aligned) & aligned` for the transition to `point`.
+It evaluates to false when the error is unknown. Use this form also
+when the recovery transition must wait for a `HoldFor` timer.
+
+Wheel saturation fractions use the controller model's momentum limits.
+The physical wheels still saturate at the spacecraft's actual limits.
 
 ## Attitude estimator health
 
@@ -192,8 +364,9 @@ estimate-dependent requests are zero.
   for a solution. Their missing attitude covariance is an all-NaN $3 \times 3$
   block. Before the first fix, `EstimatorValid()` and `EstimatorFailed()` are
   both false. Losing a fix sets `EstimatorFailed()` until a usable solution
-  returns. A mode without an estimator still counts as valid for truth
-  feedback unless a previous fault is outstanding.
+  returns. With explicit inputs, ideal feedback alone cannot make
+  `EstimatorValid()` true. Older runs with implicit sources count a mode
+  without an estimator as valid unless a fault is outstanding.
 - **Numerical failure.** The post-update checks reject a zero or non-finite
   quaternion, non-finite rates or augmented states, non-finite entries in
   the required covariance block and variances below $-10^{-12}$. A large

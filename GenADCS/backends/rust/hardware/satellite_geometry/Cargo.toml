@@ -1,5 +1,5 @@
 [package]
-name = "adcs-omni-rust-satellite-geometry"
+name = "genadcs-rust-satellite-geometry"
 version.workspace = true
 edition = "2021"
 

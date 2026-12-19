@@ -12,8 +12,6 @@
 
 namespace omni::hardware::controllers {
 
-inline constexpr int CTRL_PARAM_WIDTH = 8;
-
 class ControllerTable {
 public:
   ControllerTable();
@@ -74,7 +72,7 @@ void sync_actuator_enable(const std::vector<bool> &rw_enabled,
                           Eigen::Ref<Eigen::VectorXd> wheel_commands,
                           Eigen::Ref<Eigen::VectorXd> dipole_commands);
 
-std::tuple<Eigen::Vector3d, Eigen::Vector4d, Eigen::Vector3d, Eigen::Vector3d> step_controller(
+ControllerOutput step_controller(
     std::size_t ctrl_idx, double dt_ctrl, const Eigen::Vector4d &q, const Eigen::Vector3d &omega,
     const Eigen::Vector4d &q_goal, const Eigen::Vector3d &w_goal,
     const Eigen::Ref<const Eigen::VectorXd> &wheel_momenta,

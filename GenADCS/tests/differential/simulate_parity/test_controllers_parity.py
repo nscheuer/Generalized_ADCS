@@ -22,6 +22,7 @@ import pytest
 from GenADCS import (
     ADCSSubsystem,
     Magnetorquer,
+    OnboardInputs,
     ReactionWheel,
     Satellite,
     SatelliteGeometry,
@@ -42,6 +43,7 @@ from GenADCS.backends.python.hardware import (
     Passthrough,
     QuaternionPD,
     Wisniewski,
+    WisniewskiPD,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers import (
     LPAllocator,
@@ -99,7 +101,15 @@ MAGNETIC = {
         lambda: QuaternionGoal(tuple(GOAL_Q)),
     ),
     "wisniewski": (
-        lambda: Wisniewski(kp=np.diag((0.2, 0.3, 0.4)), kd=np.diag((4.0, 5.0, 6.0))),
+        lambda: Wisniewski(
+            lambda_s=np.diag((0.010, 0.012, 0.015)),
+            lambda_q=np.diag((2e-3, 3e-3, 4e-3)),
+            gyro_compensation=True,
+        ),
+        lambda: QuaternionGoal(tuple(GOAL_Q)),
+    ),
+    "wisniewski_pd": (
+        lambda: WisniewskiPD(kp=np.diag((0.2, 0.3, 0.4)), kd=np.diag((4.0, 5.0, 6.0))),
         lambda: QuaternionGoal(tuple(GOAL_Q)),
     ),
     "magspin": (
@@ -139,6 +149,9 @@ def _magnetic_case(law: str, placement: str, solver: str) -> Case:
         state=initial_state(rates=spin, attitude=np.array([math.cos(0.25), 0.15, 0.0, 0.2]) / np.linalg.norm([math.cos(0.25), 0.15, 0.0, 0.2])),
         solver=make_solver(solver, DT, TF),
         resultsformat=fmt(N=EVERY, **{name: True for name in MAG_FIELDS}),
+        onboard_inputs=None
+        if law in GOALLESS
+        else OnboardInputs(attitude="ideal", angular_rate="ideal"),
     )
 
 
@@ -240,6 +253,11 @@ def _attitude_case(feedback: str, allocator: str, desat: str, solver: str, place
         state=initial_state(rates=(0.02, -0.01, 0.015), wheel_count=len(wheels)),
         solver=make_solver(solver, DT, TF),
         resultsformat=fmt(N=EVERY, **{name: True for name in ATT_FIELDS}),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal" if placement == "mode" else "estimated",
+            angular_rate="ideal",
+            wheel_momentum="ideal",
+        ),
     )
 
 

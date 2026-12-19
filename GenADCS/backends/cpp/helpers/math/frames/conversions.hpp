@@ -3,10 +3,12 @@
 #ifndef ADCS_OMNI_FRAMES_CONVERSIONS_HPP
 #define ADCS_OMNI_FRAMES_CONVERSIONS_HPP
 
+#include "../../earth_constants.hpp"
 #include "frames.hpp"
 
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace omni::frames {
 /// Nominal mean angular velocity of the Earth, rad/s: the WGS 84 and GRS80
@@ -15,7 +17,7 @@ namespace omni::frames {
 /// inertial frame (omega x r). The other WGS 84 rate, 7.2921158553e-5 rad/s
 /// (TR8350.2 eq. 3-10), is measured in a frame that precesses with the
 /// equinox and is not used for that.
-inline constexpr double kEarthRotationRateRadPerS = 7.292115e-5;
+inline constexpr double kEarthRotationRateRadPerS = constants::EARTH_ROTATION_RATE_RAD_S;
 /// @brief Supported reference frames for coordinate transformations.
 enum class Frame { Gcrf, Ecef, Body, Lvlh, Teme };
 
@@ -36,6 +38,15 @@ Matrix3 gcrf_to_lvlh_matrix(const Vector3 &position_gcrf,
 /// @brief Compute the 3x3 rotation matrix from GCRF to ECEF (ITRF) frame.
 Matrix3 gcrf_to_ecef_matrix(double jd_ut1, double jd_tt, double xp = 0.0,
                             double yp = 0.0);
+/// @brief GCRF-to-ECEF matrix and its exact time derivative [1/s].
+///
+/// Differentiates precession, the four-term nutation, the equation of the
+/// equinoxes and GMST82 with both Julian dates advancing at one day per day;
+/// polar motion is constant. The ECEF-to-GCRF rate is the transpose.
+std::pair<Matrix3, Matrix3> gcrf_to_ecef_matrix_and_rate(double jd_ut1, double jd_tt,
+                                                         double xp = 0.0, double yp = 0.0);
+/// @brief Time derivative [1/s] of gcrf_to_ecef_matrix.
+Matrix3 gcrf_to_ecef_matrix_rate(double jd_ut1, double jd_tt, double xp = 0.0, double yp = 0.0);
 /// @brief Compute the 3x3 rotation matrix from ECEF (ITRF) to GCRF frame.
 Matrix3 ecef_to_gcrf_matrix(double jd_ut1, double jd_tt, double xp = 0.0,
                             double yp = 0.0);

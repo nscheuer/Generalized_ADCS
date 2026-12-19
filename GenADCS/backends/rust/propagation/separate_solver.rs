@@ -1,3 +1,5 @@
+use adcs_subsystem::state_layout::{BASE_SIZE, POSITION, VELOCITY};
+
 use super::{normalize_q, project_wheel_momentum, NativeProgress, Runtime};
 
 /// Reject a runtime whose orbit forces or thrust the split solver would drop.
@@ -141,20 +143,46 @@ pub(super) fn integrate_uncoupled_on_orbit(
         require_two_body_orbit(runtime, ignore_thruster_force)?;
     }
     // The orbit advances with its independent Keplerian or SGP4 model.
-    let orbit_after = |y: &[f64], elapsed: f64, h: f64, mu: f64| -> Result<([f64; 3], [f64; 3]), String> {
-        match sgp4 {
-            Some((record, residual_s)) => super::orbital_propagators::sgp4_orbital_propagator::sgp4_orbit_at(
-                record,
-                jd,
-                residual_s + elapsed + h,
-            ),
-            None => super::orbital_propagators::keplerian_orbital_propagator::keplerian_step_native(
-                [y[7], y[8], y[9]],
-                [y[10], y[11], y[12]],
-                mu,
-                h,
-            ),
+    let orbit_after =
+        |y: &[f64], elapsed: f64, h: f64, mu: f64| -> Result<([f64; 3], [f64; 3]), String> {
+            match sgp4 {
+                Some((record, residual_s)) => {
+                    super::orbital_propagators::sgp4_orbital_propagator::sgp4_orbit_at(
+                        record,
+                        jd,
+                        residual_s + elapsed + h,
+                    )
+                }
+                None => {
+                    super::orbital_propagators::keplerian_orbital_propagator::keplerian_step_native(
+                        super::vec3(&y[POSITION..VELOCITY]),
+                        super::vec3(&y[VELOCITY..BASE_SIZE]),
+                        mu,
+                        h,
+                    )
+                }
+            }
+        };
+    let apply_reference = |state: &mut [f64], epoch: f64, elapsed: f64, runtime: &Runtime| {
+        use super::attitude_propagators::reference_attitude_propagator::{
+            set_reference, set_reference_with_rates,
+        };
+        if sgp4.is_none() {
+            return set_reference(state, epoch, reference_mode, runtime);
         }
+        // SGP4 velocity defines the tangent but can differ from dr/dt.
+        // Differentiate both channels independently of solver dt.
+        const H: f64 = 0.2;
+        let (r0, v0) = orbit_after(state, elapsed, -H, runtime.mu)?;
+        let (r1, v1) = orbit_after(state, elapsed, H, runtime.mu)?;
+        set_reference_with_rates(
+            state,
+            epoch,
+            reference_mode,
+            runtime,
+            std::array::from_fn(|i| (r1[i] - r0[i]) / (2.0 * H)),
+            std::array::from_fn(|i| (v1[i] - v0[i]) / (2.0 * H)),
+        )
     };
     runtime.validate()?;
     if !dt.is_finite() || dt <= 0.0 {
@@ -181,19 +209,14 @@ pub(super) fn integrate_uncoupled_on_orbit(
     normalize_q(&mut y)?;
     if sgp4.is_some() {
         let (position, velocity) = orbit_after(&y, 0.0, 0.0, runtime.mu)?;
-        y[7..10].copy_from_slice(&position);
-        y[10..13].copy_from_slice(&velocity);
+        y[POSITION..VELOCITY].copy_from_slice(&position);
+        y[VELOCITY..BASE_SIZE].copy_from_slice(&velocity);
     }
     if !runtime.wheel_commands.is_empty() {
         project_wheel_momentum(&mut y, runtime)?;
     }
     if reference_mode >= 0 {
-        super::attitude_propagators::reference_attitude_propagator::set_reference(
-            &mut y,
-            jd,
-            reference_mode,
-            runtime,
-        )?;
+        apply_reference(&mut y, jd, 0.0, runtime)?;
     }
     super::check_integration_state(&y, runtime.radius, 0.0)?;
     let (full, remainder) = super::split_duration(tf, dt);
@@ -232,18 +255,13 @@ pub(super) fn integrate_uncoupled_on_orbit(
             )?;
         } else {
             let (position, velocity) = orbit_after(&y, elapsed, step_dt, runtime.mu)?;
-            y[7..10].copy_from_slice(&position);
-            y[10..13].copy_from_slice(&velocity);
+            y[POSITION..VELOCITY].copy_from_slice(&position);
+            y[VELOCITY..BASE_SIZE].copy_from_slice(&velocity);
         }
         let t_after = if row + 1 == total { tf } else { ((row + 1) as f64 * dt).min(tf) };
         super::check_integration_state(&y, runtime.radius, t_after)?;
         if reference_mode >= 0 {
-            super::attitude_propagators::reference_attitude_propagator::set_reference(
-                &mut y,
-                epoch + step_dt / 86400.0,
-                reference_mode,
-                runtime,
-            )?;
+            apply_reference(&mut y, epoch + step_dt / 86400.0, t_after, runtime)?;
         }
         let completed = row + 1;
         let recorded = completed % record_every == 0 || completed == total;

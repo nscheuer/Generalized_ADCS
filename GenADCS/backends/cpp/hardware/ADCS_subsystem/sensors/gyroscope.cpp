@@ -6,7 +6,7 @@
 #include <stdexcept>
 
 namespace omni::hardware::sensors {
-Gyroscope::Gyroscope(V p, Q q, Q mis, double saturation, M covariance, V b,
+Gyroscope::Gyroscope(V p, QuatArray q, QuatArray mis, double saturation, M covariance, V b,
                      bool est_bias)
     : position(p), orientation(kernels::normalize(q)),
       misalignment(kernels::normalize(mis)), saturation_value(saturation),

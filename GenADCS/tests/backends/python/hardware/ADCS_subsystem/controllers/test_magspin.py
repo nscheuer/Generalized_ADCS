@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.environment import DE421, Earth, Environment, IGRF14
 from GenADCS.backends.python.hardware import (
@@ -93,7 +94,14 @@ def test_magspin_validation_and_requires_magnetometer() -> None:
         ),
     )
     with pytest.raises(ValueError, match="Magnetometer"):
-        simulate(sat_no_mag, env, DynamicsConfig([], []), state, solver)
+        simulate(
+            sat_no_mag,
+            env,
+            DynamicsConfig([], []),
+            state,
+            solver,
+            onboard_inputs=OnboardInputs(angular_rate="ideal"),
+        )
 
 
 def test_magspin_stabilizes_spin_and_points_momentum_at_sun() -> None:
@@ -147,6 +155,7 @@ def test_magspin_stabilizes_spin_and_points_momentum_at_sun() -> None:
             goal_attitude=True,
             commanded_magnetic_dipole=True,
         ),
+        onboard_inputs=OnboardInputs(attitude="ideal", angular_rate="ideal", orbit="ideal"),
     ).satellites["sat_000"]
 
     assert np.any(np.abs(res.commanded_magnetic_dipole) > 0.0)

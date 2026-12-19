@@ -5,6 +5,7 @@ import math
 import numpy as np
 from numba import njit
 
+from GenADCS.backends.shared._sgp4_time import stepped_orbit
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.helpers.math.kepler import keplerian_step
@@ -13,6 +14,7 @@ from GenADCS.backends.python.propagation.coupled_propagators._state_layout impor
 )
 from GenADCS.backends.python.state import OrbitalState, State
 from GenADCS.backends.python.helpers.math.time._time_grid import split_duration
+from GenADCS.backends.shared import _runtime_spec as layout
 
 
 @njit(cache=True, nogil=True)
@@ -29,9 +31,9 @@ def _integrate_keplerian(
     total_steps = full_steps + int(remainder > 0.0)
     for row in range(total_steps):
         step_dt = remainder if row == full_steps else dt
-        position, velocity = keplerian_step(y[7:10], y[10:13], mu, step_dt)
-        y[7:10] = position
-        y[10:13] = velocity
+        position, velocity = keplerian_step(y[layout.POSITION], y[layout.VELOCITY], mu, step_dt)
+        y[layout.POSITION] = position
+        y[layout.VELOCITY] = velocity
         completed = row + 1
         if completed % record_every == 0:
             output[completed // record_every] = y
@@ -99,10 +101,11 @@ class KeplerianOrbitalPropagator:
         position, velocity = keplerian_step(
             state.orbit.position, state.orbit.velocity, mu, self.dt
         )
-        orbit = OrbitalState.from_cartesian(
+        orbit = stepped_orbit(
+            OrbitalState.from_cartesian,
+            state.orbit,
+            self.dt,
             position,
             velocity,
-            state.orbit.julian_date + self.dt / 86400.0,
-            state.orbit.ephemeris,
         )
         return State(state.attitude, orbit, state.internal)

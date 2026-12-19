@@ -1,3 +1,5 @@
+#include "../../hardware/ADCS_subsystem/state_layout.hpp"
+
 #include "coupled_rk4_propagator.hpp"
 #include <algorithm>
 #include <cmath>
@@ -5,6 +7,7 @@
 #include <stdexcept>
 
 namespace omni::propagation {
+namespace layout = omni::hardware::layout;
 namespace {
 // Shorten a crossing step using its integrated momentum change. A varying
 // wheel rate can require another trial. Only snap an approaching wheel if
@@ -14,7 +17,7 @@ double wheel_fraction(const Vector &start, Vector &trial, const Runtime &p) {
   Eigen::Vector3d correction = Eigen::Vector3d::Zero();
   for (Eigen::Index i = 0; i < p.wheel_commands.size(); ++i) {
     const double limit = p.wheel_max_momentum[i];
-    const double before = start[13 + i], after = trial[13 + i];
+    const double before = start[layout::BASE_SIZE + i], after = trial[layout::BASE_SIZE + i];
     if (!std::isfinite(after))
       throw std::invalid_argument("RK4 produced non-finite wheel momentum");
     if (!std::isfinite(limit))
@@ -27,11 +30,11 @@ double wheel_fraction(const Vector &start, Vector &trial, const Runtime &p) {
       fraction = std::min(fraction, (stop - before) / (after - before));
     } else if (excess > 0.0 || (excess >= -tol && (stop > 0.0 ? after > before : after < before))) {
       correction += p.wheel_axes.row(i).transpose() * (after - stop);
-      trial[13 + i] = stop;
+      trial[layout::BASE_SIZE + i] = stop;
     }
   }
   if (!correction.isZero(0.0))
-    trial.segment<3>(4) += p.inverse_inertia * correction;
+    trial.segment<3>(layout::RATES) += p.inverse_inertia * correction;
   return fraction;
 }
 } // namespace
@@ -64,19 +67,19 @@ void rk4_step(Vector &y, double jd, double dt, const Runtime &p, RK4Workspace &w
     }
     w.trial = start + h * 0.5 * w.k1;
     if (orbit_at)
-      w.trial.segment<6>(7) = midpoint;
+      w.trial.segment<6>(layout::POSITION) = midpoint;
     derivative(w.trial, mid_jd, p, w.k2, &start);
     w.trial = start + h * 0.5 * w.k2;
     if (orbit_at)
-      w.trial.segment<6>(7) = midpoint;
+      w.trial.segment<6>(layout::POSITION) = midpoint;
     derivative(w.trial, mid_jd, p, w.k3, &start);
     w.trial = start + h * w.k3;
     if (orbit_at)
-      w.trial.segment<6>(7) = endpoint;
+      w.trial.segment<6>(layout::POSITION) = endpoint;
     derivative(w.trial, epoch + h / day, p, w.k4, &start);
     w.trial = start + (h / 6.) * (w.k1 + 2 * w.k2 + 2 * w.k3 + w.k4);
     if (orbit_at)
-      w.trial.segment<6>(7) = endpoint;
+      w.trial.segment<6>(layout::POSITION) = endpoint;
 
     const double fraction = p.wheel_commands.size() ? wheel_fraction(start, w.trial, p) : 1.0;
     if (fraction < 1.0) {
@@ -89,7 +92,7 @@ void rk4_step(Vector &y, double jd, double dt, const Runtime &p, RK4Workspace &w
     w.trial.segment<4>(0).normalize();
     if (end == dt) {
       if (orbit_at)
-        w.trial.segment<6>(7) = y.segment<6>(7);
+        w.trial.segment<6>(layout::POSITION) = y.segment<6>(layout::POSITION);
       y = w.trial;
       return;
     }

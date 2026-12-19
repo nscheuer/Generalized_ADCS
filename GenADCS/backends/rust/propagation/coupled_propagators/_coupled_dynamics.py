@@ -2,21 +2,51 @@
 from types import SimpleNamespace
 import numpy as np
 from GenADCS.backends.rust.dynamics._body_disturbances import prepare_body_disturbances
+from GenADCS.backends.shared.actuator_records import prepare_actuators
 from GenADCS.backends.shared.validation import (
     is_builtin_dynamics_model,
     is_builtin_environment_model,
     symmetric_geometry_inertia,
 )
 from GenADCS.backends.rust.dynamics._geometry import prepare_panels
+from GenADCS.backends.shared._runtime_spec import (
+    ATMOSPHERE_NONE,
+    ATMOSPHERE_NRLMSISE00,
+    ATMOSPHERE_SMAD,
+    MAGNETIC_CHAOS8,
+    MAGNETIC_IGRF14,
+    MAGNETIC_NONE,
+    MAGNETIC_WMM,
+)
 from GenADCS.backends.shared.space_weather import estimator_needs_drag, space_weather_runtime
-from GenADCS.backends.rust.hardware.ADCS_subsystem.actuators.magnetorquer import magnetorquer_axis
-from GenADCS.backends.rust.hardware.ADCS_subsystem.actuators.reaction_wheel import reaction_wheel_axis
 from GenADCS.backends.shared.ephemeris import ephemeris_path
 SECONDS_PER_DAY=86400.0
 _FORCE_NAMES=frozenset({"ZonalForceModel","ProjectedAreaDragForceModel","SentmanDragForceModel","ProjectedAreaSRPForceModel","LunisolarForceModel","BodyFixedForceModel"})
 _TORQUE_NAMES=frozenset({"StaticGravityGradientModel","ProjectedAreaDragTorqueModel","SentmanDragTorqueModel","ProjectedAreaSRPTorqueModel","StaticResidualDipoleModel","ConstantTorqueModel"})
 
-_ATMOSPHERE_KINDS={"NRLMSISE00":1,"SMADAtmosphere":2}
+SECONDS_PER_DAY = 86400.0
+_FORCE_NAMES = frozenset(
+    {
+        "ZonalForceModel",
+        "ProjectedAreaDragForceModel",
+        "SentmanDragForceModel",
+        "ProjectedAreaSRPForceModel",
+        "LunisolarForceModel",
+        "BodyFixedForceModel",
+    }
+)
+_TORQUE_NAMES = frozenset(
+    {
+        "StaticGravityGradientModel",
+        "ProjectedAreaDragTorqueModel",
+        "SentmanDragTorqueModel",
+        "ProjectedAreaSRPTorqueModel",
+        "StaticResidualDipoleModel",
+        "ConstantTorqueModel",
+    }
+)
+
+_ATMOSPHERE_KINDS = {"NRLMSISE00": ATMOSPHERE_NRLMSISE00, "SMADAtmosphere": ATMOSPHERE_SMAD}
 
 
 def _atmosphere_fields(atmosphere, has_drag):
@@ -24,36 +54,25 @@ def _atmosphere_fields(atmosphere, has_drag):
     if atmosphere is None:
         if has_drag:
             raise ValueError("drag requires environment.atmosphere")
-        return {"atmosphere_kind":0,"atmosphere_altitude_km":np.empty(0),"atmosphere_density":np.empty(0)}
-    kind=_ATMOSPHERE_KINDS.get(type(atmosphere).__name__,0)
-    if has_drag and not is_builtin_environment_model(atmosphere, _ATMOSPHERE_KINDS):
-        raise ValueError("compiled drag requires environment.atmosphere=NRLMSISE00() or SMADAtmosphere()")
-    if kind==2:
         return {
-            "atmosphere_kind":2,
-            "atmosphere_altitude_km":np.ascontiguousarray(atmosphere.altitude_range,dtype=np.float64),
-            "atmosphere_density":np.ascontiguousarray(atmosphere.rho_range,dtype=np.float64),
+            "atmosphere_kind": ATMOSPHERE_NONE,
+            "atmosphere_altitude_km": np.empty(0),
+            "atmosphere_density": np.empty(0),
+        }
+    kind = _ATMOSPHERE_KINDS.get(type(atmosphere).__name__, ATMOSPHERE_NONE)
+    if has_drag and not is_builtin_environment_model(atmosphere, _ATMOSPHERE_KINDS):
+        raise ValueError(
+            "compiled drag requires environment.atmosphere=NRLMSISE00() or SMADAtmosphere()"
+        )
+    if kind == ATMOSPHERE_SMAD:
+        return {
+            "atmosphere_kind": ATMOSPHERE_SMAD,
+            "atmosphere_altitude_km": np.ascontiguousarray(
+                atmosphere.altitude_range, dtype=np.float64
+            ),
+            "atmosphere_density": np.ascontiguousarray(atmosphere.rho_range, dtype=np.float64),
         }
     return {"atmosphere_kind":kind,"atmosphere_altitude_km":np.empty(0),"atmosphere_density":np.empty(0)}
-
-
-def _thruster_direction_with_misalignment(orientation, misalignment):
-    axis = np.asarray(orientation, dtype=np.float64)
-    norm = float(np.linalg.norm(axis))
-    if not np.isfinite(norm) or norm <= 0.0:
-        raise ValueError("thruster orientation must be a nonzero finite vector")
-    axis = axis / norm
-    rx, ry, rz = (float(misalignment[0]), float(misalignment[1]), float(misalignment[2]))
-    if rx == 0.0 and ry == 0.0 and rz == 0.0:
-        return np.ascontiguousarray(axis)
-    cx, sx = np.cos(rx), np.sin(rx)
-    cy, sy = np.cos(ry), np.sin(ry)
-    cz, sz = np.cos(rz), np.sin(rz)
-    rot_x = np.array([[1.0, 0.0, 0.0], [0.0, cx, -sx], [0.0, sx, cx]], dtype=np.float64)
-    rot_y = np.array([[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]], dtype=np.float64)
-    rot_z = np.array([[cz, -sz, 0.0], [sz, cz, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
-    direction = rot_z @ (rot_y @ (rot_x @ axis))
-    return np.ascontiguousarray(direction / np.linalg.norm(direction))
 
 
 def _same_array(actual, expected):
@@ -113,32 +132,8 @@ def _prepare(satellite, environment, dynamics, *, is_model=False):
     inertia=symmetric_geometry_inertia(geometry.inertia)
     if np.linalg.eigvalsh(inertia).min()<=0:
         raise ValueError("geometry.inertia must be positive definite")
-    from GenADCS.backends.shared.validation import validate_wheel_misalignment, validate_wheel_torque
-
-    wheels = satellite.adcs.reaction_wheels
-    validate_wheel_misalignment(wheels)
-    validate_wheel_torque(wheels, is_model=is_model)
-    wheel_axes=np.ascontiguousarray(np.array([reaction_wheel_axis(wheel.orientation) for wheel in wheels],dtype=np.float64).reshape((-1,3)))
-    wheel_inertias=np.ascontiguousarray(np.array([wheel.rotational_inertia for wheel in wheels],dtype=np.float64))
-    wheel_torque_limits=np.asarray([wheel.max_torque for wheel in wheels],dtype=np.float64)
-    wheel_max_momentum=np.asarray([wheel.max_momentum for wheel in wheels],dtype=np.float64)
-    if (
-        not np.all(np.isfinite(wheel_axes))
-        or not np.all(np.isfinite(wheel_inertias))
-        or np.any(wheel_inertias<=0.0)
-        or not np.all(np.isfinite(wheel_torque_limits))
-        or np.any(wheel_torque_limits<=0.0)
-        or not np.all(np.isfinite(wheel_max_momentum))
-        or np.any(wheel_max_momentum<=0.0)
-    ):
-        raise ValueError("wheel axes, inertias and limits must be finite and valid")
-    commands=np.zeros(len(wheels),dtype=np.float64)
-    bus_inertia=inertia.copy()
-    for wheel in range(len(wheels)):
-        bus_inertia-=wheel_inertias[wheel]*np.outer(wheel_axes[wheel],wheel_axes[wheel])
-    if np.linalg.eigvalsh(bus_inertia).min()<=0:
-        raise ValueError("inertia excluding wheel rotors must be positive definite")
-    inverse_bus_inertia=np.ascontiguousarray(np.linalg.inv(bus_inertia))
+    com = np.asarray(getattr(geometry, "center_of_mass", np.zeros(3)), dtype=np.float64)
+    actuators = prepare_actuators(satellite.adcs, inertia, com, is_model=is_model)
     body=environment.planetary_body
     mu,radius=float(body.gravitational_parameter),float(body.reference_radius)
     if not np.isfinite(mu) or not np.isfinite(radius) or mu<=0 or radius<=0:
@@ -186,34 +181,11 @@ def _prepare(satellite, environment, dynamics, *, is_model=False):
         inertia, mass, environment.ephemeris,
     )
     magnetic=environment.magnetic_field
-    mtqs = satellite.adcs.magnetorquers
-    mtq_axes = np.ascontiguousarray(np.array([magnetorquer_axis(m.orientation) for m in mtqs], dtype=np.float64).reshape((-1, 3)))
-    mtq_max_dipole = np.ascontiguousarray(np.array([m.max_dipole for m in mtqs], dtype=np.float64))
-    if not np.all(np.isfinite(mtq_max_dipole)) or np.any(mtq_max_dipole <= 0.0):
-        raise ValueError("max_dipole must be finite and positive")
-    dipole_commands = np.zeros(len(mtqs), dtype=np.float64)
-    thrusters = getattr(satellite.adcs, "thrusters", None) or ()
-    com = np.asarray(getattr(geometry, "center_of_mass", np.zeros(3)), dtype=np.float64)
-    if thrusters:
-        thruster_axes = np.ascontiguousarray(
-            np.vstack([_thruster_direction_with_misalignment(t.orientation, t.misalignment) for t in thrusters])
-        )
-        thruster_arms = np.ascontiguousarray(
-            np.array([t.position for t in thrusters], dtype=np.float64).reshape((-1, 3)) - com
-        )
-        thruster_thrust = np.ascontiguousarray(
-            np.array([max(0.0, float(t.thrust) + float(t.bias)) for t in thrusters], dtype=np.float64)
-        )
-        thruster_enabled = np.ascontiguousarray(
-            np.array([bool(t.enabled) for t in thrusters], dtype=np.bool_)
-        )
-    else:
-        thruster_axes = np.zeros((0, 3), dtype=np.float64)
-        thruster_arms = np.zeros((0, 3), dtype=np.float64)
-        thruster_thrust = np.zeros(0, dtype=np.float64)
-        thruster_enabled = np.zeros(0, dtype=np.bool_)
     disturbances=prepare_body_disturbances(forces,torques,com)
     return SimpleNamespace(
+        onboard_inputs=getattr(satellite, "_onboard_inputs", None),
+        onboard_member=getattr(satellite, "_onboard_member", 0),
+        wheel_speed_config=getattr(satellite, "_wheel_speed_config", None),
         **disturbances,
         disturbance_seed=0,
         mass=mass,mu=mu,radius=radius,inertia=inertia,inverse_inertia=np.linalg.inv(inertia),
@@ -234,14 +206,27 @@ def _prepare(satellite, environment, dynamics, *, is_model=False):
         gravity_gradient=bool(gravity_gradient),
         residual_dipole=bool(residual_dipole),
         third_body=bool(lunisolar),
-        magnetic_kind=1 if type(magnetic).__name__=="IGRF14" else 2 if type(magnetic).__name__=="CHAOS8" else 3 if type(magnetic).__name__=="WMM" else 0,
-        magnetic_include_static=bool(getattr(magnetic,"include_static",True)),
+        magnetic_kind=MAGNETIC_IGRF14
+        if type(magnetic).__name__ == "IGRF14"
+        else MAGNETIC_CHAOS8
+        if type(magnetic).__name__ == "CHAOS8"
+        else MAGNETIC_WMM
+        if type(magnetic).__name__ == "WMM"
+        else MAGNETIC_NONE,
+        magnetic_include_static=bool(getattr(magnetic, "include_static", True)),
         ephemeris_path=ephemeris_path(environment.ephemeris, lunisolar, mass),
-        wheel_axes=wheel_axes,wheel_inertias=wheel_inertias,inverse_bus_inertia=inverse_bus_inertia,
-        wheel_commands=commands,wheel_max_momentum=np.ascontiguousarray(wheel_max_momentum),
-        mtq_axes=mtq_axes,mtq_max_dipole=mtq_max_dipole,dipole_commands=dipole_commands,
-        thruster_axes=thruster_axes,thruster_arms=thruster_arms,
-        thruster_thrust=thruster_thrust,thruster_enabled=thruster_enabled,
+        wheel_axes=actuators.wheel_axes,
+        wheel_inertias=actuators.wheel_inertias,
+        inverse_bus_inertia=actuators.inverse_bus_inertia,
+        wheel_commands=actuators.wheel_commands,
+        wheel_max_momentum=actuators.wheel_max_momentum,
+        mtq_axes=actuators.mtq_axes,
+        mtq_max_dipole=actuators.mtq_max_dipole,
+        dipole_commands=actuators.dipole_commands,
+        thruster_axes=actuators.thruster_axes,
+        thruster_arms=actuators.thruster_arms,
+        thruster_thrust=actuators.thruster_thrust,
+        thruster_enabled=actuators.thruster_enabled,
     )
 
 

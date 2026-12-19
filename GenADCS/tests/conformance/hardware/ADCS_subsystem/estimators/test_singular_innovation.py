@@ -34,6 +34,7 @@ from GenADCS import (
     DynamicsConfig,
     Earth,
     Environment,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -81,7 +82,7 @@ ALL_FILTERS = (
     AugmentedAttitudeSRUKF,
 )
 MAGNETIC_FILTERS = (AttitudeMEKF, AttitudeEKF, AugmentedAttitudeMEKF)
-SKIP_WARNING = "WARNING: measurement update of sensor"
+SKIP_WARNING = "measurement update of sensor 0 skipped at t = 0 s"
 
 
 def _estimator(cls: Any, p_att: float, p_rate: float) -> Any:
@@ -119,6 +120,7 @@ def _simulate(
         DynamicsConfig(forces=[], torques=[]),
         state,
         CoupledSolver(CoupledRK4Propagator(dt=1.0), tf=tf, progress=False),
+        onboard_inputs=OnboardInputs(orbit="ideal"),
         backend=backend,
         resultsformat=ResultsFormat(
             N=1,
@@ -132,6 +134,7 @@ def _simulate(
             skipped_measurements=True,
         ),
         seed=7,
+        model_satellite=satellite,  # the filters know each fixed bias
     )
     return next(iter(result.satellites.values())).fields
 
@@ -154,7 +157,7 @@ def _magnetometer(variance: float) -> Magnetometer:
 
 @pytest.mark.parametrize("cls", ALL_FILTERS, ids=[c.__name__ for c in ALL_FILTERS])
 @pytest.mark.parametrize("backend", BACKENDS, ids=BACKEND_IDS)
-def test_precise_gyro_updates_on_every_backend(backend: str, cls: Any, capfd: Any) -> None:
+def test_precise_gyro_updates_on_every_backend(backend: str, cls: Any, recwarn: Any) -> None:
     # Variance 1e-22 on the reading and on the prior rate: S = 2e-22 I is
     # perfectly conditioned. The gyro sees only the rate (identity mount), so
     # every filter gives w = P_w / (P_w + R) * z exactly (the UKF is exact for
@@ -164,13 +167,13 @@ def test_precise_gyro_updates_on_every_backend(backend: str, cls: Any, capfd: An
     fields = _run(cls, backend, [_gyro(variance)], IDENTITY, truth_w, 1e-4, variance)
     z0 = fields["gyroscope_reading"][0]
     np.testing.assert_allclose(fields["estimated_rate"][0], 0.5 * z0, rtol=1e-6, atol=0)
-    assert "singular" not in capfd.readouterr().err
+    assert not [w for w in recwarn if "skipped" in str(w.message)]
 
 
 @pytest.mark.parametrize("cls", ALL_FILTERS, ids=[c.__name__ for c in ALL_FILTERS])
 @pytest.mark.parametrize("backend", BACKENDS, ids=BACKEND_IDS)
 def test_singular_innovation_is_skipped_with_one_warning(
-    backend: str, cls: Any, capfd: Any
+    backend: str, cls: Any, recwarn: Any
 ) -> None:
     # Zero rate covariance, so S is the gyro noise, whose scaled Cholesky
     # pivot is 2e-14. Every backend skips the update (the rate estimate stays
@@ -179,9 +182,9 @@ def test_singular_innovation_is_skipped_with_one_warning(
     fields = _run(cls, backend, [_singular_gyro()], IDENTITY, truth_w, 1e-4, 0.0, tf=2.0)
     np.testing.assert_array_equal(fields["estimated_rate"], 0.0)
     np.testing.assert_array_equal(fields["skipped_measurements"], [[1.0], [2.0], [3.0]])
-    captured = capfd.readouterr()
-    text = captured.out + captured.err
-    assert text.count("WARNING") == text.count(SKIP_WARNING) == 1, text
+    messages = [str(w.message) for w in recwarn if "skipped" in str(w.message)]
+    assert len(messages) == 1, messages
+    assert messages[0].startswith(SKIP_WARNING), messages
 
 
 @pytest.mark.parametrize("cls", [AttitudeSequentialSRUKF, AugmentedAttitudeSRUKF])

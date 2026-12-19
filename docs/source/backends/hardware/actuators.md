@@ -6,11 +6,69 @@ ADCS actuators convert commanded torques or dipole moments into physical spacecr
 - **Magnetorquer**: generates magnetic dipole moment $\mathbf{m} = m \, \hat{\mathbf{a}}_m$ ($|m| \le m_{\max}$), producing magnetic torque $\boldsymbol{\tau}_{\text{mtq}} = \mathbf{m} \times \mathbf{B}_{\text{body}}$.
 - **Thruster**: produces thrust force $\mathbf{F}_t = F_t \hat{\mathbf{d}}_t$ and moment-arm torque $\boldsymbol{\tau}_t = \mathbf{r}_t \times \mathbf{F}_t$ about the center of mass.
 
+Use built-in actuator instances with `simulate()`. For example, configure
+a `ReactionWheel` directly and pass it in `ADCSSubsystem(reaction_wheels=[wheel])`.
+At setup, each backend copies the dynamics inputs in device order. Subclass
+methods cannot change the compiled actuator equations, so setup rejects
+subclasses even when they keep the original class name. Custom controller
+and estimator interfaces are unchanged.
+
 For a tilted reaction wheel, set `orientation` to the **actual spin axis**
 in body coordinates. For example, a tilt of $\alpha$ radians from +Z toward
 +X gives `orientation=(sin(alpha), 0, cos(alpha))`. Leave `misalignment` at
 `(0, 0, 0)`. Simulation setup rejects nonzero wheel offsets because the
 propagator and allocator use the same installed axis.
+
+## Measuring wheel speed
+
+An encoder measures how fast the rotor spins relative to its housing. Attach one
+to each physical wheel and select measured momentum for the onboard software.
+
+```python
+import GenADCS as g
+
+encoder = g.WheelSpeedSensor(
+    noise=0.02**2,  # variance of white reading noise, (rad/s)^2
+    bias=g.RandomWalkBias(0.001, initial_value=0.01),
+    resolution=0.005,  # rad/s per count
+)
+wheel = g.ReactionWheel(
+    (0, 0, 0), (0, 0, 1), 1e-5, 0.001, 0.002, speed_sensor=encoder
+)
+inputs = g.OnboardInputs(wheel_momentum="measured")
+outputs = g.ResultsFormat(wheel_speed_reading=True)
+```
+
+Use `wheel` in the spacecraft's `reaction_wheels` list. Pass `onboard_inputs=inputs`
+and `resultsformat=outputs` to `simulate`. Each wheel owns a copy of its
+encoder settings. The motor and encoder have separate `enabled` flags, so
+the encoder can still report a coasting wheel after drive power is cut.
+
+Each ADCS sample starts with signed speed $h/I_{\mathrm{rotor}}$ in rad/s.
+The encoder applies scale error, adds the current bias and independent
+Gaussian noise, then rounds to the nearest count (half counts away from
+zero). A zero resolution skips rounding. `WheelSpeedSensor()` gives a
+noiseless reading.
+
+The first sample uses the initial bias. With `RandomWalkBias` the offset
+then changes by $\sigma_b \sqrt{\Delta t}\,z$ per sample, where $\Delta t$
+is the time between samples in seconds and $z$ is a fresh standard normal
+draw. In this example the bias starts at 0.01 rad/s and its change over
+100 seconds has a standard deviation of 0.01 rad/s. The reading noise has
+a standard deviation of 0.02 rad/s each time. Use a scalar `bias` for a
+fixed offset or `Bias` to combine diffusion, drift, bounds and scale error.
+Each wheel has independent draws for its bias and its reading noise.
+Changing the recording interval does not change those draws.
+
+The controller and estimator multiply the same speed reading by the rotor
+inertia each assumes. For example, at −100 rad/s a rotor with inertia
+$1.05 \times 10^{-5}$ kg·m² stores −1.05 mN·m·s. A model using
+$1.00 \times 10^{-5}$ kg·m² infers −1.00 mN·m·s even with a perfect encoder.
+Passing `model_satellite=satellite` matches the hardware parameters while
+retaining measurement errors. The physical wheel still obeys its actual limits.
+
+See [onboard input timing](obc_subsystem.md) for the first OBC decision
+and [attitude estimation](estimator.md) for prediction limits.
 
 ## Mathematical Model
 

@@ -6,6 +6,8 @@ numeric arrays and the compiled kernels supplied by a concrete estimator.
 
 import numpy as np
 
+from GenADCS.backends.shared import _runtime_spec as codes
+
 from .process_model import DISTURBANCE_TORQUES, PROPAGATION_MODES, _validated_inertia
 
 
@@ -33,6 +35,27 @@ def _validate_psd(value: np.ndarray, name: str) -> None:
         raise ValueError(f"{name} must be finite, symmetric and positive semidefinite")
 
 
+_SATURATION_CODES = {
+    "as_reported": codes.SATURATION_AS_REPORTED,
+    "discard": codes.SATURATION_DISCARD,
+    "censored": codes.SATURATION_CENSORED,
+    "inflate": codes.SATURATION_INFLATE,
+}
+SATURATION_POLICIES = tuple(_SATURATION_CODES)
+
+
+def saturation_settings(policy: str, inflation: float | None) -> tuple[int, float]:
+    """Validate the onboard interpretation independently of the hardware."""
+    if policy not in SATURATION_POLICIES:
+        raise ValueError(f"saturation_policy must be one of {SATURATION_POLICIES}")
+    if policy == "inflate":
+        if inflation is None or not np.isfinite(inflation) or inflation <= 1.0:
+            raise ValueError("saturation_inflation must be finite and greater than 1 for inflate")
+    elif inflation is not None:
+        raise ValueError("saturation_inflation requires saturation_policy='inflate'")
+    return _SATURATION_CODES[policy], 1.0 if inflation is None else float(inflation)
+
+
 class AttitudeEstimator:
     """Shared validated inputs for attitude estimators with variable covariance size.
 
@@ -47,8 +70,8 @@ class AttitudeEstimator:
     :param propagation: ``"dynamics"`` (default) propagates the
         mean with the rigid-body dynamics of the estimator model: nominal
         inertia, the commanded wheel torques and magnetorquer dipoles held
-        over the step, the simulated (true) wheel momentum as the augmented
-        filters use (there is no wheel-speed sensor model yet) and the
+        over the step, the selected wheel momentum (measured speed times
+        assumed rotor inertia or explicitly ideal momentum) and the
         configured disturbance torques. ``"constant_rate"`` keeps the body rate constant
         with white angular acceleration.
     :param inertia: Estimator inertia [kg m^2] including the wheel rotors.
@@ -57,6 +80,11 @@ class AttitudeEstimator:
         of ``"gravity_gradient"``, ``"residual_dipole"``, ``"drag"``,
         ``"srp"`` and ``"thruster"``. Evaluated with the simulated satellite's
         nominal parameters. Default none.
+    :param saturation_policy: At a gyro or magnetometer rail, discard just
+        the affected axes (default), use the reported values ("as_reported"),
+        apply a one-sided update ("censored") or inflate their noise ("inflate").
+    :param saturation_inflation: Variance multiplier greater than one, required
+        only with "inflate". Raw readings and physical biases are unaffected.
     :param control_noise: One-sigma command noise per actuator, wheels first
         [N m] then magnetorquers [A m^2], entered as a held input error.
         ``None`` uses each actuator's ``noise`` from the estimator model.
@@ -68,6 +96,7 @@ class AttitudeEstimator:
         (
             "estimated_attitude",
             "estimated_rate",
+            "estimated_covariance",
             "estimated_attitude_covariance",
             "estimated_rate_covariance",
             "measurement_innovation",
@@ -94,7 +123,12 @@ class AttitudeEstimator:
         inertia: np.ndarray | None = None,
         disturbance_torques: tuple[str, ...] = (),
         control_noise: np.ndarray | None = None,
+        saturation_policy: str = "discard",
+        saturation_inflation: float | None = None,
     ) -> None:
+        saturation_settings(saturation_policy, saturation_inflation)
+        self.saturation_policy = saturation_policy
+        self.saturation_inflation = saturation_inflation
         q = np.asarray(quaternion, dtype=np.float64)
         w = np.asarray(rate, dtype=np.float64)
         p = np.asarray(covariance, dtype=np.float64)

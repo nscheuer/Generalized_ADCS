@@ -5,8 +5,8 @@ body rates, and a 6×6 covariance in `[body attitude error, body rate error]`
 coordinates. `AttitudeEKF` instead uses the seven-component state
 `[q0, q1, q2, q3, wx, wy, wz]` and a 7×7 covariance. Its quaternion covariance
 is projected onto the unit-quaternion tangent space after prediction and update.
-Neither estimator includes a bias state: each subtracts the `bias` configured on
-a sensor as a known calibration. `AugmentedAttitudeMEKF`, `AugmentedAttitudeUKF`
+Neither estimator includes a bias state: each subtracts the `bias` of the sensor
+in its model satellite, which is zero unless `simulate` is given one. `AugmentedAttitudeMEKF`, `AugmentedAttitudeUKF`
 and `AugmentedAttitudeSRUKF` add optional blocks to the state, and estimate the
 bias of every sensor built with `estimate_bias=True` (they can also estimate
 inertia, a residual magnetic dipole and an external torque). The unscented
@@ -33,18 +33,20 @@ environment model. A magnetometer therefore requires both an enabled sensor
 and `environment.magnetic_field`; merely configuring a field model does not
 enable magnetic corrections. Optical direction measurements likewise use
 inertial references from the environment. Disabled or unavailable readings are
-skipped. `AttitudeMEKF` and `AttitudeEKF` subtract each sensor's configured
+skipped. `AttitudeMEKF` and `AttitudeEKF` subtract each sensor's assumed
 bias; the augmented filters estimate it for sensors built with
 `estimate_bias=True`.
 By default (`propagation="dynamics"`) the plain and augmented filters propagate
 the mean with normalized RK4 of Euler's equations for the estimator model: the
 estimator inertia (`inertia`, default the satellite's), the wheel torques and
-magnetorquer dipoles commanded at the previous control update, the simulated
-(true) wheel momentum as the augmented filters use (there is no wheel-speed
-sensor model yet), and the disturbance torques listed in `disturbance_torques`
-(default none). The covariance uses the left-error Jacobian at the prior mean,
-Van Loan discretization of `acceleration_psd`, and a zero-order-hold term for
-the actuator command noise (`control_noise`, default each actuator's `noise`).
+magnetorquer dipoles commanded at the previous control update, the selected
+wheel momentum (measured speed times assumed rotor inertia or ideal momentum), and the disturbance torques listed in `disturbance_torques`
+(default none). The EKF and MEKFs propagate the covariance with the exact
+derivative of that RK4 step; the UKFs propagate sigma points over the state.
+Every filter adds the Van Loan discretization of `acceleration_psd` on the
+left-error Jacobian at the prior mean, and the actuator command noise
+(`control_noise`, default each actuator's `noise`) held over the step, through
+the exact derivative of the RK4 step with respect to the commands.
 `propagation="constant_rate"` keeps the earlier model, constant body rate with
 white angular acceleration, for plain filters and augmented filters estimating
 only biases. `process_model.py` holds the model. `augmented_process.py` substitutes

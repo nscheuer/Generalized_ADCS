@@ -1,3 +1,9 @@
+/// Thruster that applies a force along a direction fixed in the body.
+///
+/// Create a thruster at body-frame position (m). orientation is the nominal thrust direction in
+/// body axes. thrust is the magnitude in N and isp the specific impulse in s. misalignment holds
+/// small Euler angles (rx, ry, rz) in rad. bias is a constant thrust offset in N and noise a thrust
+/// noise level in N.
 #[pyclass(name = "Thruster")]
 pub struct Thruster {
     position: PyObject,

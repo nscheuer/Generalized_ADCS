@@ -6,7 +6,9 @@
 
 use std::f64::consts::PI;
 
-use super::sgp4_orbital_propagator::{sgp4_error_message, sgp4_gcrf_tsince, sgp4_init, Sgp4Elements, Sgp4Record};
+use super::sgp4_orbital_propagator::{
+    sgp4_error_message, sgp4_init, sgp4_teme, Sgp4Elements, Sgp4Record,
+};
 use math_native::{cross3 as cross};
 
 const TWO_PI: f64 = 2.0 * PI;
@@ -14,7 +16,7 @@ const XPDOTP: f64 = 1440.0 / TWO_PI;
 const RHO0: f64 = 0.15696615;
 const ALPHA5: &str = "ABCDEFGHJKLMNPQRSTUVWXYZ";
 /// TT-compatible Earth GM for Cartesian conversion and fitting (m^3/s^2). SGP4 uses WGS-72.
-pub const TLE_EARTH_MU: f64 = 3.986004415e14;
+pub const TLE_EARTH_MU: f64 = crate::earth_constants::EARTH_MU_M3_S2;
 
 /// Parsed TLE: SGP4 elements plus catalogue identification.
 #[derive(Clone, Copy, Debug)]
@@ -214,13 +216,20 @@ pub fn tle_bstar_field(value: f64) -> Result<String, String> {
     if value == 0.0 {
         return Ok(" 00000-0".into());
     }
-    let mut exponent = value.abs().log10().floor() as i32 + 1;
-    let mut mantissa = (value.abs() / 10f64.powi(exponent) * 1e5).round_ties_even() as i64;
+    // At exponent -9 leading zeros are allowed. Scale directly in
+    // units of 1e-14 to round halfway cases only once.
+    let mut exponent = (value.abs().log10().floor() as i32 + 1).max(-9);
+    let scaled = if exponent == -9 {
+        value.abs() * 1e14
+    } else {
+        value.abs() / 10f64.powi(exponent) * 1e5
+    };
+    let mut mantissa = scaled.round_ties_even() as i64;
     if mantissa >= 100000 {
         mantissa /= 10;
         exponent += 1;
     }
-    if exponent.abs() > 9 {
+    if mantissa == 0 || exponent > 9 {
         return Err("bstar magnitude cannot be represented in a TLE".into());
     }
     Ok(format!(
@@ -386,7 +395,7 @@ fn classical_from_equinoctial(q: [f64; 6]) -> [f64; 6] {
     [a, e, inc, py_mod(raan, TWO_PI), py_mod(argp, TWO_PI), py_mod(lon - lon_peri, TWO_PI)]
 }
 
-/// Osculating state formatted as an approximate TLE with B* = 0 (0.2.2 `to_TLE`).
+/// Rotate the GCRF state to TEME and format its osculating elements with B* = 0.
 pub fn osculating_tle(
     position: [f64; 3],
     velocity: [f64; 3],
@@ -395,7 +404,14 @@ pub fn osculating_tle(
     classification: char,
 ) -> Result<(String, String), String> {
     let mu = TLE_EARTH_MU;
-    let c = classical_from_rv(position, velocity, mu)?;
+    // Invert the SGP4 import rotation for both quasi-inertial vectors.
+    let jd_tt = math_native::utc_jd_to_tt_jd_native(julian_date).map_err(str::to_owned)?;
+    let to_teme = frames_native::gcrf_to_teme_matrix_native(jd_tt);
+    let c = classical_from_rv(
+        frames_native::transform_vector_native(position, to_teme),
+        frames_native::transform_vector_native(velocity, to_teme),
+        mu,
+    )?;
     let mean_motion = (mu / (c[0] * c[0] * c[0])).sqrt() * 86400.0 / TWO_PI;
     format_tle(
         julian_date,
@@ -461,6 +477,11 @@ pub(crate) fn fit_tle_from_epoch(
     if !fit_tol_m.is_finite() || fit_tol_m <= 0.0 {
         return Err("fit_tol_m must be finite and positive".into());
     }
+    // Keep target, mean elements and trial states in the same TEME frame.
+    let jd_tt = math_native::utc_jd_to_tt_jd_native(julian_date).map_err(str::to_owned)?;
+    let to_teme = frames_native::gcrf_to_teme_matrix_native(jd_tt);
+    let position = frames_native::transform_vector_native(position, to_teme);
+    let velocity = frames_native::transform_vector_native(velocity, to_teme);
     let target = equinoctial_from_rv(position, velocity, mu)?;
     let mut mean = target;
     let mut best = TleFit {
@@ -468,7 +489,7 @@ pub(crate) fn fit_tle_from_epoch(
         residual_m: f64::INFINITY,
         passes: 0,
     };
-    for k in 1..=fit_iterations {
+    let trial = |mean| -> Result<_, String> {
         let c = classical_from_equinoctial(mean);
         if !(c[0].is_finite() && c[0] > 0.0 && (0.0..1.0).contains(&c[1])) {
             return Err("SGP4 mean-element fit left the elliptic range; the orbit is not \
@@ -479,11 +500,26 @@ pub(crate) fn fit_tle_from_epoch(
         let lines = format_tle(julian_date, c[2], c[3], c[1], c[4], c[5], mean_motion, bstar, 99999, 'U')?;
         let record = tle_record(&lines.0, &lines.1, true)?;
         let tsince = (julian_date - record.elements.epoch_jd) * 1440.0 + residual_s / 60.0;
-        let (code, r, v) = sgp4_gcrf_tsince(&record, tsince, julian_date)?;
+        let (code, r_km, v_km_s) = sgp4_teme(&record, tsince);
         if code != 0 {
             return Err(format!("TLE fit failed: {}", sgp4_error_message(code)));
         }
+        let r = r_km.map(|x| 1000.0 * x);
+        let v = v_km_s.map(|x| 1000.0 * x);
         let residual = norm([r[0] - position[0], r[1] - position[1], r[2] - position[2]]);
+        if !residual.is_finite() || !v.iter().all(|x| x.is_finite()) {
+            return Err("TLE fit failed: non-finite SGP4 state".into());
+        }
+        Ok((lines, r, v, residual))
+    };
+    let mut refining = false;
+    for k in 1..=fit_iterations {
+        // A failed correction does not invalidate an earlier TLE.
+        let (lines, r, v, residual) = match trial(mean) {
+            Ok(candidate) => candidate,
+            Err(_) if best.passes > 0 => break,
+            Err(error) => return Err(error),
+        };
         if residual < best.residual_m {
             best = TleFit {
                 lines,
@@ -491,10 +527,14 @@ pub(crate) fn fit_tle_from_epoch(
                 passes: k,
             };
         }
-        if residual < fit_tol_m {
+        if refining {
             break;
         }
-        let osc = equinoctial_from_rv(r, v, mu)?;
+        // Try one more correction for mean-element precision, keeping the best fit.
+        refining = residual < fit_tol_m;
+        let Ok(osc) = equinoctial_from_rv(r, v, mu) else {
+            break;
+        };
         let mut delta = [0.0; 6];
         for i in 0..6 {
             delta[i] = target[i] - osc[i];

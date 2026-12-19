@@ -41,22 +41,18 @@ public:
       std::optional<Eigen::Matrix3d> satellite_inertia = std::nullopt) const;
 
   static AugmentedState predict_augmented_srukf(
-      const Eigen::Vector4d &q, const Eigen::Vector3d &w,
-      const Eigen::VectorXd &aug_state, const Eigen::MatrixXd &p,
-      const Eigen::Matrix3d &acceleration_psd, const Eigen::VectorXd &aug_psd,
-      const std::array<Eigen::Index, 8> &aug_meta,
-      const Eigen::Matrix3d &nominal_inertia,
-      const Eigen::Vector3d &applied_torque,
-      const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
-      double dt, double alpha = 1.0, double beta = 2.0,
-      std::optional<double> kappa = std::nullopt,
+      const Eigen::Vector4d &q, const Eigen::Vector3d &w, const Eigen::VectorXd &aug_state,
+      const Eigen::MatrixXd &p, const Eigen::Matrix3d &acceleration_psd,
+      const Eigen::VectorXd &aug_psd, const AugmentedLayout &aug_meta,
+      const Eigen::Matrix3d &nominal_inertia, const Eigen::Vector3d &applied_torque,
+      const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i, double dt,
+      double alpha = 1.0, double beta = 2.0, std::optional<double> kappa = std::nullopt,
       AugmentedProcess *process = nullptr);
 
   static AugmentedState step_augmented_srukf(
-      const Eigen::Vector4d &q, const Eigen::Vector3d &w,
-      const Eigen::VectorXd &aug_state, const Eigen::MatrixXd &p,
-      const Eigen::Matrix3d &acceleration_psd, const Eigen::VectorXd &aug_psd,
-      const std::array<Eigen::Index, 8> &aug_meta,
+      const Eigen::Vector4d &q, const Eigen::Vector3d &w, const Eigen::VectorXd &aug_state,
+      const Eigen::MatrixXd &p, const Eigen::Matrix3d &acceleration_psd,
+      const Eigen::VectorXd &aug_psd, const AugmentedLayout &aug_meta,
       const Eigen::Matrix<Eigen::Index, Eigen::Dynamic, 2> &sensor_bias_map,
       const Eigen::Matrix3d &nominal_inertia,
       const Eigen::Vector3d &applied_torque,

@@ -4,17 +4,18 @@ use nalgebra::DMatrix;
 
 use super::attitude_controller::{step as attitude_step, AttitudeController};
 use super::bcross::step as bcross_step;
-use super::bdot::step as bdot_step;
+use super::bdot::{step as bdot_step, BDotMemory};
 use super::controller::{
-    Controller, NoController, SensorConfig, CTRL_ATTITUDE, CTRL_BCROSS, CTRL_BDOT, CTRL_LOVERA,
-    CTRL_MAGSPIN, CTRL_NONE, CTRL_WISNIEWSKI,
+    Controller, ControllerOutput, NoController, SensorConfig, CTRL_ATTITUDE, CTRL_BCROSS,
+    CTRL_BDOT, CTRL_LOVERA, CTRL_MAGSPIN, CTRL_NONE, CTRL_WISNIEWSKI, CTRL_WISNIEWSKI_PD,
 };
 use super::feedback::Mat3;
 use super::lovera::step_with_gyro as lovera_step;
 use super::magspin::step_with_goal_axis as magspin_step;
-use super::wisniewski::step_with_gyro as wisniewski_step;
+use super::wisniewski::step as wisniewski_step;
+use super::wisniewski_pd::step_with_gyro as wisniewski_pd_step;
 
-pub const CTRL_PARAM_WIDTH: usize = 8;
+pub use crate::runtime_codes::CTRL_PARAM_WIDTH;
 
 // One-sided Jacobi SVD of A^T (only three columns). The dynamic nalgebra
 // SVD can lose the singular vectors of symmetric actuator pyramids with a
@@ -303,8 +304,10 @@ pub fn validate_desaturation_targets(
     Ok(())
 }
 
-pub fn init_controller_work() -> [f64; 4] {
-    [0.0; 4]
+pub const CONTROLLER_WORK_SIZE: usize = BDotMemory::WIDTH;
+
+pub fn init_controller_work() -> [f64; CONTROLLER_WORK_SIZE] {
+    [0.0; CONTROLLER_WORK_SIZE]
 }
 
 pub fn sync_actuator_enable(
@@ -398,7 +401,7 @@ pub fn step_controller(
     ctrl_work: &mut [f64],
     wheel_commands: &mut [f64],
     dipole_commands: &mut [f64],
-) -> ([f64; 3], [f64; 4], [f64; 3], [f64; 3]) {
+) -> Result<ControllerOutput, String> {
     step_controller_with_goal_axis(
         ctrl_idx,
         dt_ctrl,
@@ -432,15 +435,17 @@ pub fn step_controller_with_goal_axis(
     wheel_commands: &mut [f64],
     dipole_commands: &mut [f64],
     goal_axis: [f64; 3],
-) -> ([f64; 3], [f64; 4], [f64; 3], [f64; 3]) {
+) -> Result<ControllerOutput, String> {
     let nan_q = [f64::NAN; 4];
     let nan_3 = [f64::NAN; 3];
-    let kind = ctrl_rt.kinds.get(ctrl_idx).copied().unwrap_or(-1);
+    let Some(&kind) = ctrl_rt.kinds.get(ctrl_idx) else {
+        return Ok(ControllerOutput::without_feedforward(nan_q, nan_3, nan_3));
+    };
 
     if kind == CTRL_NONE {
         dipole_commands.fill(0.0);
         wheel_commands.fill(0.0);
-        return (nan_3, nan_q, nan_3, nan_3);
+        return Ok(ControllerOutput::without_feedforward(nan_q, nan_3, nan_3));
     }
 
     if kind == CTRL_BDOT {
@@ -457,7 +462,7 @@ pub fn step_controller_with_goal_axis(
                 dipole_commands,
             );
         }
-        return (nan_3, nan_q, nan_3, nan_3);
+        return Ok(ControllerOutput::without_feedforward(nan_q, nan_3, nan_3));
     }
 
     if kind == CTRL_BCROSS {
@@ -472,21 +477,22 @@ pub fn step_controller_with_goal_axis(
                 dipole_commands,
             );
         }
-        return (nan_3, nan_q, nan_3, nan_3);
+        return Ok(ControllerOutput::without_feedforward(nan_q, nan_3, nan_3));
     }
 
-    let gyro_torque =
-        if matches!(kind, CTRL_LOVERA | CTRL_WISNIEWSKI) && ctrl_rt.params[ctrl_idx][1] != 0.0 {
-            let mut momentum = super::controller::mat3_vec(&ctrl_rt.total_inertia, omega);
-            for (axis, &h) in ctrl_rt.wheel_axes.iter().zip(wheel_momenta) {
-                for j in 0..3 {
-                    momentum[j] += axis[j] * h;
-                }
+    let gyro_torque = if matches!(kind, CTRL_LOVERA | CTRL_WISNIEWSKI | CTRL_WISNIEWSKI_PD)
+        && ctrl_rt.params[ctrl_idx][1] != 0.0
+    {
+        let mut momentum = super::controller::mat3_vec(&ctrl_rt.total_inertia, omega);
+        for (axis, &h) in ctrl_rt.wheel_axes.iter().zip(wheel_momenta) {
+            for j in 0..3 {
+                momentum[j] += axis[j] * h;
             }
-            Some(super::controller::cross3(omega, momentum))
-        } else {
-            None
-        };
+        }
+        Some(super::controller::cross3(omega, momentum))
+    } else {
+        None
+    };
 
     if kind == CTRL_LOVERA {
         wheel_commands.fill(0.0);
@@ -506,15 +512,43 @@ pub fn step_controller_with_goal_axis(
                 dipole_commands,
                 gyro_torque,
             );
-            return (nan_3, q_goal, w_goal, tau_des);
+            return Ok(ControllerOutput::without_feedforward(
+                q_goal, w_goal, tau_des,
+            ));
         }
-        return (nan_3, q_goal, w_goal, nan_3);
+        return Ok(ControllerOutput::without_feedforward(q_goal, w_goal, nan_3));
     }
 
     if kind == CTRL_WISNIEWSKI {
         wheel_commands.fill(0.0);
         if !dipole_commands.is_empty() {
+            // The table keeps lambda_s in the kp slot and lambda_q in the kd slot.
             let tau_des = wisniewski_step(
+                q,
+                omega,
+                q_goal,
+                w_goal,
+                &ctrl_rt.kp[ctrl_idx],
+                &ctrl_rt.kd[ctrl_idx],
+                &ctrl_rt.total_inertia,
+                readings,
+                sensor_config,
+                &ctrl_rt.mtq_pinv,
+                &ctrl_rt.mtq_max_dipole,
+                dipole_commands,
+                gyro_torque,
+            );
+            return Ok(ControllerOutput::without_feedforward(
+                q_goal, w_goal, tau_des,
+            ));
+        }
+        return Ok(ControllerOutput::without_feedforward(q_goal, w_goal, nan_3));
+    }
+
+    if kind == CTRL_WISNIEWSKI_PD {
+        wheel_commands.fill(0.0);
+        if !dipole_commands.is_empty() {
+            let tau_des = wisniewski_pd_step(
                 q,
                 omega,
                 q_goal,
@@ -528,9 +562,11 @@ pub fn step_controller_with_goal_axis(
                 dipole_commands,
                 gyro_torque,
             );
-            return (nan_3, q_goal, w_goal, tau_des);
+            return Ok(ControllerOutput::without_feedforward(
+                q_goal, w_goal, tau_des,
+            ));
         }
-        return (nan_3, q_goal, w_goal, nan_3);
+        return Ok(ControllerOutput::without_feedforward(q_goal, w_goal, nan_3));
     }
 
     if kind == CTRL_MAGSPIN {
@@ -555,15 +591,17 @@ pub fn step_controller_with_goal_axis(
                 dipole_commands,
                 goal_axis,
             );
-            return (nan_3, q_goal, w_goal, tau_des);
+            return Ok(ControllerOutput::without_feedforward(
+                q_goal, w_goal, tau_des,
+            ));
         }
-        return (nan_3, q_goal, w_goal, nan_3);
+        return Ok(ControllerOutput::without_feedforward(q_goal, w_goal, nan_3));
     }
 
     if kind == CTRL_ATTITUDE {
         let p = &ctrl_rt.params[ctrl_idx];
         let active_null_basis = ctrl_rt.null_basis.columns(0, ctrl_rt.null_dim);
-        return attitude_step(
+        return Ok(attitude_step(
             q,
             omega,
             q_goal,
@@ -592,8 +630,8 @@ pub fn step_controller_with_goal_axis(
             &ctrl_rt.mtq_max_dipole,
             wheel_commands,
             dipole_commands,
-        );
+        ));
     }
 
-    (nan_3, nan_q, nan_3, nan_3)
+    Err(format!("unknown controller code {kind}"))
 }

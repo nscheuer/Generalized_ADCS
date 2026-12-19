@@ -5,6 +5,11 @@ fn dcmarg(py: Python<'_>, x: &PyAny) -> PyResult<M> {
         mat3(py, x, "DCM")
     }
 }
+/// Rotation stored as a 3 x 3 direction cosine matrix R. As an attitude it maps GCRF to body axes,
+/// v_body = R v_gcrf.
+///
+/// Create a DCM from a 3 x 3 matrix (identity by default). Raises ValueError unless the matrix is a
+/// proper rotation (orthonormal with determinant +1).
 // The Python class is named DCM.
 #[allow(clippy::upper_case_acronyms)]
 #[pyclass]
@@ -28,29 +33,38 @@ impl DCM {
         }
         Ok(Self { m })
     }
+    /// Return the identity rotation.
     #[staticmethod]
     fn identity() -> Self {
         Self { m: dcm_identity_native() }
     }
+    /// Create the rotation by angle (rad) about axis, a nonzero 3-vector of any length.
     #[staticmethod]
     fn from_axis_angle(py: Python<'_>, axis: &PyAny, angle: f64) -> PyResult<Self> {
         let m = axis_angle_to_dcm(py, axis, angle)?;
         Self::new(py, Some(m.as_ref(py)))
     }
+    /// Create the rotation from a rotation vector, the rotation axis scaled by the angle in rad.
     #[staticmethod]
-    fn from_rotation_vector(py: Python<'_>, r: &PyAny) -> PyResult<Self> {
-        let q = rotation_vector_to_quaternion(py, r)?;
+    fn from_rotation_vector(py: Python<'_>, rotation_vector: &PyAny) -> PyResult<Self> {
+        let q = rotation_vector_to_quaternion(py, rotation_vector)?;
         let m = _quaternion_to_dcm(py, q.as_ref(py))?;
         Self::new(py, Some(m.as_ref(py)))
     }
+    /// Create the rotation from a Quaternion object.
     #[staticmethod]
-    fn from_quaternion(py: Python<'_>, q: &PyAny) -> PyResult<Self> {
-        let q = quatarg(py, q)?;
-        Self { m: qdcm(q) }.validate()
+    fn from_quaternion(py: Python<'_>, quaternion: &PyAny) -> PyResult<Self> {
+        let quaternion = quatarg(py, quaternion)?;
+        Self {
+            m: qdcm(quaternion),
+        }
+        .validate()
     }
+    /// Create the rotation from a 3 x 3 direction cosine matrix. Raises ValueError unless the
+    /// matrix is a proper rotation (orthonormal with determinant +1).
     #[staticmethod]
-    fn from_dcm(py: Python<'_>, m: &PyAny) -> PyResult<Self> {
-        Self::new(py, Some(m))
+    fn from_dcm(py: Python<'_>, matrix: &PyAny) -> PyResult<Self> {
+        Self::new(py, Some(matrix))
     }
     #[getter]
     fn components(&self, py: Python<'_>) -> PyResult<PyObject> {
@@ -68,26 +82,34 @@ impl DCM {
     fn orthogonality_error(&self) -> f64 {
         dcm_orthogonality_error_native(self.m)
     }
+    /// Return the 3 x 3 matrix as an array.
     fn as_matrix(&self, py: Python<'_>) -> PyResult<PyObject> {
         Ok(pymat(py, &self.m))
     }
+    /// Return the 3 x 3 matrix as an array.
     fn to_dcm(&self, py: Python<'_>) -> PyResult<PyObject> {
         Ok(pymat(py, &self.m))
     }
+    /// Return the rotation as a Quaternion object.
     fn to_quaternion(&self, py: Python<'_>) -> PyResult<Quaternion> {
         let q = _dcm_to_quaternion(py, pymat(py, &self.m).as_ref(py))?;
         Quaternion::new(py, Some(q.as_ref(py)), "Hamilton")
     }
+    /// Return a copy with re-orthonormalized columns (Gram-Schmidt, keeping the direction of the
+    /// first column).
     fn normalized(&self, py: Python<'_>) -> PyResult<Self> {
         let m = normalize_dcm(py, pymat(py, &self.m).as_ref(py))?;
         Self::new(py, Some(m.as_ref(py)))
     }
+    /// Return the inverse rotation.
     fn inverse(&self) -> Self {
         Self { m: dcm_inverse_native(self.m) }
     }
+    /// Return the inverse rotation.
     fn conjugate(&self) -> Self {
         self.inverse()
     }
+    /// Return the product self times other, which applies other first and then self.
     fn multiply(&self, py: Python<'_>, other: &PyAny) -> PyResult<Self> {
         let b = dcmarg(py, other)?;
         Self { m: dcm_multiply_native(self.m, b) }.validate()
@@ -95,18 +117,31 @@ impl DCM {
     fn __mul__(&self, py: Python<'_>, other: &PyAny) -> PyResult<Self> {
         self.multiply(py, other)
     }
-    fn rotate(&self, py: Python<'_>, v: &PyAny) -> PyResult<PyObject> {
-        pyvec(py, dcm_rotate_native(self.m, fixed(py, v, "vector")?))
+    /// Rotate a 3-vector by this rotation and return R v. For an attitude this maps GCRF
+    /// coordinates into body axes.
+    fn rotate(&self, py: Python<'_>, vector_i: &PyAny) -> PyResult<PyObject> {
+        pyvec(
+            py,
+            dcm_rotate_native(self.m, fixed(py, vector_i, "vector")?),
+        )
     }
-    fn inertial_to_body(&self, py: Python<'_>, v: &PyAny) -> PyResult<PyObject> {
-        self.rotate(py, v)
+    /// Map a 3-vector from inertial (GCRF) coordinates into body axes, v_body = R v_inertial. Same
+    /// as rotate.
+    fn inertial_to_body(&self, py: Python<'_>, vector_i: &PyAny) -> PyResult<PyObject> {
+        self.rotate(py, vector_i)
     }
-    fn body_to_inertial(&self, py: Python<'_>, v: &PyAny) -> PyResult<PyObject> {
-        pyvec(py, dcm_rotate_native(dcm_inverse_native(self.m), fixed(py, v, "vector")?))
+    /// Map a 3-vector from body axes into inertial (GCRF) coordinates with the inverse rotation.
+    fn body_to_inertial(&self, py: Python<'_>, vector_b: &PyAny) -> PyResult<PyObject> {
+        pyvec(
+            py,
+            dcm_rotate_native(dcm_inverse_native(self.m), fixed(py, vector_b, "vector")?),
+        )
     }
-    fn relative_to(&self, py: Python<'_>, r: &PyAny) -> PyResult<Self> {
+    /// Return this rotation times the inverse of reference, the rotation from reference to this
+    /// one.
+    fn relative_to(&self, py: Python<'_>, reference: &PyAny) -> PyResult<Self> {
         Self {
-            m: dcm_relative_native(self.m, dcmarg(py, r)?),
+            m: dcm_relative_native(self.m, dcmarg(py, reference)?),
         }
         .validate()
     }

@@ -1,15 +1,20 @@
 //! Shared magnetic and optical direction-sensor corrections for 6-state MEKF and 7-state EKF.
 
+use crate::runtime_codes::{
+    SENSOR_COARSE_SUN_SENSOR, SENSOR_FINE_EARTH_SENSOR, SENSOR_FINE_SUN_SENSOR, SENSOR_MAGNETOMETER,
+};
 use std::f64::consts::PI;
 
 use super::attitude_mekf::SensorConfig;
 use super::base::Mat3;
-use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
-pub(crate) use super::innovation::{innovation_nis, innovation_solve, inverse_submatrix};
 use super::censored_measurement::{
     censored_measurement_update, non_detection_moments, CensoredTerms,
 };
+pub(crate) use super::innovation::{innovation_nis, innovation_solve};
 use math_native::{dot3, quat_to_mat3 as dcm, rotvec_to_quat as rotation_to_q, skew3 as skew};
+use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
+
+use super::saturation::Saturation;
 
 /// Result of a single direction-sensor measurement update (width 1, 2, or 3).
 #[derive(Clone, Debug)]
@@ -23,6 +28,13 @@ pub struct DirectionCorrection<const N: usize> {
     pub residual: [f64; 3],
     pub width: usize,
     pub magnetic_nis: Option<f64>,
+    pub(super) discarded: [bool; 3],
+}
+
+// Both estimator crates compile this module. Keep the full-hemisphere
+// latent model when a low-level configuration leaves the angle unset.
+fn outside_coarse_cone(cosine: f64, half_angle: f64) -> bool {
+    half_angle > 0. && half_angle < 0.5 * PI && cosine < half_angle.cos()
 }
 
 pub(crate) struct MagneticProjection {
@@ -52,7 +64,7 @@ pub(crate) fn magnetic_projection(
     observed: &[f64],
 ) -> Option<MagneticProjection> {
     let saturation = config.scalars.get(index)?[0];
-    if config.code[index] != 1
+    if config.code[index] != SENSOR_MAGNETOMETER
         || (0..3).any(|i| expected[i].abs() >= saturation || observed[i].abs() >= saturation)
     {
         return None;
@@ -95,7 +107,7 @@ pub fn direction_prediction(
     index: usize,
     q: [f64; 4],
 ) -> Result<(usize, [f64; 3]), &'static str> {
-    predict_direction(config, index, q, true, true)
+    predict_direction(config, index, q, true, true, &[])
 }
 
 /// `direction_prediction` with the coarse Sun sensor (code 3) left before its
@@ -106,7 +118,14 @@ pub fn latent_prediction(
     index: usize,
     q: [f64; 4],
 ) -> Result<(usize, [f64; 3]), &'static str> {
-    predict_direction(config, index, q, false, true)
+    predict_direction(
+        config,
+        index,
+        q,
+        config.code[index] == SENSOR_MAGNETOMETER,
+        true,
+        &[],
+    )
 }
 
 /// Same as [`direction_prediction`], but fine sensors (codes 4 and 5) return their two angles
@@ -119,7 +138,18 @@ pub fn direction_prediction_ungated(
     index: usize,
     q: [f64; 4],
 ) -> Result<(usize, [f64; 3]), &'static str> {
-    predict_direction(config, index, q, true, false)
+    predict_direction(config, index, q, true, false, &[])
+}
+
+/// Evaluate a sigma point with its own estimated sensor bias. An empty
+/// override leaves the configured bias intact. Never copy the sensor table.
+pub(crate) fn direction_prediction_ungated_with_bias(
+    config: &SensorConfig,
+    index: usize,
+    q: [f64; 4],
+    bias_override: &[f64],
+) -> Result<(usize, [f64; 3]), &'static str> {
+    predict_direction(config, index, q, true, false, bias_override)
 }
 
 /// [`direction_prediction_ungated`] with the coarse Sun sensor left unclipped, as in
@@ -129,7 +159,25 @@ pub fn latent_prediction_ungated(
     index: usize,
     q: [f64; 4],
 ) -> Result<(usize, [f64; 3]), &'static str> {
-    predict_direction(config, index, q, false, false)
+    predict_direction(
+        config,
+        index,
+        q,
+        config.code[index] == SENSOR_MAGNETOMETER,
+        false,
+        &[],
+    )
+}
+
+/// Pre-limit magnetic field, including the bias of this sigma point or estimate.
+/// The public latent prediction retains its existing coarse-Sun-only semantics.
+pub(super) fn raw_magnetic_prediction(
+    config: &SensorConfig,
+    index: usize,
+    q: [f64; 4],
+    bias: &[f64],
+) -> Result<(usize, [f64; 3]), &'static str> {
+    predict_direction(config, index, q, false, false, bias)
 }
 
 /// Clipped-reading terms for coarse Sun sensor `index`, whose unclipped
@@ -189,10 +237,12 @@ pub fn outside_fov_angle(config: &SensorConfig, index: usize, q: [f64; 4]) -> f6
 /// such condition: it is silent only when the Earth is out of view.
 pub fn non_detection_valid(config: &SensorConfig, index: usize, sun_lit: bool) -> bool {
     let kind = config.code[index];
-    if (kind != 4 && kind != 5) || !config.enabled[index] {
+    if (kind != SENSOR_FINE_SUN_SENSOR && kind != SENSOR_FINE_EARTH_SENSOR)
+        || !config.enabled[index]
+    {
         return false;
     }
-    if kind == 4 && !sun_lit {
+    if kind == SENSOR_FINE_SUN_SENSOR && !sun_lit {
         return false;
     }
     let Some(reference) = config.reference.get(index) else {
@@ -250,6 +300,7 @@ fn predict_direction(
     q: [f64; 4],
     clipped: bool,
     fov_gate: bool,
+    bias_override: &[f64],
 ) -> Result<(usize, [f64; 3]), &'static str> {
     let code = config.code[index];
     let reference = config
@@ -264,7 +315,9 @@ fn predict_direction(
     let q_norm = normalize(q);
     let mount_q = normalize(mul(config.misalignment[index], config.orientation[index]));
     let direction = mul3v(dcm(mount_q), mul3v(dcm(q_norm), reference));
-    let bias = config.bias[index];
+    let mut bias = config.bias[index];
+    let width = bias_override.len().min(bias.len());
+    bias[..width].copy_from_slice(&bias_override[..width]);
     let scalars = config
         .scalars
         .get(index)
@@ -272,7 +325,10 @@ fn predict_direction(
         .unwrap_or([0.0, 0.0, 0.0]);
 
     match code {
-        1 => {
+        SENSOR_MAGNETOMETER => {
+            if !clipped {
+                return Ok((3, std::array::from_fn(|a| direction[a] + bias[a])));
+            }
             let sat = scalars[0];
             Ok((
                 3,
@@ -283,7 +339,7 @@ fn predict_direction(
                 ],
             ))
         }
-        3 => {
+        SENSOR_COARSE_SUN_SENSOR => {
             let sat = scalars[0];
             let sensitivity = scalars[1];
             let normal = config
@@ -292,16 +348,23 @@ fn predict_direction(
                 .copied()
                 .unwrap_or([0.0, 0.0, 1.0]);
             // The cosine law needs the Sun direction, not the vector in metres.
+            let half_angle = config.fov.get(index).map_or(0., |v| v[0]);
+            let cosine = dot3(normal, unit3(direction));
+            let projection = if outside_coarse_cone(cosine, half_angle) {
+                0.
+            } else {
+                cosine
+            };
             if !clipped {
-                let val = sensitivity * dot3(normal, unit3(direction)) + bias[0];
+                let val = sensitivity * projection + bias[0];
                 return Ok((1, [val, 0.0, 0.0]));
             }
-            let val = (sensitivity * dot3(normal, unit3(direction)).max(0.0) + bias[0])
+            let val = (sensitivity * projection.max(0.0) + bias[0])
                 .max(0.0)
                 .min(sat);
             Ok((1, [val, 0.0, 0.0]))
         }
-        4 | 5 => {
+        SENSOR_FINE_SUN_SENSOR | SENSOR_FINE_EARTH_SENSOR => {
             let angle_x = direction[0].atan2(direction[2]);
             let angle_y = direction[1].atan2(direction[2]);
             let fov = config.fov.get(index).copied().unwrap_or([0.0, 0.0]);
@@ -310,6 +373,150 @@ fn predict_direction(
             }
             Ok((2, [angle_x + bias[0], angle_y + bias[1], 0.0]))
         }
+        _ => Err("unsupported direction sensor code"),
+    }
+}
+
+/// Jacobian of the prediction of direction sensor `index` in the left attitude error.
+///
+/// The derivative of [`latent_prediction`] (`clipped` false) or
+/// [`direction_prediction`] (`clipped` true) at `Exp(e) q` with respect to `e`
+/// at zero, one row per reading (rows past the width are zero). `expected` is
+/// that prediction at `q`: a row that a saturation or clip holds constant is
+/// zero. With `full` the four columns are instead the raw quaternion
+/// components, through the normalisation; otherwise the fourth is zero.
+///
+/// The reference turns into the sensor frame as `M R(q) v`, which moves by
+/// `-M [R(q) v x] e`. The magnetometer reads it directly; the coarse Sun
+/// sensor reads `sensitivity * normal . M R(q) v / |v|` (the cosine law, held
+/// at zero behind the sensor when clipped); the fine sensors read the two
+/// `atan2` angles, whose gradients are `(z, 0, -x) / (x^2 + z^2)` and
+/// `(0, z, -y) / (y^2 + z^2)`.
+pub fn direction_attitude_jacobian(
+    config: &SensorConfig,
+    index: usize,
+    q: [f64; 4],
+    expected: &[f64; 3],
+    clipped: bool,
+    full: bool,
+) -> Result<(usize, [[f64; 4]; 3]), &'static str> {
+    measurement_jacobian(
+        config,
+        index,
+        q,
+        expected,
+        clipped || config.code[index] == SENSOR_MAGNETOMETER,
+        full,
+    )
+}
+
+pub(super) fn measurement_jacobian(
+    config: &SensorConfig,
+    index: usize,
+    q: [f64; 4],
+    expected: &[f64; 3],
+    clipped: bool,
+    full: bool,
+) -> Result<(usize, [[f64; 4]; 3]), &'static str> {
+    let reference = config
+        .reference
+        .get(index)
+        .copied()
+        .ok_or("magnetic and optical corrections require inertial references")?;
+    let mount = dcm(normalize(mul(
+        config.misalignment[index],
+        config.orientation[index],
+    )));
+    let body = mul3v(dcm(normalize(q)), reference);
+    let rotated = math_native::matmul3(mount, skew(body)).map(|row| row.map(|x| -x));
+    let scalars = config
+        .scalars
+        .get(index)
+        .copied()
+        .unwrap_or([0.0, 0.0, 0.0]);
+    let mut h = [[0.0; 3]; 3];
+    let width = match config.code[index] {
+        SENSOR_MAGNETOMETER => {
+            for row in 0..3 {
+                if !clipped || expected[row].abs() < scalars[0] {
+                    h[row] = rotated[row];
+                }
+            }
+            3
+        }
+        SENSOR_COARSE_SUN_SENSOR => {
+            let normal = config.normal.get(index).copied().unwrap_or([0.0, 0.0, 1.0]);
+            let norm = dot3(reference, reference).sqrt();
+            let cosine = if norm > 0.0 {
+                dot3(normal, mul3v(mount, body)) / norm
+            } else {
+                0.0
+            };
+            let half_angle = config.fov.get(index).map_or(0., |v| v[0]);
+            if norm > 0.0
+                && !outside_coarse_cone(cosine, half_angle)
+                && (!clipped || (cosine > 0.0 && expected[0] > 0.0 && expected[0] < scalars[0]))
+            {
+                for col in 0..3 {
+                    h[0][col] = scalars[1]
+                        * (0..3).map(|k| normal[k] * rotated[k][col]).sum::<f64>()
+                        / norm;
+                }
+            }
+            1
+        }
+        SENSOR_FINE_SUN_SENSOR | SENSOR_FINE_EARTH_SENSOR => {
+            let s = mul3v(mount, body);
+            let xden = s[0] * s[0] + s[2] * s[2];
+            let yden = s[1] * s[1] + s[2] * s[2];
+            for col in 0..3 {
+                h[0][col] = (s[2] * rotated[0][col] - s[0] * rotated[2][col]) / xden;
+                h[1][col] = (s[2] * rotated[1][col] - s[1] * rotated[2][col]) / yden;
+            }
+            2
+        }
+        _ => return Err("unsupported direction sensor code"),
+    };
+    let mut result = [[0.0; 4]; 3];
+    if full {
+        let lift = math_native::quaternion_error_jacobian(q);
+        for row in 0..width {
+            for col in 0..4 {
+                result[row][col] = (0..3).map(|k| h[row][k] * lift[k][col]).sum();
+            }
+        }
+    } else {
+        for row in 0..width {
+            result[row][..3].copy_from_slice(&h[row]);
+        }
+    }
+    Ok((width, result))
+}
+
+/// Derivative of the clipped prediction of direction sensor `index` in its bias.
+///
+/// The diagonal: reading `k` depends only on bias `k`. `expected` is the
+/// clipped prediction with the bias estimate. The bias adds before the clamp,
+/// so the derivative is one inside the limits and zero where the clamp holds
+/// the reading: a magnetometer axis with `|expected| >= saturation`, a coarse
+/// Sun reading at zero or at saturation (behind the sensor the reading is the
+/// bias, clamped). The fine sensors add their bias without a clamp.
+pub fn direction_bias_jacobian(
+    config: &SensorConfig,
+    index: usize,
+    expected: &[f64; 3],
+) -> Result<(usize, [f64; 3]), &'static str> {
+    let saturation = config.scalars.get(index).map_or(0.0, |s| s[0]);
+    match config.code.get(index) {
+        Some(1) => Ok((
+            3,
+            expected.map(|x| if x.abs() < saturation { 1.0 } else { 0.0 }),
+        )),
+        Some(3) => {
+            let inside = expected[0] > 0.0 && expected[0] < saturation;
+            Ok((1, [if inside { 1.0 } else { 0.0 }, 0.0, 0.0]))
+        }
+        Some(4 | 5) => Ok((2, [1.0, 1.0, 0.0])),
         _ => Err("unsupported direction sensor code"),
     }
 }
@@ -349,7 +556,7 @@ fn direction_factor<const N: usize>(mut p: [[f64; N]; N]) -> Result<[[f64; N]; N
 /// Apply a direction-sensor measurement update to a 6-state MEKF or 7-state EKF state.
 ///
 /// Returns `Ok(None)` when the predicted measurement is unavailable (outside FOV) or when
-/// the finite-difference Jacobian is non-finite.
+/// its Jacobian is non-finite.
 // Index loops follow the matrix formulas of the other backends.
 #[allow(clippy::needless_range_loop)]
 pub fn correct_direction<const N: usize>(
@@ -363,9 +570,29 @@ pub fn correct_direction<const N: usize>(
     assert!(N == 6 || N == 7, "state dimension must be 6 or 7");
     let full = N == 7;
     let code = config.code[index];
-    // The coarse Sun sensor is linearised before its clip; see below.
-    let (width, mut expected) = latent_prediction(config, index, q)?;
+    if code == SENSOR_MAGNETOMETER && observed.len() < 3 {
+        return Err("sensor reading offset is out of range");
+    }
+    let mut saturation = Saturation::new(config, index, observed);
+    // The coarse Sun sensor is always linearised before its clip.
+    let (width, mut expected) = if saturation.latent_field {
+        raw_magnetic_prediction(config, index, q, &[])?
+    } else {
+        latent_prediction(config, index, q)?
+    };
     if expected[..width].iter().any(|x| !x.is_finite()) {
+        // The estimate can put a target outside the FOV despite a real detection.
+        if config.enabled.get(index) == Some(&true)
+            && observed
+                .get(..width)
+                .is_some_and(|v| v.iter().all(|x| x.is_finite()))
+        {
+            config.report_skipped(
+                index,
+                "EKF/MEKF direction",
+                "non-finite direction prediction",
+            );
+        }
         return Ok(None);
     }
     if observed.len() < width {
@@ -373,35 +600,26 @@ pub fn correct_direction<const N: usize>(
     }
 
     let mut h = [[0.0; N]; 3];
-    let eps = 1e-7;
     let cols = if full { 4 } else { 3 };
-    for j in 0..cols {
-        let (qp, qm) = if full {
-            let mut plus = q;
-            let mut minus = q;
-            plus[j] += eps;
-            minus[j] -= eps;
-            (normalize(plus), normalize(minus))
-        } else {
-            let mut d = [0.0; 3];
-            d[j] = eps;
-            let dq_p = rotation_to_q(d);
-            let dq_m = rotation_to_q([-d[0], -d[1], -d[2]]);
-            (normalize(mul(dq_p, q)), normalize(mul(dq_m, q)))
-        };
-        let (_, pred_p) = latent_prediction(config, index, qp)?;
-        let (_, pred_m) = latent_prediction(config, index, qm)?;
-        for row in 0..width {
-            let deriv = (pred_p[row] - pred_m[row]) / (2.0 * eps);
-            if !deriv.is_finite() {
+    let (_, attitude) = measurement_jacobian(
+        config,
+        index,
+        q,
+        &expected,
+        code == SENSOR_MAGNETOMETER && !saturation.latent_field,
+        full,
+    )?;
+    for row in 0..width {
+        for j in 0..cols {
+            if !attitude[row][j].is_finite() {
                 return Ok(None);
             }
-            h[row][j] = deriv;
+            h[row][j] = attitude[row][j];
         }
     }
 
     let mut coarse_sun_noise = 0.0;
-    if code == 3 {
+    if code == SENSOR_COARSE_SUN_SENSOR {
         // A clipped reading is not a point on the cosine law: use the moments
         // of the clipped reading. Far from the limits this changes nothing.
         let variance: f64 = (0..N)
@@ -418,14 +636,14 @@ pub fn correct_direction<const N: usize>(
     let mut residual = [f64::NAN; 3];
     for i in 0..width {
         let mut r = observed[i] - expected[i];
-        if code == 4 || code == 5 {
+        if code == SENSOR_FINE_SUN_SENSOR || code == SENSOR_FINE_EARTH_SENSOR {
             r = (r + PI).rem_euclid(2.0 * PI) - PI;
         }
         residual[i] = r;
     }
 
     let mut r_mat = [[0.0; 3]; 3];
-    if code == 3 {
+    if code == SENSOR_COARSE_SUN_SENSOR {
         r_mat[0][0] = coarse_sun_noise;
     } else {
         let chol = &config.noise_cholesky[index];
@@ -434,6 +652,15 @@ pub fn correct_direction<const N: usize>(
                 r_mat[a][b] = (0..width).map(|k| chol[a][k] * chol[b][k]).sum();
             }
         }
+    }
+
+    if !saturation.linear(
+        p.as_flattened(),
+        h.as_flattened_mut(),
+        &mut residual,
+        r_mat.as_flattened_mut(),
+    ) {
+        return Ok(None);
     }
 
     // P * H^T (N x width)
@@ -509,7 +736,7 @@ pub fn correct_direction<const N: usize>(
     // Joseph form: P_next = A * P * A^T + K * R * K^T
     // Apply A to a square root when R is below sqrt(eps) times
     // the projected attitude variance. This leaves the given R intact.
-    let factored = code == 3
+    let factored = code == SENSOR_COARSE_SUN_SENSOR
         && coarse_sun_noise
             < f64::EPSILON.sqrt()
                 * h[0].iter().map(|x| x * x).sum::<f64>()
@@ -613,6 +840,7 @@ pub fn correct_direction<const N: usize>(
         gain,
         residual: post_residual,
         magnetic_nis,
+        discarded: saturation.discarded(),
         width,
     }))
 }

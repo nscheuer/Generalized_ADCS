@@ -71,7 +71,9 @@ std::vector<hw::ADCSTimelineEntry> parse_adcs_timeline(const py::object &obj) {
 } // namespace
 
 void bind_adcs_state_machine(py::module_ &module) {
-  py::class_<hw::ADCSMode>(module, "ADCSMode")
+  py::class_<hw::ADCSMode>(
+      module, "ADCSMode",
+      "One ADCS operating mode: a goal, a controller, an optional estimator and device switches.")
       .def(py::init([](std::string name, std::shared_ptr<hw::goals::Goal> goal,
                        const py::object &controller, const py::object &estimator,
                        bool reset_estimator, const py::object &sensors,
@@ -92,10 +94,15 @@ void bind_adcs_state_machine(py::module_ &module) {
                                  parse_device_mask(actuators),
                                  mode_estimator(estimator), reset_estimator);
            }),
-           py::arg("name"), py::arg("goal") = nullptr,
-           py::arg("controller") = nullptr, py::arg("estimator") = py::none(),
-           py::arg("reset_estimator") = false, py::arg("sensors") = py::none(),
-           py::arg("actuators") = py::none())
+           py::arg("name"), py::arg("goal") = nullptr, py::arg("controller") = nullptr,
+           py::arg("estimator") = py::none(), py::arg("reset_estimator") = false,
+           py::arg("sensors") = py::none(), py::arg("actuators") = py::none(),
+           "Create a mode with a nonempty name. goal defaults to NoGoal and controller to "
+           "NoController. estimator, when given, is the attitude estimator of this mode; with "
+           "reset_estimator true it starts from its own prior when the mode is entered. sensors "
+           "and actuators map a device key (for example a device name or a class name) to True "
+           "(switch on) or False (switch off); devices that are not named keep their state. "
+           "MagSpin with a QuaternionGoal raises ValueError.")
       .def_readonly("name", &hw::ADCSMode::name)
       .def_readonly("goal", &hw::ADCSMode::goal)
       .def_readonly("controller", &hw::ADCSMode::controller)
@@ -113,15 +120,19 @@ void bind_adcs_state_machine(py::module_ &module) {
       });
 
   py::class_<hw::ADCSStateMachine, std::shared_ptr<hw::ADCSStateMachine>>(
-      module, "ADCSStateMachine")
+      module, "ADCSStateMachine",
+      "ADCS state machine of one spacecraft: a set of ADCSMode entries, the initial mode and an "
+      "optional timeline.")
       .def(py::init([](std::string initial, std::vector<hw::ADCSMode> modes,
                        const py::object &timeline) {
              return std::make_shared<hw::ADCSStateMachine>(
                  std::move(initial), std::move(modes),
                  parse_adcs_timeline(timeline));
            }),
-           py::arg("initial"), py::arg("modes"),
-           py::arg("timeline") = py::none())
+           py::arg("initial"), py::arg("modes"), py::arg("timeline") = py::none(),
+           "Create the state machine. initial names one of modes, whose names must be unique. "
+           "timeline is an optional sequence of (time, target) pairs, with time in elapsed "
+           "seconds (finite, not negative) and target a mode name or a Goal.")
       .def_readonly("initial", &hw::ADCSStateMachine::initial)
       .def_property_readonly("modes", [](const hw::ADCSStateMachine &self) {
         return py::tuple(py::cast(self.modes));

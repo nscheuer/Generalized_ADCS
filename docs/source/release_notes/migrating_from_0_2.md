@@ -45,17 +45,72 @@ $$J_\mathrm{COM} = J_0 - m\,(\|\mathbf{c}\|^2 I - \mathbf{c}\mathbf{c}^T).$$
 
 Set `center_of_mass` to the same offset. It determines the lever arms for panels, thrusters and body-fixed forces without changing the inertia. A [body-fixed force](../backends/dynamics/body_fixed_force_model.md) at `point_b` has lever arm `point_b - center_of_mass`. With `point_b=None` it acts through the centre of mass and produces no torque. See [Satellite geometry](../backends/hardware/satellite_geometry.md).
 
+### Check inputs that still have the right shape
+
+| Input | What to check in the new simulation |
+| --- | --- |
+| Orbit elements | `OrbitalState.from_keplerian` and `to_keplerian` use metres and radians. Convert any old kilometre and degree inputs. Rename `from_TLE` and `to_TLE` to `from_tle` and `to_tle`. |
+| Panel normal | `SatellitePanel.orientation` takes XYZ Euler angles in radians. For a normal along body +X, use `(0, np.pi / 2, 0)`. Passing `(1, 0, 0)` rotates the local +Z normal by one radian around X. Check the defaults `cd=2.2` and `eta_a=1.0`. |
+| Six-state covariance | The MEKF and six-state UKFs take attitude error first and body rate second. To move from rate-first order, permute both rows and columns, including the cross terms. This permutation alone does not convert units or attitude-error conventions. |
+| Estimator hardware | Pass your design as `model_satellite` in place of the old `est_satellite`. Use [per-filter overrides](../backends/hardware/satellite.md) when the filters have different calibrations. |
+
+The standard 0.2.2 simulation requested J2 automatically. For a coupled
+run with J2 as the only zonal term, include
+`ZonalForceModel(geometry, environment, degrees=(2,))` in `DynamicsConfig.forces`.
+With no zonal model the orbit has central gravity only unless you add other forces.
+
+Projected-area drag now uses velocity relative to the rotating atmosphere.
+The old drag disturbance used inertial velocity. Check both drag force and
+torque when comparing runs. To retain date-dependent solar activity,
+supply [`space_weather`](../backends/environment/atmosphere.md) to `NRLMSISE00`.
+The new default fixes both solar fluxes at 150 sfu and Ap at 4.
+
+The [attitude filters](../backends/hardware/estimator.md) include only the
+disturbance torques you select in `disturbance_torques`. The default is empty.
+For an estimated sensor bias, set `sensor_bias_psd` to model random walk
+in the filter. Its default is zero even when the simulated sensor drifts.
+
+### Sensor and wheel checks
+
+- **Star tracker.** The old `fov` was the full width of the star field. Set
+  `star_fov_half_angle` to half that value in radians and set `min_stars`
+  explicitly to retain the star-count check (formerly 2, now 0 by default).
+  The separate `fov_half_angle` sets the Sun exclusion cone.
+- **Tracker noise.** Replace the old four-component additive quaternion noise
+  with a 3 × 3 small-rotation covariance in rad². For small independent,
+  equal component errors of standard deviation $s$, a starting covariance
+  is $4s^2 I_3$. The vector part of a small error quaternion is half its
+  rotation vector. Compare angular errors when the old noise was anisotropic.
+- **Magnetic feedback.** The old B-dot controller reconstructed the field
+  from multiple instruments. Controllers that read a magnetometer directly
+  now use the first enabled one with a valid reading. Check the sensor order.
+- **Coarse Sun sensors.** Negative noisy readings are now clipped to zero.
+  A zero reading can occur with noise enabled.
+- **Reaction wheels.** At a momentum limit, a wheel can unload but cannot
+  gain more momentum in the saturated direction. Check the applied torque
+  as well as the command.
+
 ### Desaturation targets are per wheel
 
 0.2.2 took a body-frame 3-vector `h_target`. 3.0 takes the target per reaction wheel, with the limits checked at setup. See [Hogan-Schaub desaturation](../backends/hardware/controllers/desaturation/hogan_schaub_desaturation.md).
 
 ## Magnetic controllers
 
-Version 0.2 always added the gyroscopic torque in these two laws. `Lovera` and
-`Wisniewski` now leave it out by default. Magnetorquers can only produce the
+`Wisniewski` is again the 0.2.2 sliding-mode law, with the same gains
+`lambda_s` and `lambda_q`, so 0.2.2 gains carry over. Two things differ, as for
+`Lovera`: the gyroscopic term is opt-in (below), and when a magnetorquer reaches
+its limit 3.0 clips each magnetorquer on its own, so the dipole direction can
+change, where 0.2.2 scaled the whole dipole down. The constant-gain PD law with
+`kp` and `kd` that carried the name during 3.0 development is now
+`WisniewskiPD`, and runs saved with it load as `WisniewskiPD`. See
+[Wisniewski](../backends/hardware/controllers/wisniewski.md).
+
+Version 0.2 always added the gyroscopic torque in `Lovera` and `Wisniewski`.
+Both now leave it out by default. Magnetorquers can only produce the
 part perpendicular to the magnetic field, and that part can slow down settling
 or, with stored wheel momentum, worsen the pointing. Pass
-`gyro_compensation=True` to get the 0.2 behaviour. It can help with
+`gyro_compensation=True` to restore that term. The actuator clipping
+rule still differs from 0.2.2. Compensation can help with
 larger wheel momentum, so compare both. Saved configurations without the option
 load with it off. `QuaternionPD` and `MRPFeedbackLinearized` always include the
 gyroscopic torque. The option does not add feedforward for a changing
@@ -88,7 +143,7 @@ result = simulate(satellite, environment, dynamics, state, solver, backend="Pyth
 | Backend | Python with SciPy `solve_ivp` | `backend="Python"`, `"C"` or `"Rust"`; the C++ and Rust backends need the local build. |
 | Output | `SimulationResults` | `SimulationResult`: `result.satellites["sat_000"]`, with `times_s` and `fields[...]`. `ResultsFormat` selects what is recorded. |
 
-The 3.0 `simulate` also takes `resultsformat` and `seed`. Sensor noise is keyed on the seed, the tick and the sensor index, so a run does not depend on the recording interval.
+The 3.0 `simulate` also takes `resultsformat` and `seed`. The seed, tick and sensor index select the random draw for each sensor. Changing the recording interval preserves these draws. Coupled DOP853 interpolates output between accepted steps. The default maximum step now equals `dt`. Pass `max_step=np.inf` for unrestricted adaptive growth, and check convergence before relying on the result. See {ref}`dop853-recording`.
 
 ### Checking a port against an earlier run
 
@@ -98,6 +153,37 @@ The 3.0 `simulate` also takes `resultsformat` and `seed`. Sensor noise is keyed 
 - **Estimation.** If a reading is skipped with an innovation covariance warning, check for redundant measurements or a zero variance in the predicted measurement. Other valid sensor blocks can still update the batched UKF. Keep raw magnetometer readings in tesla, including when estimating a bias.
 - **Fine-sensor underweighting.** `AttitudeSequentialUKF` and `AttitudeSequentialSRUKF` now default to `fine_sensor_underweighting=True`. Pass `False` to reproduce a run from an earlier 3.0 build. In the regression run that starts 160° off, the error first falls below 1° at tick 4 instead of 105. Some starts from a wide prior remain slow. See [Attitude estimation](../backends/hardware/estimator.md).
 - **Viewer.** Set `ResultsFormat(eclipse_state=True)` to preserve the simulated shadow in a replay. Without recorded fractions the exporter recomputes the shadow with a fixed 6,378,137 m sphere.
+
+## Choosing what the flight computer knows
+
+New runs require explicit permission for each ideal reading. A passive
+spacecraft still needs no estimator. For a controller with no estimator
+and perfectly known attitude, rate and rotor momenta, use this configuration.
+
+```python
+from GenADCS import OnboardInputs, simulate
+
+inputs = OnboardInputs(attitude="ideal", angular_rate="ideal", wheel_momentum="ideal")
+result = simulate(satellite, environment, dynamics, state, solver, onboard_inputs=inputs)
+```
+
+For orbital pointing, add a navigation solution or set `orbit="ideal"`.
+If testing a real attitude estimator, leave `attitude` and `angular_rate`
+at their defaults. `model_satellite=satellite` changes hardware calibration
+only. OBC conditions use the selected orbit and can switch at different
+times from older studies. See {doc}`the input choices and recovery behavior
+<../backends/hardware/obc_subsystem>`.
+
+New runs store their input choices and hardware assignments in run
+configuration version 4, even when every filter inherits the default.
+The HDF5 container versions remain 5 for simulations and 6 for ensembles.
+
+Files in these containers still open for analysis. For an earlier run
+configuration (versions 1–3), `rerunnable` is false and `to_inputs()` and
+`rerun()` raise an unsupported-version error. Use the original build to
+replay those runs, or rerun the original setup with explicit onboard
+sources and save a new result. Changing the version number in a file
+cannot reconstruct the missing inputs.
 
 ## Names
 
@@ -114,6 +200,12 @@ The 3.0 filters, sensors and models are new implementations. The table gives the
 | `UKF`, `SRUKF` | `AttitudeSequentialUKF`, `AttitudeSequentialSRUKF`, and the new `AttitudeBatchedUKF` |
 | `AugmentedMEKF`, `AugmentedUKF`, `AugmentedSRUKF` | `AugmentedAttitudeMEKF`, `AugmentedAttitudeUKF`, `AugmentedAttitudeSRUKF` |
 | `Orbit_EKF`, `Orbit_GPS` | `OrbitEKF`, `OrbitGNSS` |
+| `BDot`, `MTQ_Lovera`, `MTQ_Wisniewski` | `BDot`, `Lovera`, `Wisniewski` |
+| `Fixed_Attitude_Goal`, `No_Goal` | `QuaternionGoal`, `NoGoal` |
+| `Nadir_Goal`, `Velocity_Goal`, `Sun_Goal`, `Coordinate_Goal` | `NadirGoal`, `VelocityGoal`, `SunGoal`, `CoordinateGoal` |
+| `Drag_Disturbance`, `SRP_Disturbance` | `ProjectedAreaDragTorqueModel`, `ProjectedAreaSRPTorqueModel` for torques. Select the force models separately. |
+| `GG_Disturbance`, `Dipole_Disturbance` | `StaticGravityGradientModel`, `StaticResidualDipoleModel` |
+| `est_satellite` | `model_satellite` |
 | `Orbital_State` | `OrbitalState` |
 | `WMM2025` | `WMM` |
 | `Ephemeris`, `DE421` | `DE421` |

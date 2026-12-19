@@ -1,11 +1,11 @@
 #include "attitude_batched_ukf.hpp"
 #include "../../../../helpers/math/rotations/attitude_math.hpp"
-#include "batched_ukf_diagnostics.hpp"
-#include "innovation.hpp"
 #include "../../../../helpers/math/time/time_grid.hpp"
+#include "batched_ukf_diagnostics.hpp"
 #include "direction_correction.hpp"
+#include "filter_limits.hpp"
+#include "innovation.hpp"
 
-#include <vector>
 #include <Eigen/Cholesky>
 #include <Eigen/Eigenvalues>
 #include <Eigen/Geometry>
@@ -15,6 +15,9 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <vector>
+
+#include "correlation.hpp"
 
 namespace omni::hardware::estimator {
 namespace {
@@ -23,7 +26,6 @@ constexpr int kDim = AttitudeBatchedUKF::COVARIANCE_SIZE;
 constexpr int kSigmaCount = 2 * kDim + 1;
 constexpr int kStackMaxMeas = 48;
 constexpr double kPi = 3.14159265358979323846;
-const double kChartLimitAngle = 2.0 * std::asin(0.95);
 
 using Q = Eigen::Quaterniond;
 using omni::math::expmap;
@@ -75,8 +77,8 @@ inline double chart_limited_alpha(double alpha, double kappa,
   const double largest = factor.topRows<3>().colwise().norm().maxCoeff();
   const double root = std::sqrt(kDim + kappa);
   const double spread = alpha * root * largest;
-  if (std::isfinite(spread) && spread > kChartLimitAngle) {
-    return kChartLimitAngle / (root * largest);
+  if (std::isfinite(spread) && spread > detail::kChartLimitRad) {
+    return detail::kChartLimitRad / (root * largest);
   }
   return alpha;
 }
@@ -109,6 +111,13 @@ inline Matrix6 cholesky_psd(const Matrix6 &p) {
           c_mat(j, i) = val;
         }
       }
+    }
+  }
+  if (correlation_is_well_conditioned(c_mat)) {
+    Eigen::LLT<Matrix6> direct(c_mat);
+    if (direct.info() == Eigen::Success) {
+      const Matrix6 lower = direct.matrixL();
+      return d.asDiagonal() * lower;
     }
   }
   Eigen::SelfAdjointEigenSolver<Matrix6> es(c_mat);
@@ -251,15 +260,15 @@ void predict_fixed(Q &q, Eigen::Vector3d &w, Matrix6 &p,
   Matrix6 noise = Matrix6::Zero();
   if (model != nullptr) {
     // Rigid-body process model; additive Van Loan noise at the prior mean
-    // plus the held actuator-noise term.
+    // plus the held actuator-noise term through the exact command columns
+    // of the prior mean's RK4 step.
     for (int k = 0; k < kSigmaCount; ++k) {
       const auto [q_k, w_k] =
           propagate(vec(q_pts[k]), w_pts.row(k).transpose(), *model, *inputs, dt);
       q_prop[k] = quat(q_k);
       w_prop.row(k) = w_k.transpose();
     }
-    noise = discrete_noise(vec(q), w, acceleration_psd, *model, *inputs, dt)
-                .second;
+    noise = discrete_noise(vec(q), w, acceleration_psd, *model, *inputs, dt);
   } else {
     for (int k = 0; k < kSigmaCount; ++k) {
       const Eigen::Vector3d w_k = w_pts.row(k).transpose();
@@ -311,22 +320,19 @@ inline bool direction_measurement_fixed(const Sensor &sensor,
   const Eigen::Vector3d direction =
       mount_rot * (attitude.normalized().toRotationMatrix() * sensor.reference);
   if constexpr (M == 3) {
-    out = (direction + sensor.bias)
-              .cwiseMax(-sensor.saturation)
-              .cwiseMin(sensor.saturation);
+    out = direction + sensor.bias;
+    if (clipped)
+      out = out.cwiseMax(-sensor.saturation).cwiseMin(sensor.saturation);
     return out.allFinite();
   } else if constexpr (M == 1) {
     // The cosine law needs the Sun direction, not the vector in metres.
     if (!clipped) {
-      out[0] = sensor.sensitivity * sensor.normal.dot(direction.normalized()) +
-               sensor.bias[0];
+      out[0] = sensor.sensitivity * coarse_projection(sensor, direction) + sensor.bias[0];
       return std::isfinite(out[0]);
     }
-    out[0] = std::clamp(
-        sensor.sensitivity *
-                std::max(0.0, sensor.normal.dot(direction.normalized())) +
-            sensor.bias[0],
-        0.0, sensor.saturation);
+    out[0] = std::clamp(sensor.sensitivity * std::max(0.0, coarse_projection(sensor, direction)) +
+                            sensor.bias[0],
+                        0.0, sensor.saturation);
     return std::isfinite(out[0]);
   } else {
     const double angle_x = std::atan2(direction[0], direction[2]);
@@ -352,7 +358,8 @@ bool append_direction_sensor(const Sensor &sensor,
   for (int k = 0; k < kSigmaCount; ++k) {
     Eigen::Matrix<double, M, 1> z_k;
     if (!direction_measurement_fixed<M>(sensor, mount_rot, q_pts[k], z_k,
-                                        sensor.code != 3)) {
+                                        sensor.code != SENSOR_COARSE_SUN_SENSOR &&
+                                            !latent_field(sensor))) {
       return false;
     }
     z_pts.row(k) = z_k.transpose();
@@ -394,7 +401,8 @@ void fine_sensor_updates(Q &q, Eigen::Vector3d &w, Matrix6 &p,
   for (std::size_t sensor_index = 0; sensor_index < sensors.size();
        ++sensor_index) {
     const Sensor &sensor = sensors[sensor_index];
-    if (!sensor.enabled || (sensor.code != 4 && sensor.code != 5)) {
+    if (!sensor.enabled ||
+        (sensor.code != SENSOR_FINE_SUN_SENSOR && sensor.code != SENSOR_FINE_EARTH_SENSOR)) {
       continue;
     }
     if (sensor.offset < 0 || sensor.offset + 2 > readings.size()) {
@@ -548,53 +556,46 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
   Eigen::Index m_total = 0;
   // (sensor index, first row, width) of each stacked measurement block.
   std::vector<std::array<Eigen::Index, 3>> blocks;
+  std::vector<Eigen::Index> discarded;
 
   for (std::size_t sensor_index = 0; sensor_index < sensors.size();
        ++sensor_index) {
     const Sensor &sensor = sensors[sensor_index];
-    if (!sensor.enabled || sensor.code < 0 || sensor.code > 5) {
+    if (!sensor.enabled || sensor.code < SENSOR_GYROSCOPE ||
+        sensor.code > SENSOR_FINE_EARTH_SENSOR) {
       continue;
     }
     const Eigen::Index block_start = m_total;
-    const Eigen::Index obs_width =
-        sensor.code == 2                         ? 4
-        : (sensor.code == 0 || sensor.code == 1) ? 3
-        : sensor.code == 3                       ? 1
-                                                 : 2;
+    const Eigen::Index obs_width = sensor_width(sensor.code);
     if (sensor.offset < 0 || sensor.offset + obs_width > readings.size()) {
       throw std::invalid_argument("sensor reading offset is out of range");
     }
     const auto observed_seg = readings.segment(sensor.offset, obs_width);
-    if (sensor.code == 2 && (observed_seg.array() == 0.0).all()) {
+    if (sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER && (observed_seg.array() == 0.0).all()) {
       continue;
     }
     if (!observed_seg.allFinite()) {
       continue;
     }
-    if (sensor.code == 4 || sensor.code == 5) {
+    if (sensor.code == SENSOR_FINE_SUN_SENSOR || sensor.code == SENSOR_FINE_EARTH_SENSOR) {
       // Applied one at a time after the stacked update (fine_sensor_updates).
       continue;
     }
 
-    if (sensor.code == 0) {
+    if (sensor.code == SENSOR_GYROSCOPE) {
       const Eigen::Vector3d observed = observed_seg;
       const Q mount_q =
           (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
       const Eigen::Matrix3d mount = mount_q.toRotationMatrix();
 
-      Eigen::Matrix<double, kSigmaCount, 3> z_pts;
-      for (int k = 0; k < kSigmaCount; ++k) {
-        z_pts.row(k) =
-            (mount * w_pts.row(k).transpose() + sensor.bias).transpose();
-      }
-      const Eigen::Vector3d z_mean = (w_m.transpose() * z_pts).transpose();
-      dz_buf.template middleRows<3>(m_total) =
-          (z_pts.rowwise() - z_mean.transpose()).transpose();
+      // A fixed bias shifts only the mean. Rotate deviations directly.
+      const Eigen::Vector3d z_mean = mount * w + sensor.bias;
+      dz_buf.template middleRows<3>(m_total) = mount * dx_pts.rightCols<3>().transpose();
       res_buf.template segment<3>(m_total) = observed - z_mean;
       r_buf.template block<3, 3>(m_total, m_total) =
           sensor_noise_matrix<3>(sensor);
       m_total += 3;
-    } else if (sensor.code == 2) {
+    } else if (sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER) {
       const Eigen::Vector4d observed = observed_seg;
       const Q mount_q =
           (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
@@ -616,7 +617,7 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
       m_total += 3;
     } else {
       bool appended = false;
-      if (sensor.code == 1) {
+      if (sensor.code == SENSOR_MAGNETOMETER) {
         const Eigen::Vector3d observed = observed_seg;
         appended = append_direction_sensor<3>(sensor, observed, q_pts, w_m,
                                               w_c, dz_buf, res_buf, r_buf,
@@ -631,6 +632,23 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
         report_skipped(sensor, "batched UKF sensor " + std::to_string(sensor_index),
                        "predicted measurement is not finite");
       }
+    }
+    if (m_total > block_start && saturated_vector(sensor, observed_seg)) {
+      Eigen::Matrix<double, kSigmaCount, 3> dz =
+          dz_buf.template middleRows<3>(block_start).transpose();
+      auto residual = res_buf.template segment<3>(block_start);
+      auto noise = r_buf.template block<3, 3>(block_start, block_start);
+      const auto adjustment =
+          condition_sigma(sensor, observed_seg, w_c, dz, residual, noise, false);
+      if (!adjustment.any()) {
+        m_total = block_start;
+        r_buf.template block<3, 3>(block_start, block_start).setZero();
+        continue;
+      }
+      dz_buf.template middleRows<3>(block_start) = dz.transpose();
+      for (int i = 0; i < 3; ++i)
+        if (!adjustment.keep[i])
+          discarded.push_back(block_start + i);
     }
     if (m_total > block_start) {
       blocks.push_back({static_cast<Eigen::Index>(sensor_index), block_start,
@@ -649,10 +667,10 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
     Eigen::VectorXd res_all = res_buf.head(m_total);
 
     auto solved = innovation_solve(p_zz, p_xz.transpose());
+    std::vector<Eigen::Index> rows;
     if (!solved) {
       // Drop only the offending sensors: keep each block, in sensor order,
       // while the kept rows still pass the shared singular test.
-      std::vector<Eigen::Index> rows;
       for (const auto &block : blocks) {
         std::vector<Eigen::Index> trial = rows;
         for (Eigen::Index k = 0; k < block[2]; ++k)
@@ -699,7 +717,32 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
     q = (expmap(delta.head<3>()) * q).normalized();
     w = w + delta.tail<3>();
 
-    const Matrix6 p_raw = p - gain * p_zz * gain.transpose();
+    Matrix6 p_raw;
+    // A retained gyro can remove almost the entire rate prior. Form the
+    // covariance of corrected sigma errors plus independent sensor noise.
+    // For a linear measurement this is precisely the Joseph update.
+    const auto kept = [&](const auto &block) {
+      return rows.empty() || std::binary_search(rows.begin(), rows.end(), block[1]);
+    };
+    if (std::any_of(blocks.begin(), blocks.end(), [&](const auto &block) {
+          return kept(block) && sensors[block[0]].code == SENSOR_GYROSCOPE;
+        })) {
+      auto errors = dx_pts.eval();
+      Matrix6 noise = Matrix6::Zero();
+      Eigen::Index col = 0;
+      for (const auto &block : blocks) {
+        if (!kept(block))
+          continue;
+        const auto start = block[1], width = block[2];
+        const auto k = gain.middleCols(col, width);
+        errors -= dz_t.middleRows(start, width).transpose() * k.transpose();
+        noise += k * r_all.block(start, start, width, width) * k.transpose();
+        col += width;
+      }
+      p_raw = errors.transpose() * w_c.asDiagonal() * errors + noise;
+    } else {
+      p_raw = p - gain * p_zz * gain.transpose();
+    }
     Matrix6 reset = Matrix6::Identity();
     reset.topLeftCorner<3, 3>() = so3_left_jacobian(delta.head<3>());
     const Matrix6 p_next = reset * p_raw * reset.transpose();
@@ -736,6 +779,14 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
           it->second.row(row).setConstant(nan);
           it->second.row(row).head(diag_w) = post_res.head(diag_w).transpose();
         }
+      }
+      if (!discarded.empty()) {
+        SaturationAdjustment adjustment;
+        for (Eigen::Index i = 0; i < diag_w; ++i) {
+          const auto original = rows.empty() ? i : rows[i];
+          adjustment.keep[i] = !std::binary_search(discarded.begin(), discarded.end(), original);
+        }
+        adjustment.mask(row, *output);
       }
       if (auto *it = output->gain) {
         Eigen::Matrix<double, kDim, 3> block =
@@ -799,6 +850,7 @@ State AttitudeBatchedUKF::predict(const State &state,
                                   const Eigen::Matrix3d &acceleration_psd,
                                   double dt, double alpha, double beta,
                                   double kappa) {
+  require_nonzero_quaternion(state.quaternion);
   if (state.covariance.rows() != COVARIANCE_SIZE ||
       state.covariance.cols() != COVARIANCE_SIZE) {
     throw std::invalid_argument("UKF covariance must be 6x6");
@@ -818,6 +870,7 @@ State AttitudeBatchedUKF::predict_dynamics(const State &state,
                                 double dt, const ProcessModel &model,
                                 const ProcessInputs &inputs, double alpha,
                                 double beta, double kappa) {
+  require_nonzero_quaternion(state.quaternion);
   if (state.covariance.rows() != COVARIANCE_SIZE ||
       state.covariance.cols() != COVARIANCE_SIZE) {
     throw std::invalid_argument("UKF covariance must be 6x6");
@@ -835,6 +888,7 @@ State AttitudeBatchedUKF::step(const State &state,
                                double dt, const Eigen::VectorXd &readings,
                                const std::vector<Sensor> &sensors,
                                double alpha, double beta, double kappa) {
+  require_nonzero_quaternion(state.quaternion);
   if (state.covariance.rows() != COVARIANCE_SIZE ||
       state.covariance.cols() != COVARIANCE_SIZE) {
     throw std::invalid_argument("UKF covariance must be 6x6");

@@ -1,15 +1,18 @@
+#include "hardware/ADCS_subsystem/state_layout.hpp"
+
 #include "goal.hpp"
 
 #include "helpers/math/rotations/rotation_types.hpp"
 
 #include <Eigen/Geometry>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 namespace omni::hardware::goals {
 
 void validate_reference_state(const Eigen::Ref<const Eigen::VectorXd> &state) {
-  if (state.size() < 13 || !state.allFinite()) {
+  if (state.size() < layout::BASE_SIZE || !state.allFinite()) {
     throw std::invalid_argument(
         "goal state must have a finite 13-element spacecraft-state prefix");
   }
@@ -79,16 +82,24 @@ Quaternion shortest_arc_goal_quaternion(const Quaternion &q_cur,
   }
 
   const double c = u_b.dot(body_dir);
+  Vector3 v = u_b.cross(body_dir);
+  // Near opposition the cross product is mostly rounding error; its part
+  // along the boresight tilts the slew. Keep only the perpendicular part.
+  v -= v.dot(body_dir) * body_dir;
+  const double sin2 = v.squaredNorm();
+  // Near opposition 1 + cos(theta) can round to zero while the axis
+  // is still well resolved. Use sin²(theta) / (1 - cos(theta)) instead.
+  constexpr double tol = 4.0 * std::numeric_limits<double>::epsilon();
   Quaternion dq;
-  if (c < -1.0 + 1e-12) {
+  if (c < 0.0 && sin2 <= tol * tol) {
     const Vector3 e =
         std::abs(body_dir[0]) < 0.9 ? Vector3(1.0, 0.0, 0.0)
                                     : Vector3(0.0, 1.0, 0.0);
     const Vector3 k = body_dir.cross(e).normalized();
     dq << 0.0, k[0], k[1], k[2];
   } else {
-    const Vector3 v = u_b.cross(body_dir);
-    dq << 1.0 + c, v[0], v[1], v[2];
+    const double scalar = c < 0.0 ? sin2 / (1.0 - c) : 1.0 + c;
+    dq << scalar, v[0], v[1], v[2];
     dq.normalize();
   }
 

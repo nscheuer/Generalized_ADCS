@@ -19,6 +19,11 @@ AttitudeMEKF::AttitudeMEKF(Eigen::Vector4d q, Eigen::Vector3d w,
   if (covariance.rows() != 6) {
     throw std::invalid_argument("MEKF covariance must be 6x6");
   }
+  for (const auto &name : this->record) {
+    if (name == "estimated_sensor_biases" || name == "estimated_inertia" ||
+        name == "estimated_residual_dipole" || name == "estimated_external_torque")
+      throw std::invalid_argument("unknown estimator diagnostic field: " + name);
+  }
 }
 
 namespace {
@@ -32,6 +37,7 @@ using omni::math::vec;
 } // namespace
 State AttitudeMEKF::predict(const State &state, const Eigen::Matrix3d &a,
                             double dt) {
+  require_nonzero_quaternion(state.quaternion);
   if (!std::isfinite(dt) || dt < 0) {
     throw std::invalid_argument("dt must be finite and nonnegative");
   }
@@ -53,8 +59,10 @@ Correction AttitudeMEKF::correct(const State &state,
                                  const Eigen::Vector3d &residual,
                                  const Eigen::Matrix<double, 3, 6> &h,
                                  const Eigen::Matrix3d &r) {
-  const Eigen::Matrix3d s = h * state.covariance * h.transpose() + r;
-  const auto solved = innovation_solve(s, (h * state.covariance).eval());
+  require_nonzero_quaternion(state.quaternion);
+  const auto hp = (h * state.covariance).eval();
+  const Eigen::Matrix3d s = hp * h.transpose() + r;
+  const auto solved = innovation_solve(s, hp);
   if (!solved) {
     throw std::invalid_argument("innovation covariance is singular");
   }
@@ -78,71 +86,86 @@ Correction AttitudeMEKF::correct_gyro(const State &state,
   h.rightCols<3>() = mounting;
   return correct(state, measured_rate - mounting * state.rate, h, covariance);
 }
+Eigen::Vector3d AttitudeMEKF::tracker_residual(const Eigen::Vector4d &q,
+                                               const Eigen::Vector4d &measured,
+                                               const Eigen::Vector4d &mounting_quaternion) {
+  const Q predicted = quat(mounting_quaternion).normalized() * quat(q);
+  return logmap(quat(measured) * predicted.conjugate());
+}
+
+// With a left change Exp(e) q the residual r = Log(z (M q)*) becomes
+// Log(Exp(r) Exp(-R(M) e)), so -dr/de = J_r(r)^-1 R(M) = J_l(-r)^-1 R(M):
+// the mounting R(M) at r = 0, corrected for a residual of finite size.
+Eigen::Matrix3d AttitudeMEKF::tracker_jacobian(const Eigen::Vector3d &residual,
+                                               const Eigen::Vector4d &mounting_quaternion) {
+  return omni::math::so3_left_jacobian_inverse(-residual) *
+         quat(mounting_quaternion).normalized().toRotationMatrix();
+}
+
 Correction
 AttitudeMEKF::correct_star_tracker(const State &state,
                                    const Eigen::Vector4d &measured_quaternion,
                                    const Eigen::Vector4d &mounting_quaternion,
                                    const Eigen::Matrix3d &covariance) {
-  const Q mount = quat(mounting_quaternion).normalized();
-  const Q predicted = mount * quat(state.quaternion);
+  const Eigen::Vector3d residual =
+      tracker_residual(state.quaternion, measured_quaternion, mounting_quaternion);
   Eigen::Matrix<double, 3, 6> h = Eigen::Matrix<double, 3, 6>::Zero();
-  h.leftCols<3>() = mount.toRotationMatrix();
-  return correct(state,
-                 logmap(quat(measured_quaternion) * predicted.conjugate()), h,
-                 covariance);
+  h.leftCols<3>() = tracker_jacobian(residual, mounting_quaternion);
+  return correct(state, residual, h, covariance);
 }
 State AttitudeMEKF::predict_dynamics(const State &state,
                                      const Eigen::Matrix3d &a, double dt,
                                      const ProcessModel &model,
                                      const ProcessInputs &inputs) {
+  require_nonzero_quaternion(state.quaternion);
   if (!std::isfinite(dt) || dt < 0) {
     throw std::invalid_argument("dt must be finite and nonnegative");
   }
-  const auto [phi, noise] =
-      discrete_noise(state.quaternion, state.rate, a, model, inputs, dt);
-  const auto [q_next, w_next] =
-      propagate(state.quaternion, state.rate, model, inputs, dt);
-  const Matrix6 p = phi * state.covariance * phi.transpose() + noise;
-  return {q_next, w_next, 0.5 * (p + p.transpose())};
+  // Phi and Gamma: the exact derivative of the RK4 step of the mean.
+  const ErrorTransition t = error_transition(state.quaternion, state.rate, model, inputs, dt);
+  const Matrix6 noise = acceleration_noise(state.quaternion, state.rate, a, model, inputs, dt) +
+                        held_command_noise(t.gamma, model);
+  const Matrix6 p = t.phi * state.covariance * t.phi.transpose() + noise;
+  return {t.quaternion, t.rate, 0.5 * (p + p.transpose())};
 }
 State AttitudeMEKF::step(const State &state, const Eigen::Matrix3d &a,
                          double dt, const Eigen::VectorXd &readings,
                          const std::vector<Sensor> &sensors) {
   State current = predict(state, a, dt);
   for (const Sensor &sensor : sensors) {
-    if (!sensor.enabled || sensor.code < 0 || sensor.code > 5) {
+    if (!sensor.enabled || sensor.code < SENSOR_GYROSCOPE ||
+        sensor.code > SENSOR_FINE_EARTH_SENSOR) {
       continue;
     }
-    const Eigen::Index width = sensor.code == 0 || sensor.code == 1 ? 3
-                               : sensor.code == 2                   ? 4
-                               : sensor.code == 3                   ? 1
-                                                                    : 2;
+    const Eigen::Index width = sensor_width(sensor.code);
     if (sensor.offset < 0 || sensor.offset + width > readings.size()) {
       throw std::invalid_argument("sensor reading offset is out of range");
     }
     const Eigen::VectorXd value = readings.segment(sensor.offset, width);
-    if (sensor.code == 2 && (value.array() == 0.0).all()) {
+    if (sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER && (value.array() == 0.0).all()) {
       continue;
     }
     if (!value.allFinite()) {
       continue;
     }
     try {
-      if (sensor.code == 1 || sensor.code == 3 || sensor.code == 4 ||
-          sensor.code == 5) {
-        if (!direction_prediction(sensor, current.quaternion).allFinite())
+      if (sensor.code == SENSOR_MAGNETOMETER || sensor.code == SENSOR_COARSE_SUN_SENSOR ||
+          sensor.code == SENSOR_FINE_SUN_SENSOR || sensor.code == SENSOR_FINE_EARTH_SENSOR) {
+        if (!direction_prediction(sensor, current.quaternion, !latent_field(sensor)).allFinite()) {
+          report_skipped(sensor, "MEKF measurement", "non-finite direction prediction");
           continue;
+        }
         current = correct_direction(current, sensor, value).state;
         continue;
       }
-      const Q mount =
-          (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
-      const Eigen::Matrix3d noise =
-          sensor.noise_cholesky * sensor.noise_cholesky.transpose();
-      if (sensor.code == 0) {
-        current = correct_gyro(current, value.head<3>() - sensor.bias,
-                               mount.toRotationMatrix(), noise)
-                      .state;
+      const Q mount = (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
+      Eigen::Matrix3d noise = sensor.noise_cholesky * sensor.noise_cholesky.transpose();
+      if (sensor.code == SENSOR_GYROSCOPE) {
+        Eigen::Matrix3d gyro_mount = mount.toRotationMatrix();
+        Eigen::Vector3d reading = value.head<3>() - sensor.bias;
+        if (!condition_gyro(current, sensor, value, gyro_mount, reading, noise).any())
+          continue;
+        current = correct_gyro(current, reading, gyro_mount, noise).state;
       } else {
         current =
             correct_star_tracker(current, value.head<4>(), vec(mount), noise)
@@ -246,31 +269,34 @@ void AttitudeMEKF::update_sample(State &current,
     }
   };
   for (const auto &sensor : sensors) {
-    if (!sensor.enabled || sensor.code > 5 || sensor.code < 0) {
+    if (!sensor.enabled || sensor.code > SENSOR_FINE_EARTH_SENSOR ||
+        sensor.code < SENSOR_GYROSCOPE) {
       continue;
     }
-    const int width = sensor.code == 0 || sensor.code == 1 ? 3
-                      : sensor.code == 2                   ? 4
-                      : sensor.code == 3                   ? 1
-                                                           : 2;
+    const int width = sensor_width(sensor.code);
     if (sensor.offset < 0 || sensor.offset + width > readings.size()) {
       throw std::invalid_argument("sensor reading offset is out of range");
     }
     const Eigen::VectorXd value = readings.segment(sensor.offset, width);
-    if (sensor.code == 2 && (value.array() == 0.0).all()) {
+    if (sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER && (value.array() == 0.0).all()) {
       continue;
     }
     if (!value.allFinite()) {
       continue;
     }
     try {
-      if (sensor.code == 1 || sensor.code == 3 || sensor.code == 4 ||
-          sensor.code == 5) {
-        if (!direction_prediction(sensor, current.quaternion).allFinite())
+      if (sensor.code == SENSOR_MAGNETOMETER || sensor.code == SENSOR_COARSE_SUN_SENSOR ||
+          sensor.code == SENSOR_FINE_SUN_SENSOR || sensor.code == SENSOR_FINE_EARTH_SENSOR) {
+        if (!direction_prediction(sensor, current.quaternion, !latent_field(sensor)).allFinite()) {
+          report_skipped(sensor, "MEKF measurement", "non-finite direction prediction");
           continue;
+        }
+        SaturationAdjustment adjustment;
         const DirectionCorrection correction =
             correct_direction(current, sensor, value,
-                              output.count("normalized_innovation_squared") != 0);
+                              output.count("normalized_innovation_squared") != 0, &adjustment);
+        if (!adjustment.any())
+          continue;
         const auto nan = std::numeric_limits<double>::quiet_NaN();
         Eigen::Vector3d innovation = Eigen::Vector3d::Constant(nan);
         Eigen::Vector3d residual = Eigen::Vector3d::Constant(nan);
@@ -290,17 +316,23 @@ void AttitudeMEKF::update_sample(State &current,
         store("kalman_gain", gain);
         if (output.count("normalized_innovation_squared"))
           scalar("normalized_innovation_squared", correction.nis);
+        adjustment.mask(row, output);
         current = correction.state;
         continue;
       }
-      const Q mount =
-          (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
-      const Eigen::Matrix3d noise =
-          sensor.noise_cholesky * sensor.noise_cholesky.transpose();
+      const Q mount = (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
+      Eigen::Matrix3d noise = sensor.noise_cholesky * sensor.noise_cholesky.transpose();
+      SaturationAdjustment adjustment;
+      Eigen::Matrix3d gyro_mount = mount.toRotationMatrix();
+      Eigen::Vector3d reading = value.head<3>() - sensor.bias;
+      if (sensor.code == SENSOR_GYROSCOPE) {
+        adjustment = condition_gyro(current, sensor, value, gyro_mount, reading, noise);
+        if (!adjustment.any())
+          continue;
+      }
       const Correction correction =
-          sensor.code == 0
-              ? correct_gyro(current, value.head<3>() - sensor.bias,
-                             mount.toRotationMatrix(), noise)
+          sensor.code == SENSOR_GYROSCOPE
+              ? correct_gyro(current, reading, gyro_mount, noise)
               : correct_star_tracker(current, value.head<4>(), vec(mount), noise);
       store("measurement_innovation", correction.innovation);
       store("measurement_innovation_covariance",
@@ -312,6 +344,7 @@ void AttitudeMEKF::update_sample(State &current,
                innovation_nis(correction.innovation_covariance,
                               correction.innovation));
       }
+      adjustment.mask(row, output);
       current = correction.state;
     } catch (const EstimatorFailure &) {
       throw;

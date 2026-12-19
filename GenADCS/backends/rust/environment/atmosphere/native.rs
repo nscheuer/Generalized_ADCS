@@ -39,7 +39,7 @@ pub fn native_density_with(
         rot[2][0] * position[0] + rot[2][1] * position[1] + rot[2][2] * position[2],
     ];
     let geo = native_geodetic(fixed);
-    Ok(evaluate_geodetic(
+    checked_nrlmsise_density(evaluate_geodetic(
         doy, seconds, geo[2], geo[0], geo[1], f107, f107a, ap, history, effective,
     ))
 }
@@ -47,7 +47,7 @@ pub fn native_density_with(
 /// defining value). This crate does not depend on the frames crate, so it
 /// keeps its own copy of `frames_native::EARTH_ROTATION_RATE_RAD_S`; a
 /// conformance test holds the two equal.
-pub const EARTH_ROTATION_RATE_RAD_S: f64 = 7.292115e-5;
+pub const EARTH_ROTATION_RATE_RAD_S: f64 = crate::earth_constants::EARTH_ROTATION_RATE_RAD_S;
 pub fn native_corotation(position: [f64; 3]) -> [f64; 3] {
     [
         -EARTH_ROTATION_RATE_RAD_S * position[1],
@@ -83,7 +83,7 @@ fn day_of_year(year: i32, month: i32, day: i32) -> i32 {
     sum
 }
 fn native_geodetic(p: [f64; 3]) -> [f64; 3] {
-    let a = 6378137.;
+    let a = crate::earth_constants::EARTH_EQUATORIAL_RADIUS_M;
     let e2: f64 = 6.6943799901413165e-3;
     let rho = p[0].hypot(p[1]);
     let lon = p[1].atan2(p[0]);

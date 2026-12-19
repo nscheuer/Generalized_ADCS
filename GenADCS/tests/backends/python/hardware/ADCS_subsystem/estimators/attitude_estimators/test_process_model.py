@@ -3,8 +3,13 @@
 Expected values are analytic: constant rate for a spherical body, the
 axisymmetric nutation frequency, a fixed-axis rotation under a constant
 torque parallel to the rate, conservation of inertial angular momentum under
-internal wheel torques, and central differences of the RK4 step.
+internal wheel torques, and high-precision numerical derivatives
+(Richardson-extrapolated central differences) of the RK4 step and of the
+angular acceleration.
 """
+
+from importlib import import_module
+from typing import Any
 
 import numpy as np
 import pytest
@@ -29,15 +34,25 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimato
     THRUSTER,
     advance_inputs,
     body_torque,
-    discrete_noise,
     error_jacobians,
+    error_transition,
     process_model,
     propagate,
     rk4_step,
 )
+from GenADCS.tests.conformance._numerical_jacobian import (
+    jacobian,
+    left_attitude_jacobian,
+    quaternion_exp,
+    quaternion_multiply,
+    relative_error,
+)
 
 EMPTY3 = np.zeros((0, 3))
 EMPTY = np.zeros(0)
+_PROCESS: Any = import_module(
+    "GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.process_model"
+)
 
 
 def _model(inertia, flags=THRUSTER):
@@ -176,38 +191,41 @@ def test_internal_wheel_torque_conserves_total_inertial_momentum():
     assert abs(h[0] - (0.002 - 1e-5 * 100.0)) < 5e-4
 
 
-def _central_difference_transition(q, w, model, inputs, dt, eps=1e-6):
-    """Phi by central differences of the propagated mean over left errors."""
-    q1, w1 = propagate(q, w, model, inputs, dt)
-    phi = np.zeros((6, 6))
-    for j in range(6):
-        for sign in (1.0, -1.0):
-            d = np.zeros(6)
-            d[j] = sign * eps
-            angle = np.linalg.norm(d[:3])
-            dq = (
-                np.array([np.cos(0.5 * angle), *(np.sin(0.5 * angle) * d[:3] / angle)])
-                if angle > 0
-                else np.array([1.0, 0, 0, 0])
-            )
-            qp, wp = propagate(_multiply(dq, q), w + d[3:], model, inputs, dt)
-            rel = _multiply(qp, q1 * np.array([1, -1, -1, -1]))
-            rel = -rel if rel[0] < 0 else rel
-            vn = np.linalg.norm(rel[1:])
-            scale = 2 * np.arctan2(vn, rel[0]) / vn if vn > 0 else 2.0
-            phi[:, j] += sign * np.concatenate([scale * rel[1:], wp - w1]) / (2 * eps)
-    return phi
+def _numerical_transition(
+    q: np.ndarray, w: np.ndarray, model: Any, inputs: Any, dt: float
+) -> np.ndarray:
+    """Phi as the numerical derivative of the propagated mean in the left errors."""
+    q1, w1 = _PROCESS.propagate(q, w, model, inputs, dt)
+    conjugate = q1 * np.array([1.0, -1.0, -1.0, -1.0])
+
+    def error(x: np.ndarray) -> np.ndarray:
+        qp, wp = _PROCESS.propagate(
+            quaternion_multiply(quaternion_exp(x[:3]), q), w + x[3:], model, inputs, dt
+        )
+        rel = quaternion_multiply(qp, conjugate)
+        rel = -rel if rel[0] < 0 else rel
+        vn = np.linalg.norm(rel[1:])
+        scale = 2 * np.arctan2(vn, rel[0]) / vn if vn > 0 else 2.0
+        return np.concatenate([scale * rel[1:], wp - w1])
+
+    return jacobian(error, np.zeros(6))
 
 
-def test_error_transition_matches_central_differences_of_the_rk4_step():
+def test_error_transition_matches_the_derivative_of_the_rk4_step():
+    """The filters' Phi is the exact derivative of the RK4 mean.
+
+    Issue #882, part 4: Phi is chained through the RK4 stages, so it
+    matches the reference to its accuracy, about 1e-12 here. Van Loan's
+    exp(F dt) with F frozen at the step start differed by 3.6e-7.
+    """
     model = _model(np.diag([0.12, 0.09, 0.05]))
     inputs = _inputs(np.array([1e-5, -2e-5, 3e-5]))
     q = np.array([0.9, 0.3, -0.2, 0.1])
     q /= np.linalg.norm(q)
     w = np.array([0.04, -0.03, 0.05])
-    phi, _ = discrete_noise(q, w, np.zeros((3, 3)), model, inputs, 0.02)
-    expected = _central_difference_transition(q, w, model, inputs, 0.02)
-    np.testing.assert_allclose(phi, expected, rtol=0, atol=1e-6)
+    phi = error_transition(q, w, model, inputs, 0.02, np.zeros(8, dtype=np.int64), 0)[2]
+    expected = _numerical_transition(q, w, model, inputs, 0.02)
+    np.testing.assert_allclose(phi, expected, rtol=0, atol=1e-10)
 
 
 def test_gravity_gradient_requires_a_nonzero_sampled_position():
@@ -367,7 +385,7 @@ _MU = 3.986004418e14
 _Q = np.array([0.9, 0.1, -0.3, 0.2]) / np.linalg.norm([0.9, 0.1, -0.3, 0.2])
 
 
-def _torque_model(flags):
+def _torque_model(flags: int) -> Any:
     return process_model(
         1, flags, np.diag(_J), EMPTY3, EMPTY, _MTQ_AXES, np.zeros(3), EMPTY3, EMPTY3, EMPTY,
         EMPTY, EMPTY3, _DIPOLE, _MU,
@@ -416,14 +434,16 @@ def test_magnetorquer_columns_of_the_jacobian():
         np.testing.assert_allclose(b[3:, j], expected, rtol=0, atol=1e-12 * np.linalg.norm(expected))
 
 
-def test_attitude_dependent_torque_block_of_the_transition_matches_central_differences():
+def test_attitude_dependent_torque_block_of_the_transition_matches_the_rk4_step():
     """The rate-from-attitude block of Phi for magnetorquer, residual dipole and gravity gradient.
 
     The commanded moment plus the residual dipole is 1.5 A m^2 along the body
     field, so the step-start torque is only the 1e-7 N m gravity gradient and
     the start-of-step Jacobian holds over the step, while d(m x R B)/dtheta
     is still |m| |B| / J ~ 5e-4 s^-2. With dt = 2 s the block is ~1e-3: a
-    wrong sign would be off by ~2e-3, the linearization by < 1e-5.
+    wrong sign would be off by ~2e-3. Phi is the exact derivative of the RK4
+    step (issue #882, part 4); exp(F dt) differed from it by 8.9e-6 here,
+    the linearization over the step.
     """
     model = _torque_model(RESIDUAL_DIPOLE | GRAVITY_GRADIENT)
     start = np.zeros(ENVIRONMENT_SIZE)
@@ -433,7 +453,42 @@ def test_attitude_dependent_torque_block_of_the_transition_matches_central_diffe
     command = _MTQ_AXES @ (1.5 * field_b / np.linalg.norm(field_b) - _DIPOLE)
     inputs = (command, EMPTY.copy(), start, start.copy())
     w, dt = np.array([0.002, -0.0015, 0.0025]), 2.0
-    phi, _ = discrete_noise(_Q, w, np.zeros((3, 3)), model, inputs, dt)
-    expected = _central_difference_transition(_Q, w, model, inputs, dt)
+    phi = error_transition(_Q, w, model, inputs, dt, np.zeros(8, dtype=np.int64), 0)[2]
+    expected = _numerical_transition(_Q, w, model, inputs, dt)
     assert np.abs(expected[3:, :3]).max() > 8e-4
-    np.testing.assert_allclose(phi, expected, rtol=0, atol=2e-5)
+    np.testing.assert_allclose(phi, expected, rtol=0, atol=1e-10)
+
+
+def test_continuous_torque_and_rate_blocks_match_numerical_derivatives():
+    """F[3:, :3] and F[3:, 3:] against Richardson derivatives of the acceleration.
+
+    The formulas replace a 1e-6 central difference that was good to about
+    1e-7 of the block; the reference here is good to about 1e-12.
+    """
+    model: Any = _torque_model(RESIDUAL_DIPOLE | GRAVITY_GRADIENT)
+    inputs: Any = _torque_inputs()
+    w = np.array([0.01, -0.02, 0.03])
+    f: np.ndarray = _PROCESS.error_jacobians(_Q, w, model, inputs)[0]
+
+    def acceleration(q: np.ndarray, rate: np.ndarray) -> np.ndarray:
+        return np.asarray(_PROCESS.rates(q, rate, EMPTY, model, inputs, 0.0)[0], dtype=float)
+
+    attitude = left_attitude_jacobian(lambda x: acceleration(x, w), _Q)
+    rate = jacobian(lambda x: acceleration(_Q, x), w)
+    assert relative_error(f[3:, :3], attitude) < 1e-10
+    assert relative_error(f[3:, 3:], rate) < 1e-10
+
+
+def test_zero_diffusion_and_positive_diffusion_do_not_share_a_tolerance() -> None:
+    model = _torque_model(0)
+    inputs = _torque_inputs()
+    inputs[0][:] = 0.0
+    rate = np.zeros(3)
+    for strength in (0.0, 1e-24, 0.1):
+        psd = np.eye(3) * strength
+        dt = 0.25
+        # At rest with zero torque the rate is an integrated white noise
+        # process and the left attitude error integrates minus the rate.
+        qd = _PROCESS.acceleration_noise(_Q, rate, psd, model, inputs, dt)
+        expected = np.kron(np.array([[dt**3 / 3, -(dt**2) / 2], [-(dt**2) / 2, dt]]), psd)
+        np.testing.assert_allclose(qd, expected, rtol=2e-13, atol=0)

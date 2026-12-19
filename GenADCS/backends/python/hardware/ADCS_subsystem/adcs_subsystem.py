@@ -45,8 +45,10 @@ class ADCSSubsystem:
 
     ``estimator`` and ``controller`` provide the subsystem defaults. A
     ``state_machine`` can select them by mode. An ``orbit_estimator``
-    requires a GNSS receiver. With ``use_estimated_orbit=True``, attitude
-    references and goals use the estimated orbit once available.
+    requires a GNSS receiver. By default an orbital reference needs a
+    GNSS fix or an orbit filter prior. To use the simulated orbit, pass
+    ``onboard_inputs=OnboardInputs(orbit="ideal")`` to the simulation.
+    ``use_estimated_orbit`` applies only to replay of older configurations.
     """
 
     reaction_wheels: Sequence[ReactionWheel] = ()
@@ -57,9 +59,8 @@ class ADCSSubsystem:
     estimator: AttitudeEstimator | None = None
     state_machine: ADCSStateMachine | None = None
     controller: Controller | None = None
-    # Optional orbit estimator on the GNSS readings. With use_estimated_orbit
-    # the attitude-estimator references and the goal use its estimate.
     orbit_estimator: OrbitEstimator | None = None
+    # Retained for replay of runs saved before OnboardInputs.
     use_estimated_orbit: bool = True
 
     def __setattr__(self, name: str, value: object) -> None:

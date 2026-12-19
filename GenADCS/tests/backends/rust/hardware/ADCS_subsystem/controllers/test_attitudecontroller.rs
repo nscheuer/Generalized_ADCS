@@ -176,7 +176,8 @@ fn test_attitude_controller_tracks_quaternion_goal() {
             &mut ctrl_work,
             &mut wheel_cmd,
             &mut dipole_cmd,
-        );
+        )
+        .unwrap();
         rk4_step(
             &mut q,
             &mut omega,
@@ -257,7 +258,8 @@ fn test_attitude_controller_4_wheels_linfinity_and_hogan_schaub() {
             &mut ctrl_work,
             &mut wheel_cmd,
             &mut dipole_cmd,
-        );
+        )
+        .unwrap();
         rk4_step(
             &mut q,
             &mut omega,
@@ -357,7 +359,7 @@ fn test_mtq_pinv_and_rw_null_basis_generalizability() {
 
     let sc = SensorConfig::default();
     let mut ctrl_work = init_controller_work();
-    step_controller(
+    let output = step_controller(
         idx,
         0.05,
         [0.1_f64.cos(), 0.1_f64.sin(), 0.0, 0.0],
@@ -371,7 +373,12 @@ fn test_mtq_pinv_and_rw_null_basis_generalizability() {
         &mut ctrl_work,
         &mut rw_cmd,
         &mut dipole_cmd,
-    );
+    )
+    .unwrap();
+    assert_eq!(output.feedforward_torque, [0.0; 3]);
+    assert_eq!(output.feedforward_attitude, [1.0, 0.0, 0.0, 0.0]);
+    assert_eq!(output.feedforward_rate, [0.0; 3]);
+    assert!(output.reference_torque.iter().any(|&v| v.abs() > 0.0));
     assert_eq!(rw_cmd[1], 0.0);
     assert_eq!(rw_cmd[3], 0.0);
 
@@ -506,9 +513,21 @@ fn test_4_wheels_converge_to_per_wheel_targets() {
     };
     for step in 0..steps {
         step_controller(
-            idx, dt, q, [0.0; 3], q, [0.0; 3], &wheel_h, &[], &sc, &rt, &mut ctrl_work,
-            &mut wheel_cmd, &mut dipole_cmd,
-        );
+            idx,
+            dt,
+            q,
+            [0.0; 3],
+            q,
+            [0.0; 3],
+            &wheel_h,
+            &[],
+            &sc,
+            &rt,
+            &mut ctrl_work,
+            &mut wheel_cmd,
+            &mut dipole_cmd,
+        )
+        .unwrap();
         for j in 0..3 {
             let body: f64 = (0..4).map(|i| axes[i][j] * wheel_cmd[i]).sum();
             assert!(body.abs() < 1e-15);
@@ -577,9 +596,21 @@ fn test_3_wheels_mtq_dump_converges_to_per_wheel_targets() {
         let ang = big_omega * dt * f64::from(step);
         let b = [3e-5 * ang.cos(), 3e-5 * ang.sin(), 0.0];
         step_controller(
-            idx, dt, q, [0.0; 3], q, [0.0; 3], &wheel_h, &b, &sc, &rt, &mut ctrl_work,
-            &mut wheel_cmd, &mut dipole_cmd,
-        );
+            idx,
+            dt,
+            q,
+            [0.0; 3],
+            q,
+            [0.0; 3],
+            &wheel_h,
+            &b,
+            &sc,
+            &rt,
+            &mut ctrl_work,
+            &mut wheel_cmd,
+            &mut dipole_cmd,
+        )
+        .unwrap();
         // Net body torque is zero: wheels cancel the magnetic torque m x B.
         let m = &dipole_cmd;
         let mxb = [

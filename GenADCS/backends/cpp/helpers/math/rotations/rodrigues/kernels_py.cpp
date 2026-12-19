@@ -24,8 +24,11 @@ namespace math = omni::math;
 namespace rotations = omni::rotations;
 
 void bind_rotations_rodrigues_kernels(py::module_ &module) {
-  module.def("rodrigues_to_quaternion",
-             &rotations::rodrigues_to_quaternion_parameters);
-  module.def("quaternion_to_rodrigues",
-             &rotations::quaternion_to_rodrigues_parameters);
+  module.def("rodrigues_to_quaternion", &rotations::rodrigues_to_quaternion_parameters,
+             py::arg("parameters"),
+             "Return the unit scalar-first Hamilton quaternion of Rodrigues parameters.");
+  module.def("quaternion_to_rodrigues", &rotations::quaternion_to_rodrigues_parameters,
+             py::arg("quaternion"),
+             "Return the Rodrigues parameters v / w of a scalar-first Hamilton quaternion (w, v). "
+             "Raises ValueError at a half turn, where they are singular.");
 }

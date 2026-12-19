@@ -1,5 +1,5 @@
 [package]
-name="adcs-omni-rust-simulate"
+name="genadcs-rust-simulate"
 version.workspace = true
 edition="2021"
 [lib]

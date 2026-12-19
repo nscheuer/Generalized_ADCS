@@ -1,8 +1,53 @@
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyTuple};
 
 use super::Sensor;
 use bias_native::bias::Bias;
+
+/// Bind required inputs before converting any arrays or advancing sensor noise.
+/// Each pair holds a public parameter name and its original Rust spelling.
+/// The two names share one slot. Explicit None is a supplied argument.
+pub(super) fn bind_inputs<'py, const N: usize>(
+    args: &'py PyTuple,
+    kwargs: Option<&'py PyDict>,
+    names: [(&str, &str); N],
+) -> PyResult<[&'py PyAny; N]> {
+    if args.len() > N {
+        return Err(PyTypeError::new_err(format!(
+            "expected {N} positional arguments, got {}",
+            args.len()
+        )));
+    }
+    let mut slots = [None; N];
+    for (slot, value) in slots.iter_mut().zip(args) {
+        *slot = Some(value);
+    }
+    if let Some(kwargs) = kwargs {
+        for (key, value) in kwargs {
+            let name: &str = key.extract()?;
+            let index = names
+                .iter()
+                .position(|&(preferred, legacy)| name == preferred || name == legacy)
+                .ok_or_else(|| {
+                    PyTypeError::new_err(format!("unexpected keyword argument '{name}'"))
+                })?;
+            if slots[index].replace(value).is_some() {
+                return Err(PyTypeError::new_err(format!(
+                    "multiple values for argument '{}'",
+                    names[index].0
+                )));
+            }
+        }
+    }
+    if let Some(index) = slots.iter().position(Option::is_none) {
+        return Err(PyTypeError::new_err(format!(
+            "missing required argument '{}'",
+            names[index].0
+        )));
+    }
+    Ok(slots.map(|slot| slot.expect("all required arguments were checked")))
+}
 
 fn model_values(py: Python<'_>, value: &PyAny) -> PyResult<Vec<f64>> {
     py.import("numpy")?
@@ -110,6 +155,13 @@ pub(super) fn array(py: Python<'_>, values: impl IntoPy<PyObject>) -> PyResult<P
         .into())
 }
 
+/// Common three-axis sensor configuration; noise is a 3 x 3 covariance.
+///
+/// Position is in body-frame metres. The scalar-first quaternions orientation and misalignment map
+/// body axes to sensor axes in that order and are normalized. saturation_value must be positive.
+/// bias is a constant 3-vector or a GenADCS Bias model; the sensor keeps a copy of the model in
+/// bias_model, and bias is always the current bias vector. The keyword-only owner names the
+/// sensor in bias-model size errors (default "Sensor").
 #[pyclass(name = "Sensor")]
 pub struct PySensor {
     inner: Sensor,
@@ -118,7 +170,7 @@ pub struct PySensor {
 #[pymethods]
 impl PySensor {
     #[new]
-    #[pyo3(signature=(position, orientation, misalignment, saturation_value, noise, bias, estimate_bias=false))]
+    #[pyo3(signature=(position, orientation, misalignment, saturation_value, noise, bias, estimate_bias=false, *, owner=None))]
     fn new(
         py: Python<'_>,
         position: &PyAny,
@@ -128,6 +180,7 @@ impl PySensor {
         noise: &PyAny,
         bias: &PyAny,
         estimate_bias: bool,
+        owner: Option<&str>,
     ) -> PyResult<Self> {
         let position = vector::<3>(py, position, "position")?;
         let orientation = vector::<4>(py, orientation, "orientation")?;
@@ -149,7 +202,10 @@ impl PySensor {
         .map_err(PyValueError::new_err)?;
         if let Some(model) = model {
             inner
-                .set_bias_model(&model, "Sensor")
+                .set_bias_model(
+                    &model,
+                    owner.filter(|name| !name.is_empty()).unwrap_or("Sensor"),
+                )
                 .map_err(PyValueError::new_err)?;
         }
         inner.estimate_bias = estimate_bias;
@@ -220,6 +276,10 @@ impl PySensor {
     fn bias_model(&self, py: Python<'_>) -> PyResult<PyObject> {
         bias_model_object(py, &self.inner.bias_model)
     }
+    /// Advance the sensor bias by elapsed_seconds (s) with optional standard normal draws.
+    ///
+    /// Drift plus a random-walk step of the bias model. Without a draw the model's own Philox stream
+    /// is used.
     #[pyo3(signature = (elapsed_seconds, standard_normal_draw=None))]
     fn advance_bias(
         &mut self,
@@ -251,6 +311,7 @@ impl PySensor {
         self.inner.estimate_bias = value;
     }
 
+    /// Return whether the sensor is enabled; the base sensor has no visibility limits.
     fn availability(&self) -> bool {
         self.inner.availability()
     }

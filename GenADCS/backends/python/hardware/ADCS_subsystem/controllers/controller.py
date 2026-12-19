@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, ClassVar, NamedTuple
 
 import numpy as np
 from numba import njit
@@ -16,20 +16,52 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
 from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import (
     quaternion_to_dcm,
 )
+from GenADCS.backends.shared import _runtime_spec as runtime_codes
 
 if TYPE_CHECKING:
     from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
         SensorConfig,
     )
 
-CTRL_NONE = 0
-CTRL_BDOT = 1
-CTRL_BCROSS = 2
-CTRL_ATTITUDE = 3
-CTRL_LOVERA = 4
-CTRL_WISNIEWSKI = 5
-CTRL_MAGSPIN = 6
-CTRL_CUSTOM = 7
+# Controller kind codes, generated from tools/runtime_spec.json.
+CTRL_NONE = runtime_codes.CTRL_NONE
+CTRL_BDOT = runtime_codes.CTRL_BDOT
+CTRL_BCROSS = runtime_codes.CTRL_BCROSS
+CTRL_ATTITUDE = runtime_codes.CTRL_ATTITUDE
+CTRL_LOVERA = runtime_codes.CTRL_LOVERA
+CTRL_WISNIEWSKI = runtime_codes.CTRL_WISNIEWSKI
+CTRL_MAGSPIN = runtime_codes.CTRL_MAGSPIN
+CTRL_CUSTOM = runtime_codes.CTRL_CUSTOM
+CTRL_WISNIEWSKI_PD = runtime_codes.CTRL_WISNIEWSKI_PD
+
+
+class ControllerOutput(NamedTuple):
+    """Recorded controller outputs. Wheel and dipole commands are written in place."""
+
+    feedforward_torque: np.ndarray
+    feedforward_attitude: np.ndarray
+    feedforward_rate: np.ndarray
+    reference_torque: np.ndarray
+
+
+@njit(cache=True, nogil=True, inline="always")
+def feedback_quaternion(target: np.ndarray, current: np.ndarray) -> np.ndarray:
+    """Keep cancelling pairs together in the scalar of target * conjugate(current)."""
+    error = multiply(target, conjugate(current))
+    error[0] = (target[0] * current[0] + target[1] * current[1]) + (
+        target[2] * current[2] + target[3] * current[3]
+    )
+    return error
+
+
+@njit(cache=True, nogil=True, inline="always")
+def half_turn_axis(axis: np.ndarray) -> np.ndarray:
+    """At a half-turn choose the largest component positive, breaking ties X, Y, Z."""
+    pivot = 0
+    for i in range(1, 3):
+        if abs(axis[i]) > abs(axis[pivot]):
+            pivot = i
+    return -axis if axis[pivot] < 0.0 else axis
 
 
 @njit(cache=True, nogil=True, inline="always")
@@ -48,10 +80,12 @@ def magnetic_attitude_error(
     ):
         e_q = np.zeros(3, dtype=np.float64)
     else:
-        q_err = multiply(q, conjugate(q_goal))
+        q_err = feedback_quaternion(q, q_goal)
         if q_err[0] < 0.0:
             q_err = -q_err
         e_q = -q_err[1:4]
+        if q_err[0] == 0.0:
+            e_q = half_turn_axis(e_q)
     if np.isnan(w_goal[0]) or np.isnan(w_goal[1]) or np.isnan(w_goal[2]):
         w_e = omega.copy()
     else:

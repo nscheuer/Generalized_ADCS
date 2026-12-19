@@ -120,6 +120,8 @@ For repeatable standalone draws, see the [seeding examples](index.md).
    :field cholesky_factor: ``Option<Vec<Vec<f64>>>`` — Lower-triangular Cholesky factor, if configured.
    :field mean: ``Option<Vec<f64>>`` — Constant noise offset, if configured.
    :field bounds: ``Option<(Vec<f64>, Vec<f64>)>`` — Per-axis (lower, upper) limits on the noise sample, if configured.
+   :field seed: ``u64`` — Seed of this object's standalone draws, zero by default.
+   :field tick: ``u64`` — Number of standalone draws since the seed was set.
 
 .. describe:: fn Noise::new(covariance: Option<Vec<Vec<f64>>>) -> Result<Self, &'static str>
 
@@ -141,9 +143,13 @@ For repeatable standalone draws, see the [seeding examples](index.md).
 
    Apply correlated Gaussian noise to ``value`` using an explicit standard normal ``draw``.
 
-.. describe:: fn Noise::apply(&self, value: &[f64], _dt: f64) -> Result<Vec<f64>, &'static str>
+.. describe:: fn Noise::set_seed(&mut self, seed: u64)
 
-   Apply additive correlated Gaussian noise to ``value`` using an internal tick counter.
+   Set the seed and restart this object's standalone draws at tick zero.
+
+.. describe:: fn Noise::apply(&mut self, value: &[f64], _dt: f64) -> Result<Vec<f64>, &'static str>
+
+   Apply additive correlated Gaussian noise to ``value`` and advance this object's draw counter.
 ```
 :::
 

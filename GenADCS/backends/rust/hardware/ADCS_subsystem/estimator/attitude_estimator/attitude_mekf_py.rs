@@ -1,10 +1,17 @@
+use std::cell::Cell;
+
+use crate::runtime_codes::{
+    SENSOR_COARSE_SUN_SENSOR, SENSOR_FINE_EARTH_SENSOR, SENSOR_FINE_SUN_SENSOR, SENSOR_MAGNETOMETER,
+};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::pyclass_init::PyClassInitializer;
 
 use super::attitude_mekf::{self, AttitudeMEKF, SensorConfig};
 use super::base::{AttitudeEstimator, Mat3, Mat6};
+use super::base_py::quaternion;
 use super::base_py::PyAttitudeEstimator;
+use super::direction_correction;
 use super::handoff::EstimateHandoff;
 use super::handoff_py;
 
@@ -40,6 +47,23 @@ fn matrix<const R: usize, const C: usize>(
     let rows: Vec<Vec<f64>> = arr.call_method0("tolist")?.extract()?;
     Ok(std::array::from_fn(|i| std::array::from_fn(|j| rows[i][j])))
 }
+/// The three rows of `references` that the filters read: the inertial magnetic
+/// field, the vector to the Sun and the vector to the Earth centre. A fourth
+/// row, the illumination that `attitude_references` of the Python backend
+/// appends, is accepted and not read, as in the Python kernels.
+pub(crate) fn reference_rows(py: Python<'_>, value: &PyAny) -> PyResult<[[f64; 3]; 3]> {
+    let arr = py
+        .import("numpy")?
+        .call_method1("asarray", (value, "float64"))?;
+    let shape: Vec<usize> = arr.getattr("shape")?.extract()?;
+    if shape != [3, 3] && shape != [4, 3] {
+        return Err(PyValueError::new_err(
+            "references must have shape (3, 3) or (4, 3)",
+        ));
+    }
+    let rows: Vec<Vec<f64>> = arr.call_method0("tolist")?.extract()?;
+    Ok(std::array::from_fn(|i| std::array::from_fn(|j| rows[i][j])))
+}
 fn out(py: Python<'_>, value: impl IntoPy<PyObject>) -> PyResult<PyObject> {
     Ok(py
         .import("numpy")?
@@ -66,6 +90,7 @@ pub(crate) fn parse_sensor_config(
 ) -> PyResult<SensorConfig> {
     let item = |index| value.get_item(index);
     let code: Vec<i64> = item(0)?.call_method0("tolist")?.extract()?;
+    let n_sensors = code.len();
     let orientation = rows(py, item(1)?)?;
     let misalignment = rows(py, item(2)?)?;
     let bias = rows(py, item(3)?)?;
@@ -156,12 +181,12 @@ pub(crate) fn parse_sensor_config(
 
     let reference = match references {
         Some(refs) if !refs.is_none() => {
-            let ref_mat = matrix::<3, 3>(py, refs, "references")?;
+            let ref_mat = reference_rows(py, refs)?;
             code.iter()
                 .map(|&k| match k {
-                    1 => ref_mat[0],
-                    3 | 4 => ref_mat[1],
-                    5 => ref_mat[2],
+                    SENSOR_MAGNETOMETER => ref_mat[0],
+                    SENSOR_COARSE_SUN_SENSOR | SENSOR_FINE_SUN_SENSOR => ref_mat[1],
+                    SENSOR_FINE_EARTH_SENSOR => ref_mat[2],
                     _ => [0.0, 0.0, 0.0],
                 })
                 .collect()
@@ -181,10 +206,34 @@ pub(crate) fn parse_sensor_config(
         enabled,
         offsets,
         reference,
-        ..SensorConfig::default()
+        // A direct filter call counts its skipped readings here and warns.
+        skipped: vec![Cell::new(0.0); n_sensors],
     })
 }
 
+/// Raise one Python warning for each reading a direct filter call skipped,
+/// with the same text as the Python and C++ backends.
+pub(crate) fn warn_skipped(py: Python<'_>, config: &SensorConfig) -> PyResult<()> {
+    let counts: Vec<f64> = config.skipped.iter().map(Cell::get).collect();
+    if counts.iter().all(|&count| count == 0.0) {
+        return Ok(());
+    }
+    py.import("GenADCS.backends.shared.skipped_updates")?
+        .call_method1("warn_skipped_updates", (counts,))?;
+    Ok(())
+}
+
+/// Multiplicative extended Kalman filter for attitude and body rate with gyroscope, magnetometer,
+/// Sun sensor, Earth sensor and star tracker corrections.
+///
+/// Create the filter. quaternion is the scalar-first Hamilton quaternion (w, x, y, z) from GCRF to
+/// body axes, rate the body angular velocity in body axes (rad/s), covariance the 6 x 6 covariance
+/// of the body-frame attitude error (rad^2) and the rate error ((rad/s)^2), and acceleration_psd
+/// the white angular-acceleration spectral density in rad^2/s^3 (a scalar or a 3 x 3 matrix).
+/// record names the diagnostic fields to record. propagation, inertia, disturbance_torques and
+/// control_noise set the process model as in AttitudeEstimator.
+///
+#[doc = super::base_py::saturation_help!()]
 #[pyclass(name="AttitudeMEKF",extends=PyAttitudeEstimator)]
 pub struct PyAttitudeMEKF {
     pub(crate) _inner: AttitudeMEKF,
@@ -223,7 +272,7 @@ impl PyAttitudeMEKF {
     }
 
     #[new]
-    #[pyo3(signature=(quaternion,rate,covariance,acceleration_psd,record=None, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None))]
+    #[pyo3(signature=(quaternion,rate,covariance,acceleration_psd,record=None, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None, saturation_policy="discard", saturation_inflation=None))]
     fn new(
         py: Python<'_>,
         quaternion: &PyAny,
@@ -235,14 +284,19 @@ impl PyAttitudeMEKF {
         inertia: Option<&PyAny>,
         disturbance_torques: Option<&PyAny>,
         control_noise: Option<&PyAny>,
+        saturation_policy: &str,
+        saturation_inflation: Option<f64>,
     ) -> PyResult<(Self, PyAttitudeEstimator)> {
-        let options = super::base_py::propagation_options(
+        let mut options = super::base_py::propagation_options(
             py,
             propagation,
             inertia,
             disturbance_torques,
             control_noise,
         )?;
+        options.saturation =
+            super::process_model::SaturationSettings::new(saturation_policy, saturation_inflation)
+                .map_err(PyValueError::new_err)?;
         let q = vector(py, quaternion, "quaternion")?;
         let w = vector(py, rate, "rate")?;
         let p = matrix::<6, 6>(py, covariance, "covariance")?;
@@ -256,7 +310,10 @@ impl PyAttitudeMEKF {
             matrix(py, acceleration_psd, "acceleration_psd")?
         };
         let record = match record {
-            Some(value) => value.extract::<Vec<String>>()?,
+            Some(value) => value
+                .iter()?
+                .map(|name| name?.extract::<String>())
+                .collect::<PyResult<Vec<_>>>()?,
             None => Vec::new(),
         };
         let base = AttitudeEstimator::new(q, w, p, a, record)
@@ -271,6 +328,10 @@ impl PyAttitudeMEKF {
     }
 }
 
+/// Propagate a MEKF state over dt seconds at constant body rate and return (q, w, p). q is the
+/// scalar-first quaternion from GCRF to body axes, w the body rate in body axes (rad/s), p the 6 x
+/// 6 covariance of the body-frame attitude error (rad^2) and the rate error, and acceleration_psd
+/// the 3 x 3 white angular-acceleration spectral density in rad^2/s^3.
 #[pyfunction]
 fn predict(
     py: Python<'_>,
@@ -281,7 +342,7 @@ fn predict(
     dt: f64,
 ) -> PyResult<PyObject> {
     let state = attitude_mekf::predict(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix::<6, 6>(py, p, "covariance")?,
         matrix::<3, 3>(py, acceleration_psd, "acceleration_psd")?,
@@ -290,6 +351,10 @@ fn predict(
     .map_err(PyValueError::new_err)?;
     tuple3(py, state.0, state.1, state.2)
 }
+/// Apply one Kalman correction to a MEKF state and return (q, w, p). residual is the 3-vector
+/// measurement residual, h its 3 x 6 Jacobian with respect to the attitude and rate errors and
+/// covariance the 3 x 3 measurement noise covariance. The update uses the Joseph form and resets
+/// the attitude error into q.
 #[pyfunction]
 fn correct(
     py: Python<'_>,
@@ -301,7 +366,7 @@ fn correct(
     covariance: &PyAny,
 ) -> PyResult<PyObject> {
     let state = attitude_mekf::correct(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix::<6, 6>(py, p, "covariance")?,
         vector(py, residual, "residual")?,
@@ -311,6 +376,9 @@ fn correct(
     .map_err(PyValueError::new_err)?;
     tuple3(py, state.0, state.1, state.2)
 }
+/// Correct a MEKF state with a gyroscope reading and return (q, w, p). measured_rate is the rate in
+/// sensor axes (rad/s), mounting the 3 x 3 rotation matrix from body to sensor axes and covariance
+/// the 3 x 3 rate noise covariance in sensor axes.
 #[pyfunction]
 fn correct_gyro(
     py: Python<'_>,
@@ -322,7 +390,7 @@ fn correct_gyro(
     covariance: &PyAny,
 ) -> PyResult<PyObject> {
     let state = attitude_mekf::correct_gyro(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix::<6, 6>(py, p, "covariance")?,
         vector(py, measured_rate, "measured_rate")?,
@@ -332,6 +400,10 @@ fn correct_gyro(
     .map_err(PyValueError::new_err)?;
     tuple3(py, state.0, state.1, state.2)
 }
+/// Correct a MEKF state with a star tracker reading and return (q, w, p). measured_quaternion is
+/// the scalar-first quaternion from GCRF to sensor axes, mounting_quaternion the scalar-first
+/// quaternion from body to sensor axes and covariance the 3 x 3 rotation-vector noise covariance in
+/// sensor axes (rad^2).
 #[pyfunction]
 fn correct_star_tracker(
     py: Python<'_>,
@@ -343,7 +415,7 @@ fn correct_star_tracker(
     covariance: &PyAny,
 ) -> PyResult<PyObject> {
     let state = attitude_mekf::correct_star_tracker(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix::<6, 6>(py, p, "covariance")?,
         vector(py, measured_quaternion, "measured quaternion")?,
@@ -354,6 +426,12 @@ fn correct_star_tracker(
     tuple3(py, state.0, state.1, state.2)
 }
 
+/// Predict a MEKF state over dt seconds at constant body rate, then apply each valid reading in
+/// sensor order, and return (q, w, p). readings is the flat reading vector, sensor_config the
+/// sensor configuration arrays of the Python backend and references an array of shape (3, 3) whose
+/// rows are the inertial magnetic field (tesla), the vector to the Sun and the vector to the Earth
+/// centre. A fourth row, as attitude_references of the Python backend returns, is accepted and not
+/// read. A non-finite reading is skipped; a finite reading that cannot be used raises a warning.
 #[pyfunction]
 #[pyo3(signature=(q, w, p, acceleration_psd, dt, readings, sensor_config, references=None))]
 fn step(
@@ -372,17 +450,151 @@ fn step(
         .call_method1("asarray", (readings, "float64"))?
         .call_method0("ravel")?
         .extract()?;
+    let config = parse_sensor_config(py, sensor_config, references)?;
     let state = attitude_mekf::step(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix(py, p, "covariance")?,
         matrix(py, acceleration_psd, "acceleration_psd")?,
         dt,
         &reading,
-        &parse_sensor_config(py, sensor_config, references)?,
+        &config,
     )
     .map_err(PyValueError::new_err)?;
+    warn_skipped(py, &config)?;
     tuple3(py, state.0, state.1, state.2)
+}
+
+/// Prediction of direction sensor `index` at `quaternion`: clipped as the
+/// sensor reads, or (`clipped=False`) with the coarse Sun sensor before its
+/// cut-off and clip. Fine sensors outside their field of view give NaN.
+#[pyfunction]
+#[pyo3(signature=(sensor_config, references, index, quaternion, clipped=true))]
+fn direction_prediction(
+    py: Python<'_>,
+    sensor_config: &PyAny,
+    references: &PyAny,
+    index: usize,
+    quaternion: &PyAny,
+    clipped: bool,
+) -> PyResult<PyObject> {
+    let config = parse_sensor_config(py, sensor_config, Some(references))?;
+    if index >= config.code.len() {
+        return Err(PyValueError::new_err("sensor index is out of range"));
+    }
+    let q = vector(py, quaternion, "quaternion")?;
+    let (width, value) = if clipped {
+        direction_correction::direction_prediction(&config, index, q)
+    } else {
+        direction_correction::latent_prediction(&config, index, q)
+    }
+    .map_err(PyValueError::new_err)?;
+    out(py, value[..width].to_vec())
+}
+
+/// Left-error (or, with `full`, raw quaternion) Jacobian of
+/// `direction_prediction`; `expected` is that prediction at `quaternion`.
+#[pyfunction]
+fn direction_attitude_jacobian(
+    py: Python<'_>,
+    sensor_config: &PyAny,
+    references: &PyAny,
+    index: usize,
+    quaternion: &PyAny,
+    expected: &PyAny,
+    clipped: bool,
+    full: bool,
+) -> PyResult<PyObject> {
+    let config = parse_sensor_config(py, sensor_config, Some(references))?;
+    if index >= config.code.len() {
+        return Err(PyValueError::new_err("sensor index is out of range"));
+    }
+    let values: Vec<f64> = py
+        .import("numpy")?
+        .call_method1("asarray", (expected, "float64"))?
+        .call_method0("ravel")?
+        .extract()?;
+    let mut padded = [0.0; 3];
+    for (slot, value) in padded.iter_mut().zip(values) {
+        *slot = value;
+    }
+    let (width, h) = direction_correction::direction_attitude_jacobian(
+        &config,
+        index,
+        vector(py, quaternion, "quaternion")?,
+        &padded,
+        clipped,
+        full,
+    )
+    .map_err(PyValueError::new_err)?;
+    let cols = if full { 4 } else { 3 };
+    out(
+        py,
+        h[..width]
+            .iter()
+            .map(|row| row[..cols].to_vec())
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// Derivative of the clipped prediction of sensor `index` in its bias (the
+/// diagonal); `expected` is that prediction.
+#[pyfunction]
+fn direction_bias_jacobian(
+    py: Python<'_>,
+    sensor_config: &PyAny,
+    references: &PyAny,
+    index: usize,
+    expected: &PyAny,
+) -> PyResult<PyObject> {
+    let config = parse_sensor_config(py, sensor_config, Some(references))?;
+    if index >= config.code.len() {
+        return Err(PyValueError::new_err("sensor index is out of range"));
+    }
+    let values: Vec<f64> = py
+        .import("numpy")?
+        .call_method1("asarray", (expected, "float64"))?
+        .call_method0("ravel")?
+        .extract()?;
+    let mut padded = [0.0; 3];
+    for (slot, value) in padded.iter_mut().zip(values) {
+        *slot = value;
+    }
+    let (width, h) = direction_correction::direction_bias_jacobian(&config, index, &padded)
+        .map_err(PyValueError::new_err)?;
+    out(py, h[..width].to_vec())
+}
+
+/// Star-tracker residual `Log(z (M q)*)` of the MEKF, `M` normalised.
+#[pyfunction]
+fn mekf_tracker_residual(
+    py: Python<'_>,
+    quaternion: &PyAny,
+    measured: &PyAny,
+    mounting_quaternion: &PyAny,
+) -> PyResult<PyObject> {
+    let mount: [f64; 4] = vector(py, mounting_quaternion, "mounting quaternion")?;
+    let residual = attitude_mekf::tracker_residual(
+        vector(py, quaternion, "quaternion")?,
+        vector(py, measured, "measured quaternion")?,
+        math_native::qnormalize_unchecked(mount),
+    );
+    out(py, residual.to_vec())
+}
+
+/// `H = -d residual / d e` of `mekf_tracker_residual` in the left attitude error.
+#[pyfunction]
+fn mekf_tracker_jacobian(
+    py: Python<'_>,
+    residual: &PyAny,
+    mounting_quaternion: &PyAny,
+) -> PyResult<PyObject> {
+    let mount: [f64; 4] = vector(py, mounting_quaternion, "mounting quaternion")?;
+    let h = attitude_mekf::tracker_jacobian(
+        vector(py, residual, "residual")?,
+        math_native::qnormalize_unchecked(mount),
+    );
+    out(py, h.to_vec())
 }
 
 pub fn register(module: &PyModule) -> PyResult<()> {
@@ -393,5 +605,10 @@ pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(correct_gyro, module)?)?;
     module.add_function(wrap_pyfunction!(correct_star_tracker, module)?)?;
     module.add_function(wrap_pyfunction!(step, module)?)?;
+    module.add_function(wrap_pyfunction!(direction_prediction, module)?)?;
+    module.add_function(wrap_pyfunction!(direction_attitude_jacobian, module)?)?;
+    module.add_function(wrap_pyfunction!(direction_bias_jacobian, module)?)?;
+    module.add_function(wrap_pyfunction!(mekf_tracker_residual, module)?)?;
+    module.add_function(wrap_pyfunction!(mekf_tracker_jacobian, module)?)?;
     Ok(())
 }

@@ -2,7 +2,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::pyclass_init::PyClassInitializer;
 
-use super::attitude_mekf_py::parse_sensor_config;
+use super::attitude_mekf_py::{parse_sensor_config, reference_rows, warn_skipped};
 use super::augmented_attitude_mekf::AUGMENTED_DIAGNOSTIC_FIELDS;
 use super::augmented_attitude_mekf_py::{
     dyn_square_matrix, dyn_vector, flat_matrix, matrix, out, parse_acc_psd, parse_bias_map,
@@ -10,10 +10,26 @@ use super::augmented_attitude_mekf_py::{
 };
 use super::augmented_attitude_srukf::{self, AugmentedAttitudeSRUKF};
 use super::base::{AttitudeEstimator, DIAGNOSTIC_FIELDS};
+use super::base_py::quaternion;
 use super::base_py::PyAttitudeEstimator;
 use super::handoff::AugmentedEstimateHandoff;
 use super::handoff_py;
 
+/// Square-root unscented Kalman filter with optional augmented states for sensor biases, inertia,
+/// residual magnetic dipole and external torque.
+///
+/// Create the filter. quaternion is the scalar-first Hamilton quaternion (w, x, y, z) from GCRF to
+/// body axes, rate the body angular velocity in body axes (rad/s) and covariance the N x N error
+/// covariance: attitude error (rad^2), rate error ((rad/s)^2), then the enabled blocks in the order
+/// sensor biases, inertia (Jxx, Jyy, Jzz, Jxy, Jxz, Jyz in kg m^2), residual dipole (A m^2, body
+/// axes) and external torque (N m, body axes). acceleration_psd is the white angular-acceleration
+/// spectral density in rad^2/s^3; each block has an estimate switch, an initial value and a
+/// random-walk spectral density in its squared unit per second. alpha, beta and kappa are the
+/// parameters of the scaled unscented transform; kappa None means 3 minus the size of the error
+/// state. record names the diagnostic fields to record. propagation, inertia, disturbance_torques
+/// and control_noise set the process model as in AttitudeEstimator.
+///
+#[doc = super::base_py::saturation_help!()]
 #[pyclass(name = "AugmentedAttitudeSRUKF", extends = PyAttitudeEstimator)]
 pub struct PyAugmentedAttitudeSRUKF {
     pub(crate) inner: AugmentedAttitudeSRUKF,
@@ -86,6 +102,8 @@ impl PyAugmentedAttitudeSRUKF {
         inertia=None,
         disturbance_torques=None,
         control_noise=None,
+        saturation_policy="discard",
+        saturation_inflation=None,
         alpha=1.0,
         beta=2.0,
         kappa=None,
@@ -112,6 +130,8 @@ impl PyAugmentedAttitudeSRUKF {
         inertia: Option<&PyAny>,
         disturbance_torques: Option<&PyAny>,
         control_noise: Option<&PyAny>,
+        saturation_policy: &str,
+        saturation_inflation: Option<f64>,
         alpha: f64,
         beta: f64,
         kappa: Option<f64>,
@@ -143,9 +163,12 @@ impl PyAugmentedAttitudeSRUKF {
             _ => None,
         };
         let t_psd = parse_psd_spec(py, external_torque_psd)?;
-        let options = super::base_py::propagation_options(
+        let mut options = super::base_py::propagation_options(
             py, propagation, inertia, disturbance_torques, control_noise,
         )?;
+        options.saturation =
+            super::process_model::SaturationSettings::new(saturation_policy, saturation_inflation)
+                .map_err(PyValueError::new_err)?;
         if options.propagation == super::process_model::Propagation::ConstantRate
             && (estimate_inertia || estimate_residual_dipole || estimate_external_torque)
         {
@@ -321,6 +344,8 @@ impl PyAugmentedAttitudeSRUKF {
         }
     }
 
+    /// Return (quaternion, rate, covariance, acceleration_psd) of the configured initial estimate,
+    /// with the N x N covariance, for one simulation run.
     fn prepare(&self, py: Python<'_>) -> PyResult<PyObject> {
         let values = [
             out(py, self.inner.base.quaternion.to_vec())?,
@@ -331,6 +356,11 @@ impl PyAugmentedAttitudeSRUKF {
         Ok(pyo3::types::PyTuple::new(py, values).into())
     }
 
+    /// Return (aug_state, aug_psd, aug_meta, sensor_bias_map, nominal_inertia) for the given sensor
+    /// list. aug_state holds the initial augmented states and aug_psd their random-walk spectral
+    /// densities, aug_meta the layout of the blocks and sensor_bias_map the first bias state and
+    /// bias width of each sensor (-1 without bias states). nominal_inertia in kg m^2 is the inertia
+    /// of the estimator if set, else satellite_inertia, else the identity.
     #[pyo3(signature=(sensors=None, satellite_inertia=None))]
     fn build_augmented_config(
         &self,
@@ -392,6 +422,15 @@ impl PyAugmentedAttitudeSRUKF {
     }
 }
 
+/// Propagate an augmented UKF state over dt seconds through its sigma points in square-root form
+/// and return (q, w, aug_state, p) with the full covariance p. q is the scalar-first quaternion
+/// from GCRF to body axes, w the body rate in body axes (rad/s), aug_state the augmented states
+/// with random-walk spectral densities aug_psd and layout aug_meta, and p the covariance of the
+/// attitude error, the rate error and aug_state. The rate follows the rigid-body equations with
+/// nominal_inertia (kg m^2), applied_torque (N m, body axes), wheel_momentum (N m s, body axes) and
+/// the inertial magnetic field mag_field_i (tesla) when inertia, residual dipole or external torque
+/// is estimated; otherwise it is held constant. kappa None means 3 minus the size of the error
+/// state.
 #[pyfunction]
 #[pyo3(signature=(q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i, dt, alpha=1.0, beta=2.0, kappa=None))]
 fn predict_augmented_srukf(
@@ -412,7 +451,7 @@ fn predict_augmented_srukf(
     beta: f64,
     kappa: Option<f64>,
 ) -> PyResult<PyObject> {
-    let q_v = vector::<4>(py, q, "q")?;
+    let q_v = quaternion(py, q)?;
     let w_v = vector::<3>(py, w, "w")?;
     let aug_v = dyn_vector(py, aug_state, "aug_state")?;
     let (p_flat, n_total) = flat_matrix(py, p, "p")?;
@@ -441,6 +480,13 @@ fn predict_augmented_srukf(
     Ok(pyo3::types::PyTuple::new(py, tuple).into())
 }
 
+/// Predict an augmented UKF state over dt seconds as predict_augmented_srukf, then apply each valid
+/// reading in sensor order in square-root form, and return (q, w, aug_state, p). sensor_bias_map
+/// gives the first bias state and bias width of each sensor, readings is the flat reading vector,
+/// sensor_config the sensor configuration arrays of the Python backend and references an array of
+/// shape (3, 3) whose rows are the inertial magnetic field (tesla), the vector to the Sun and the
+/// vector to the Earth centre. A fourth row, as attitude_references of the Python backend returns,
+/// is accepted and not read. kappa None means 3 minus the size of the error state.
 #[pyfunction]
 #[pyo3(signature=(q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config, references=None, alpha=1.0, beta=2.0, kappa=None))]
 fn step_augmented_srukf(
@@ -464,7 +510,7 @@ fn step_augmented_srukf(
     beta: f64,
     kappa: Option<f64>,
 ) -> PyResult<PyObject> {
-    let q_v = vector::<4>(py, q, "q")?;
+    let q_v = quaternion(py, q)?;
     let w_v = vector::<3>(py, w, "w")?;
     let aug_v = dyn_vector(py, aug_state, "aug_state")?;
     let (p_flat, n_total) = flat_matrix(py, p, "p")?;
@@ -484,7 +530,7 @@ fn step_augmented_srukf(
     let sbm = parse_bias_map(py, sensor_bias_map, &cfg.code, meta.n_bias)?;
     // Row 0 of `references` is the inertial magnetic field, as in the Python kernel.
     let mag_i = match references {
-        Some(refs) if !refs.is_none() => matrix::<3, 3>(py, refs, "references")?[0],
+        Some(refs) if !refs.is_none() => reference_rows(py, refs)?[0],
         _ => [f64::NAN; 3],
     };
 
@@ -493,6 +539,7 @@ fn step_augmented_srukf(
         dt, &reading, &cfg, alpha, beta, kappa,
     )
     .map_err(PyValueError::new_err)?;
+    warn_skipped(py, &cfg)?;
 
     let p_rows: Vec<Vec<f64>> = pn.chunks(n_total).map(|c| c.to_vec()).collect();
     let tuple = [

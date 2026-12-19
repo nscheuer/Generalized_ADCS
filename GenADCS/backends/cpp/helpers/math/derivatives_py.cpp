@@ -24,13 +24,32 @@ namespace math = omni::math;
 namespace rotations = omni::rotations;
 
 void bind_derivatives(py::module_ &module) {
-  module.def("quaternion_derivative", &math::quaternion_derivative);
-  module.def("quaternion_rate_matrix", &math::quaternion_rate_matrix);
+  module.def("quaternion_derivative", &math::quaternion_derivative, py::arg("q_b_from_i"),
+             py::arg("angular_velocity_b"),
+             "Return the time derivative (1/s) of the attitude quaternion, scalar-first from "
+             "inertial to body axes, for the body angular velocity relative to the inertial frame "
+             "in body axes (rad/s).");
+  module.def("quaternion_rate_matrix", &math::quaternion_rate_matrix, py::arg("q_b_from_i"),
+             "Return the 4 x 3 matrix G with dq/dt = G w for the attitude quaternion q, "
+             "scalar-first from inertial to body axes, and the body angular velocity w in body "
+             "axes (rad/s).");
   module.def("angular_velocity_from_quaternion_derivative",
-             &math::angular_velocity_from_quaternion_derivative);
-  module.def("quaternion_normalization_jacobian",
-             &math::quaternion_normalization_jacobian);
-  module.def("rotated_vector_quaternion_jacobian",
-             &math::rotated_vector_quaternion_jacobian);
-  module.def("quaternion_to_euler321", &math::quaternion_to_euler321);
+             &math::angular_velocity_from_quaternion_derivative, py::arg("q_b_from_i"),
+             py::arg("qdot_b_from_i"),
+             "Return the body angular velocity relative to the inertial frame in body axes "
+             "(rad/s) from the attitude quaternion, scalar-first from inertial to body axes, and "
+             "its time derivative (1/s).");
+  module.def("quaternion_normalization_jacobian", &math::quaternion_normalization_jacobian,
+             py::arg("quaternion"),
+             "Return the 4 x 4 Jacobian of q / norm(q) with respect to q. Raises ValueError for a "
+             "zero quaternion.");
+  module.def("rotated_vector_quaternion_jacobian", &math::rotated_vector_quaternion_jacobian,
+             py::arg("q_b_from_i"), py::arg("vector_i"),
+             "Return the 3 x 4 Jacobian of the rotated vector R(q) v with respect to the four "
+             "components of the scalar-first quaternion q, for a 3-vector v in inertial "
+             "coordinates.");
+  module.def("quaternion_to_euler321", &math::quaternion_to_euler321, py::arg("q_b_from_i"),
+             "Return the 3-2-1 Euler angles (roll, pitch, yaw) in rad of the body relative to the "
+             "inertial frame from the scalar-first quaternion from inertial to body axes. Pitch "
+             "lies between -pi/2 and pi/2.");
 }

@@ -1,3 +1,5 @@
+use adcs_subsystem::state_layout::{BASE_SIZE, POSITION, QUATERNION, RATES, VELOCITY};
+
 use super::super::Runtime;
 use math_native::{cross3 as cross};
 
@@ -74,14 +76,27 @@ pub(crate) fn set_reference(
     mode: i32,
     runtime: &Runtime,
 ) -> Result<(), String> {
-    let position = [y[7], y[8], y[9]];
-    let velocity = [y[10], y[11], y[12]];
+    let position = crate::vec3(&y[POSITION..VELOCITY]);
+    let velocity = crate::vec3(&y[VELOCITY..BASE_SIZE]);
     let radius = norm(position);
     if radius == 0.0 {
         return Err("orbital radius must be positive".into());
     }
     let acceleration = scale(position, -runtime.mu / radius.powi(3));
-    let (radial, radial_dot) = unit_rate(position, velocity)?;
+    set_reference_with_rates(y, jd, mode, runtime, velocity, acceleration)
+}
+
+pub(crate) fn set_reference_with_rates(
+    y: &mut [f64],
+    jd: f64,
+    mode: i32,
+    runtime: &Runtime,
+    position_rate: [f64; 3],
+    acceleration: [f64; 3],
+) -> Result<(), String> {
+    let position = crate::vec3(&y[POSITION..VELOCITY]);
+    let velocity = crate::vec3(&y[VELOCITY..BASE_SIZE]);
+    let (radial, radial_dot) = unit_rate(position, position_rate)?;
     let radial_speed = dot(velocity, radial);
     let tangent_raw = sub(velocity, scale(radial, radial_speed));
     let tangent_dot_raw = sub(
@@ -112,7 +127,7 @@ pub(crate) fn set_reference(
                 .ok_or("Sun pointing requires an ephemeris")?;
             let sun = eph.position_km(0, tdb)?.map(|v| v * 1000.0);
             let sun_velocity = eph.velocity_km_s(0, tdb)?.map(|v| v * 1000.0);
-            let (z, z_dot) = unit_rate(sub(sun, position), sub(sun_velocity, velocity))?;
+            let (z, z_dot) = unit_rate(sub(sun, position), sub(sun_velocity, position_rate))?;
             let mut reference = tangent;
             let mut reference_dot = tangent_dot;
             let projected = sub(reference, scale(z, dot(reference, z)));
@@ -141,9 +156,9 @@ pub(crate) fn set_reference(
     let (body_y, body_y_dot) = unit_rate(y_raw, y_dot_raw)?;
     let body_x = cross(body_y, z);
     let body_x_dot = add(cross(body_y_dot, z), cross(body_y, z_dot));
-    y[..4].copy_from_slice(&dcm_quaternion([body_x, body_y, z]));
-    y[4] = dot(body_y_dot, z);
-    y[5] = dot(z_dot, body_x);
-    y[6] = dot(body_x_dot, body_y);
+    y[QUATERNION..RATES].copy_from_slice(&dcm_quaternion([body_x, body_y, z]));
+    y[RATES] = dot(body_y_dot, z);
+    y[RATES + 1] = dot(z_dot, body_x);
+    y[RATES + 2] = dot(body_x_dot, body_y);
     Ok(())
 }

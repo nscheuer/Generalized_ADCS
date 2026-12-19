@@ -3,15 +3,15 @@ use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
-/// Indices of the rows of `times` that end a whole step `k` with `k % every == 0`.
+/// Indices of the rows of `times_s` that end a whole step `k` with `k % every == 0`.
 #[pyfunction]
 pub fn recorded_rows(
     py: Python<'_>,
-    times: PyReadonlyArray1<'_, f64>,
+    times_s: PyReadonlyArray1<'_, f64>,
     dt: f64,
     every: usize,
 ) -> PyResult<PyObject> {
-    let rows = crate::simulate::recorded_rows(&times.as_array().to_vec(), dt, every)
+    let rows = crate::simulate::recorded_rows(&times_s.as_array().to_vec(), dt, every)
         .map_err(PyValueError::new_err)?;
     Ok(rows.into_pyarray(py).into_py(py))
 }
@@ -252,9 +252,12 @@ fn bind_sgp4(
     inputs: &RunInputs<'_>,
 ) -> PyResult<(PyObject, f64)> {
     let prepared = inputs.prepared;
-    let has_drag =
-        prepared.getattr("drag_force")?.is_true()? || prepared.getattr("drag_torque")?.is_true()?;
-    let bstar: PyObject = if has_drag {
+    // Sentman does not use the panel drag coefficients in the B* fit.
+    let projected_force = prepared.getattr("drag_force")?.is_true()?
+        && !prepared.getattr("sentman_force")?.is_true()?;
+    let projected_torque = prepared.getattr("drag_torque")?.is_true()?
+        && !prepared.getattr("sentman_torque")?.is_true()?;
+    let bstar: PyObject = if projected_force || projected_torque {
         inputs
             .coupled_mod
             .getattr("average_bstar")?
@@ -370,6 +373,14 @@ fn select_rows<'py>(
     })
 }
 
+/// Integrate orbit and attitude of a satellite in the Rust backend and return the recorded
+/// simulation result. state.orbit.julian_date is the initial Julian date (UTC) and the solver uses
+/// elapsed seconds from it. seed is the 64-bit Philox key of the sensor noise. backend must be Rust
+/// in any letter case.
+///
+/// model_runtime, model_adcs and estimator_models are the prepared hardware models that the
+/// simulate function in simulate.py builds from model_satellite. Call that function, which also
+/// validates the configuration.
 #[pyfunction]
 #[pyo3(signature=(satellite,environment,dynamics,state,solver,backend="Rust",resultsformat=None,seed=0,model_runtime=None,model_adcs=None,estimator_models=None))]
 pub fn simulate(

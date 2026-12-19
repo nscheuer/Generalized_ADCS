@@ -39,7 +39,8 @@ double read_final_time(const py::handle value) {
 } // namespace
 
 void bind_coupled_solver(py::module_ &module) {
-  py::class_<BoundCoupledSolver>(module, "CoupledSolver")
+  py::class_<BoundCoupledSolver>(module, "CoupledSolver",
+                                 "Wrapper around a coupled orbit-attitude propagator.")
       .def(py::init([](py::object propagator, py::object tf, bool progress,
                        py::object progress_chunk_steps) {
              return BoundCoupledSolver(PythonPropagator{std::move(propagator)},
@@ -47,7 +48,10 @@ void bind_coupled_solver(py::module_ &module) {
                                        read_chunk_steps(progress_chunk_steps));
            }),
            py::arg("propagator"), py::arg("tf"), py::arg("progress") = true,
-           py::arg("progress_chunk_steps") = 500)
+           py::arg("progress_chunk_steps") = 500,
+           "Create the solver from a coupled propagator and tf, the final simulation time in "
+           "elapsed seconds. progress turns the progress display on and progress_chunk_steps is "
+           "the positive number of steps between its updates.")
       .def_property(
           "propagator",
           [](const BoundCoupledSolver &self) { return self.propagator.value; },
@@ -59,10 +63,14 @@ void bind_coupled_solver(py::module_ &module) {
       .def_readwrite("progress_chunk_steps",
                      &BoundCoupledSolver::progress_chunk_steps)
       .def_property_readonly("dt", &BoundCoupledSolver::dt)
-      .def("step",
-           [](BoundCoupledSolver &self, py::object state, py::object satellite,
-              py::object environment, py::object dynamics) {
-             return self.step(std::move(state), std::move(satellite),
-                              std::move(environment), std::move(dynamics));
-           });
+      .def(
+          "step",
+          [](BoundCoupledSolver &self, py::object state, py::object satellite,
+             py::object environment, py::object dynamics) {
+            return self.step(std::move(state), std::move(satellite), std::move(environment),
+                             std::move(dynamics));
+          },
+          py::arg("state"), py::arg("satellite"), py::arg("environment"), py::arg("dynamics"),
+          "Advance the coupled orbit and attitude by one propagator step and return the updated "
+          "state.");
 }

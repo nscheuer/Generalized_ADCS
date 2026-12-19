@@ -1,3 +1,5 @@
+#include "hardware/ADCS_subsystem/state_layout.hpp"
+
 #include "_orbit_goal.hpp"
 
 #include "environment/ephemeris/de421/de421.hpp"
@@ -5,7 +7,9 @@
 #include "helpers/math/time/conversions.hpp"
 
 #include <Eigen/Geometry>
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
@@ -50,28 +54,27 @@ Eigen::Matrix3d boresight_rotation(const Vector3 &boresight) {
   const double bx = boresight[0];
   const double by = boresight[1];
   const double bz = boresight[2];
-  if (bz > 1.0 - 1e-12) {
-    return Eigen::Matrix3d::Identity();
-  }
-  if (bz < -1.0 + 1e-12) {
+  const double scale = std::max(std::abs(bx), std::abs(by));
+  // Roundoff such as sin(pi) must not select the roll at the -Z antipode.
+  constexpr double pole_tolerance = 4.0 * std::numeric_limits<double>::epsilon();
+  if (scale == 0.0 || (bz < 0.0 && std::hypot(bx, by) <= pole_tolerance)) {
     Eigen::Matrix3d rot = Eigen::Matrix3d::Identity();
-    rot(1, 1) = -1.0;
-    rot(2, 2) = -1.0;
+    if (bz < 0.0) {
+      rot(1, 1) = -1.0;
+      rot(2, 2) = -1.0;
+    }
     return rot;
   }
-  const double vx = -by;
-  const double vy = bx;
-  const double inv_one_plus_c = 1.0 / (1.0 + bz);
+
+  // Rodrigues about (-by, bx, 0). Scale before squaring and use 1 - cos
+  // directly, since 1 + bz can round to zero for a tilted boresight.
+  const double x = bx / scale;
+  const double y = by / scale;
+  const double k = (1.0 - bz) / (x * x + y * y);
   Eigen::Matrix3d rot;
-  rot(0, 0) = 1.0 - vy * vy * inv_one_plus_c;
-  rot(0, 1) = vx * vy * inv_one_plus_c;
-  rot(0, 2) = vy;
-  rot(1, 0) = vx * vy * inv_one_plus_c;
-  rot(1, 1) = 1.0 - vx * vx * inv_one_plus_c;
-  rot(1, 2) = -vx;
-  rot(2, 0) = -vy;
-  rot(2, 1) = vx;
-  rot(2, 2) = 1.0 - (vx * vx + vy * vy) * inv_one_plus_c;
+  rot << 1.0 - k * x * x, -k * x * y, bx, //
+      -k * x * y, 1.0 - k * y * y, by,    //
+      -bx, -by, bz;
   return rot;
 }
 
@@ -125,7 +128,7 @@ GoalReference frame_reference(const Vector3 &z, const Vector3 &z_dot,
   rate[1] = z_dot.dot(body_x);
   rate[2] = body_x_dot.dot(body_y);
 
-  if (boresight[2] < 1.0 - 1e-12) {
+  if (boresight != Vector3::UnitZ()) {
     const Eigen::Matrix3d rot = boresight_rotation(boresight);
     dcm = rot * dcm;
     rate = rot * rate;
@@ -167,8 +170,8 @@ GoalReference OrbitGoal::reference(const Eigen::Ref<const Eigen::VectorXd> &stat
   }
   validate_reference_state(state);
 
-  const Vector3 position = state.segment<3>(7);
-  const Vector3 velocity = state.segment<3>(10);
+  const Vector3 position = state.segment<3>(layout::POSITION);
+  const Vector3 velocity = state.segment<3>(layout::VELOCITY);
   const detail::OrbitAxes axes =
       detail::orbit_axes(position, velocity, runtime.mu);
   const Vector3 &acceleration = axes.acceleration;

@@ -2,19 +2,25 @@
 
 use super::attitude_mekf::SensorConfig;
 use super::augmented_attitude_mekf::{
-    identity_dyn, matmul_nt_dyn, mul, normalize, record_augmented_measurement, sym_dyn,
-    AugmentedAttitudeMEKF, AugmentedConfig, AugmentedEstimate, AugmentedMeta,
+    clamp_inertia_augmented, identity_dyn, matmul_nt_dyn, mul, normalize,
+    record_augmented_measurement, sym_dyn, AugmentedAttitudeMEKF, AugmentedConfig,
+    AugmentedEstimate, AugmentedMeta,
     AugmentedRuntimeState, PsdSpec,
 };
 use super::augmented_attitude_ukf::{
-    build_process_noise_augmented, cholesky_psd_dyn, clamp_inertia_augmented,
-    compute_measurement_sigma_points, propagate_sigma_points_augmented,
-    sigma_points_from_factor_augmented, state_deviations_augmented, validate_ukf_params_dyn,
-    UnscentedCorrection,
+    build_process_noise_augmented, cholesky_psd_dyn, compute_measurement_sigma_points,
+    propagate_sigma_points_augmented, sigma_points_from_factor_augmented,
+    state_deviations_augmented, validate_ukf_params_dyn, UnscentedCorrection,
 };
 use super::base::Mat3;
 use super::innovation::{innovation_solve, sqrt_factor_singular, srukf_correction};
+use crate::runtime_codes::{
+    sensor_residual_width, sensor_width, SENSOR_AUTONOMOUS_STAR_TRACKER, SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR, SENSOR_FINE_SUN_SENSOR, SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER,
+};
 use math_native::{rotvec_to_quat as rotation_to_q, so3_left_jacobian};
+
+use super::saturation::{mask_diagnostics, Saturation};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AugmentedAttitudeSRUKF {
@@ -241,14 +247,10 @@ fn predict_sqrt_augmented(
         validate_ukf_params_dyn(alpha, beta, kappa, n_total)?;
         return Ok((q, w, aug_state.to_vec(), s_mat.to_vec()));
     }
-    let pts = sigma_points_from_factor_augmented(
-        q, w, aug_state, s_mat, n_total, alpha, beta, kappa,
-    )?;
+    let mut pts =
+        sigma_points_from_factor_augmented(q, w, aug_state, s_mat, n_total, alpha, beta, kappa)?;
     let (q_mean, w_mean, aug_mean, deviations) = propagate_sigma_points_augmented(
-        &pts.q_pts,
-        &pts.w_pts,
-        &pts.aug_pts,
-        &pts.w_m,
+        &mut pts,
         aug_meta,
         nominal_inertia,
         applied_torque,
@@ -488,6 +490,8 @@ pub fn step_augmented_srukf(
     )
 }
 
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 fn step_impl(
     q: [f64; 4],
     w: [f64; 3],
@@ -532,46 +536,44 @@ fn step_impl(
 
     for i in 0..sensor_config.code.len() {
         let kind = sensor_config.code[i];
-        if !sensor_config.enabled[i] || !(0..=5).contains(&kind) {
+        if !sensor_config.enabled[i]
+            || !(SENSOR_GYROSCOPE..=SENSOR_FINE_EARTH_SENSOR).contains(&kind)
+        {
             continue;
         }
-        let obs_width = match kind {
-            2 => 4,
-            0 | 1 => 3,
-            3 => 1,
-            _ => 2,
-        };
+        let obs_width = sensor_width(kind);
         let off = sensor_config.offsets[i];
         if off + obs_width > readings.len() {
             continue;
         }
         let observed = &readings[off..off + obs_width];
-        if kind == 2 && observed == [0.0; 4] {
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER && observed == [0.0; 4] {
             continue;
         }
         if observed.iter().any(|x| !x.is_finite()) {
             continue;
         }
-        if matches!(kind, 1 | 3 | 4 | 5) && sensor_config.reference.get(i).is_none() {
+        if matches!(
+            kind,
+            SENSOR_MAGNETOMETER
+                | SENSOR_COARSE_SUN_SENSOR
+                | SENSOR_FINE_SUN_SENSOR
+                | SENSOR_FINE_EARTH_SENSOR
+        ) && sensor_config.reference.get(i).is_none()
+        {
             continue;
         }
 
         let pts = sigma_points_from_factor_augmented(
             q, w, &aug_state, &s_mat, n_total, alpha, beta, kappa,
         )?;
-        let dx_pts = state_deviations_augmented(
-            &pts.q_pts,
-            &pts.w_pts,
-            &pts.aug_pts,
-            q,
-            w,
-            &aug_state,
-        );
-        let meas_width = if matches!(kind, 0..=2) { 3 } else { obs_width };
+        let dx_pts =
+            state_deviations_augmented(&pts.q_pts, &pts.w_pts, &pts.aug_pts, q, w, &aug_state);
+        let meas_width = sensor_residual_width(kind);
         let scalars_i = sensor_config.scalars.get(i).copied().unwrap_or([0.0; 3]);
         let chol_i = &sensor_config.noise_cholesky[i];
         let mut s_r = vec![0.0; meas_width * meas_width];
-        if kind == 3 {
+        if kind == SENSOR_COARSE_SUN_SENSOR {
             s_r[0] = scalars_i[2].abs();
         } else {
             for a in 0..meas_width {
@@ -581,7 +583,7 @@ fn step_impl(
             }
         }
 
-        let Some((dz_pts, residual, extra)) = compute_measurement_sigma_points(
+        let Some((mut dz_pts, mut residual, extra)) = compute_measurement_sigma_points(
             kind,
             i,
             meas_width,
@@ -597,6 +599,16 @@ fn step_impl(
             );
             continue;
         };
+
+        let mut saturation = Saturation::new(sensor_config, i, observed);
+        if !saturation.square_root(
+            dz_pts.as_chunks_mut::<3>().0,
+            &pts.w_c,
+            &mut residual,
+            &mut s_r,
+        ) {
+            continue;
+        }
 
         if extra[0] > 0.0 || extra[1] > 0.0 {
             let noise = super::attitude_sequential_srukf::noise_sqrt_plus(
@@ -622,7 +634,10 @@ fn step_impl(
             aug_meta,
         ))? {
             if let Some(out) = diagnostics.as_deref_mut() {
-                let post = corr.post_fit(i, observed, sensor_config, sensor_bias_map);
+                let mut post = corr.post_fit(i, observed, sensor_config, sensor_bias_map);
+                for a in 0..3 {
+                    post[a] += saturation.shift[a];
+                }
                 // Use the accepted lower factor after the signed central update.
                 // NIS = ||Sz^-1 r||², without factoring the reconstructed Pzz.
                 let m = meas_width;
@@ -644,6 +659,7 @@ fn step_impl(
                     }
                 }
                 record_augmented_measurement(out, &residual, &covariance, nis, &post, &corr.gain);
+                mask_diagnostics(out, 43, saturation.discarded());
             }
             (q, w, aug_state, s_mat) = corr.next;
         } else {

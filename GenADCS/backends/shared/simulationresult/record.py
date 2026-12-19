@@ -1,11 +1,16 @@
 """Evaluate requested diagnostics only at recorded trajectory samples."""
 
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import replace
 from typing import Any
 
 import numpy as np
 
+from GenADCS.backends.shared.sensor_records import sensor_bias_width
 from GenADCS.backends.shared.validation import symmetric_geometry_inertia
+from GenADCS.backends.shared.wheel_stops import resolve_wheel_stops
 
 from .field_specs import (
     CORE_ESTIMATES,
@@ -33,7 +38,20 @@ AOCS_FORCE_FIELDS = ("thruster_force",)
 ENVIRONMENT_TORQUE_FIELDS = ("gravity_gradient_torque", "aerodynamic_torque", "solar_radiation_torque",
                              "magnetic_torque", "disturbance_torque", "body_fixed_torque")
 AOCS_TORQUE_FIELDS = ("thruster_torque", "magnetorquer_torque", "reaction_wheel_torque")
-ACTUATOR_LOG_FIELDS = ("commanded_wheel_torque", "commanded_magnetic_dipole", "thruster_enabled")
+_ACTUATOR_DEVICES = {
+    "commanded_wheel_torque": "reaction_wheels",
+    "commanded_magnetic_dipole": "magnetorquers",
+    "thruster_enabled": "thrusters",
+}
+ACTUATOR_LOG_FIELDS = tuple(_ACTUATOR_DEVICES)
+
+
+def _checked_actuator_log(name: str, samples: Any, rows: int, width: int) -> np.ndarray:
+    """A device keeps its column even when it is disabled."""
+    log = np.asarray(samples, dtype=np.float64)
+    if log.shape != (rows, width):
+        raise ValueError(f"{name} must have one row per sample and {width} columns")
+    return log
 
 
 def _has_state_machine(satellite: Any) -> bool:
@@ -130,27 +148,25 @@ def _wheel_motor_torque(axes: np.ndarray, rotor_inertias: np.ndarray, limits: np
     momentum would grow further is held, and none of its command reaches the
     body. Same iteration as ``_wheel_derivative`` in the coupled dynamics.
     """
-    active = np.ones(commands.size, dtype=bool)
-    if np.any(np.abs(momenta) >= limits):
-        angular_momentum = inertia @ rate + axes.T @ momenta
-        torque = other_torque + axes.T @ commands
-        bus_inertia = inertia - (axes.T * rotor_inertias) @ axes
-        acceleration = np.linalg.solve(bus_inertia, torque - np.cross(rate, angular_momentum))
-        while True:
-            changed = False
-            for wheel in range(commands.size):
-                if not active[wheel]:
-                    continue
-                momentum_rate = -commands[wheel] - rotor_inertias[wheel] * (axes[wheel] @ acceleration)
-                if (momenta[wheel] >= limits[wheel] and momentum_rate > 0.0) or (
-                        momenta[wheel] <= -limits[wheel] and momentum_rate < 0.0):
-                    active[wheel] = False
-                    torque = torque - axes[wheel] * commands[wheel]
-                    changed = True
-            if not changed:
-                break
-            effective = inertia - (axes[active].T * rotor_inertias[active]) @ axes[active]
-            acceleration = np.linalg.solve(effective, torque - np.cross(rate, angular_momentum))
+    if not np.any(np.abs(momenta) >= limits):
+        return axes.T @ commands
+    angular_momentum = inertia @ rate + axes.T @ momenta
+    gyro = np.cross(rate, angular_momentum)
+    torque = other_torque + axes.T @ commands
+    bus_inertia = inertia - (axes.T * rotor_inertias) @ axes
+    acceleration = np.linalg.solve(bus_inertia, torque - gyro)
+    _, active = resolve_wheel_stops(
+        axes,
+        rotor_inertias,
+        limits,
+        commands,
+        momenta,
+        momenta,
+        inertia,
+        torque,
+        gyro,
+        acceleration,
+    )
     return axes[active].T @ commands[active]
 
 
@@ -193,10 +209,95 @@ def _records_augmented_block(estimator: Any, name: str) -> bool:
     return flag is None or bool(getattr(estimator, flag, True))
 
 
+def _check_estimator_environment(estimators: list[Any], environment: Any) -> None:
+    """Predictors compile disturbance models even when the plant omits them."""
+    from GenADCS.backends.shared.validation import is_builtin_environment_model
+
+    for estimator in estimators:
+        if getattr(estimator, "propagation", None) != "dynamics":
+            continue
+        torques = getattr(estimator, "disturbance_torques", ())
+        if "drag" in torques:
+            # No atmosphere explicitly selects the predictor's quiet NRLMSISE-00 default.
+            atmosphere = environment.atmosphere
+            if atmosphere is not None and not is_builtin_environment_model(
+                atmosphere, ("NRLMSISE00", "SMADAtmosphere")
+            ):
+                raise ValueError(
+                    "estimator drag requires environment.atmosphere to be NRLMSISE00, SMADAtmosphere or None"
+                )
+        if "srp" in torques and not is_builtin_environment_model(environment.ephemeris, ("DE421",)):
+            raise ValueError("the srp disturbance torque requires environment.ephemeris=DE421()")
+
+
 def _estimator_error(name: str) -> ValueError:
     if name in _AUGMENTED_BLOCKS:
         return ValueError(f"{name} requires an augmented estimator with {_AUGMENTED_BLOCKS[name]}")
     return ValueError(f"{name} requires an estimator")
+
+
+def _has_sensor_bias(hardware: Any) -> bool:
+    return any(
+        getattr(sensor, "estimate_bias", False) and sensor_bias_width(sensor) > 0
+        for sensor in hardware.adcs.sensors
+    )
+
+
+def _records_sensor_bias(satellite: Any, entries: Sequence[tuple[Any, Any]]) -> bool:
+    """Only an augmented filter can expose the bias states of its own model."""
+    return any(
+        _records_augmented_block(estimator, "estimated_sensor_biases")
+        and _has_sensor_bias(satellite if model is None else model)
+        for estimator, model in entries
+    )
+
+
+def check_fleet_biases(
+    resultsformat: Any,
+    satellites: Sequence[Any],
+    entries_by_satellite: Sequence[Sequence[tuple[Any, Any]]],
+) -> None:
+    """Every member has an eligible filter. At least one must have bias states."""
+    if resultsformat.estimated_sensor_biases and not any(
+        _records_sensor_bias(sat, entries)
+        for sat, entries in zip(satellites, entries_by_satellite, strict=True)
+    ):
+        raise _estimator_error("estimated_sensor_biases")
+
+
+# Split and adaptive fleets delegate each validated member to simulate().
+# Only that exact call can record a zero-width bias history.
+_fleet_member: ContextVar[tuple[Any, Any] | None] = ContextVar("fleet_member", default=None)
+
+
+@contextmanager
+def fleet_member_biases(satellite: Any, resultsformat: Any) -> Iterator[None]:
+    """Keep the fleet's width policy local to this member's delegated call."""
+    token = _fleet_member.set((satellite, resultsformat))
+    try:
+        yield
+    finally:
+        _fleet_member.reset(token)
+
+
+def check_single_biases(
+    resultsformat: Any, satellite: Any, entries: Sequence[tuple[Any, Any]]
+) -> None:
+    """Count only sensors used by an augmented filter, including mode overrides."""
+    if not getattr(resultsformat, "estimated_sensor_biases", False) and not any(
+        "estimated_sensor_biases" in (getattr(estimator, "record", ()) or ())
+        for estimator, _ in entries
+    ):
+        return
+    member = _fleet_member.get()
+    if member is not None and member[0] is satellite and member[1] is resultsformat:
+        return
+    if not any(
+        _records_augmented_block(estimator, "estimated_sensor_biases")
+        and _has_sensor_bias(satellite if model is None else model)
+        for estimator, model in entries
+    ):
+        raise _estimator_error("estimated_sensor_biases")
 
 
 def check_requested_fields(format: Any, satellite: Any, environment: Any, dynamics: Any) -> None:
@@ -214,6 +315,7 @@ def check_requested_fields(format: Any, satellite: Any, environment: Any, dynami
     requested = {name for name in RESULT_FIELDS if getattr(format, name, False)}
     adcs = getattr(satellite, "adcs", None)
     estimators = estimators_of(satellite, "estimator")
+    _check_estimator_environment(estimators, environment)
     if getattr(environment, "magnetic_field", None) is None and any(
         getattr(estimator, "estimate_residual_dipole", False) for estimator in estimators
     ):
@@ -305,6 +407,41 @@ def _missing_estimates(
     return missing
 
 
+def _sensor_biases(times: np.ndarray, satellite: Any, seed: int, dt: float | None) -> np.ndarray:
+    """True sensor biases held at each sample: those of the last ADCS tick."""
+    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
+        sensor_bias_history,
+    )
+
+    if dt is None:
+        raise ValueError("sensor_biases needs the plant step dt")
+    adcs = satellite.adcs
+    # The tolerance keeps rounding in the saved times from losing a step.
+    steps = np.floor(times / dt + 1e-6).astype(np.int64)
+    return sensor_bias_history(list(adcs.sensors), dt * adcs.N, seed, steps // adcs.N)
+
+
+def _wheel_readings(times, vectors, satellite, seed, dt):
+    """Read the requested encoders in physical wheel order on ADCS ticks."""
+    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import sensor_ticks
+    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.wheel_speed import recorded_speeds
+    from GenADCS.backends.shared.wheel_speed import speed_config
+
+    wheels = satellite.adcs.reaction_wheels
+    enabled = [i for i, w in enumerate(wheels) if getattr(w, "speed_sensor", None) is not None]
+    readings = np.full((len(times), len(wheels)), np.nan)
+    if not enabled:
+        return readings
+    if dt is None:
+        raise ValueError("wheel_speed_reading needs the plant step dt")
+    # Keep the original wheel indices, even when only some have encoders.
+    config = np.zeros((len(wheels), 10))
+    config[enabled] = speed_config([wheels[i] for i in enabled])
+    every = int(satellite.adcs.N)
+    ticks = sensor_ticks(times, float(dt), every)
+    return recorded_speeds(config, ticks, vectors, np.uint64(seed), float(dt) * every)
+
+
 def record_samples(
     times: Any,
     vectors: Any,
@@ -345,6 +482,12 @@ def record_samples(
             raise ValueError("sensor samples are required for requested sensor fields")
         for name in sensor_requested:
             fields[name] = np.asarray(sensor_samples[name], dtype=np.float64)
+    if "wheel_speed_reading" in requested:
+        fields["wheel_speed_reading"] = _wheel_readings(times, vectors, satellite, seed, dt)
+        requested.remove("wheel_speed_reading")
+    if "sensor_biases" in requested:
+        fields["sensor_biases"] = _sensor_biases(times, satellite, seed, dt)
+        requested.remove("sensor_biases")
     estimates = requested & ESTIMATE_FIELDS
     if estimates:
         samples = sensor_samples or {}
@@ -357,15 +500,30 @@ def record_samples(
                 raise _estimator_error(name)
         requested -= estimates
     for name in MODE_AND_CONTROL_FIELDS:
-        if name in requested:
-            if sensor_samples is None or name not in sensor_samples:
-                if name == "thruster_enabled" and not _has_state_machine(satellite):
-                    fields[name] = static_thruster_enabled(satellite, len(times))
-                    requested.remove(name)
-                    continue
-                raise ValueError(f"{name} was requested but not recorded by the backend")
-            fields[name] = np.asarray(sensor_samples[name], dtype=np.float64)
-            requested.remove(name)
+        if name not in requested:
+            continue
+        if sensor_samples is not None and name in sensor_samples:
+            if name in _ACTUATOR_DEVICES:
+                devices = getattr(satellite.adcs, _ACTUATOR_DEVICES[name], ()) or ()
+                fields[name] = _checked_actuator_log(
+                    name, sensor_samples[name], len(times), len(devices)
+                )
+            else:
+                fields[name] = np.asarray(sensor_samples[name], dtype=np.float64)
+        elif name == "thruster_enabled" and not _has_state_machine(satellite):
+            fields[name] = static_thruster_enabled(satellite, len(times))
+        elif FIELD_SPECS[name].source == "control" and not _commands_can_change(satellite):
+            # Native runs skip the control loop when there is no command source.
+            # No reference exists, but every installed wheel and dipole is idle.
+            if name == "commanded_wheel_torque":
+                fields[name] = np.zeros((len(times), len(satellite.adcs.reaction_wheels)))
+            elif name == "commanded_magnetic_dipole":
+                fields[name] = np.zeros((len(times), len(satellite.adcs.magnetorquers)))
+            else:
+                fields[name] = np.full((len(times), FIELD_SPECS[name].fixed_width()), np.nan)
+        else:
+            raise ValueError(f"{name} was requested but not recorded by the backend")
+        requested.remove(name)
     for name, columns in _STATE_COLUMNS.items():
         if name in requested:
             fields[name] = vectors[:, columns].copy()
@@ -427,10 +585,7 @@ def record_samples(
         def actuator_log(name: str, width: int) -> np.ndarray:
             """Rows of a recorded actuator log, or zeros when it cannot change."""
             if sensor_samples is not None and name in sensor_samples:
-                log = np.asarray(sensor_samples[name], dtype=np.float64)
-                if log.shape != (rows, width):
-                    raise ValueError(f"{name} must have one row per sample and {width} columns")
-                return log
+                return _checked_actuator_log(name, sensor_samples[name], rows, width)
             if name == "thruster_enabled":
                 if _has_state_machine(satellite):
                     raise ValueError("thruster_enabled was not recorded by the backend")

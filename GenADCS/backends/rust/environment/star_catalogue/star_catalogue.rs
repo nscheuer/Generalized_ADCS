@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 /// Mean lunar radius [m], as GenADCS 0.2.2 (1737.4 km).
 pub const MOON_RADIUS_M: f64 = 1_737_400.0;
-pub const STAR_EARTH_RADIUS_M: f64 = 6_378_137.0;
+pub const STAR_EARTH_RADIUS_M: f64 = crate::earth_constants::EARTH_EQUATORIAL_RADIUS_M;
 const DEG: f64 = std::f64::consts::PI / 180.0;
 
 /// GenADCS 0.2.2 StarCatalog: HIP id, name, RA [deg], Dec [deg], Vmag.

@@ -28,7 +28,8 @@ except for the kernel. Its entry sets ``requires_reattachment`` so the user
 must supply the callback again before a rerun.
 
 Nothing is unpickled and no class named in a file is imported: a class is only
-created when it is a GenADCS hardware class of the backend asked for.
+created when it is a GenADCS hardware class. The native solvers accept
+Python mission containers for device masks their bindings cannot represent.
 
 Exactness: after encoding, :func:`encode_satellite` rebuilds the satellite on
 its own backend and compares saved attributes (bytes for floats and arrays). A
@@ -51,6 +52,7 @@ from typing import Any
 import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
+from GenADCS.backends.shared.wheel_speed import WheelSpeedSensor
 
 from . import codecs, tree
 
@@ -140,6 +142,13 @@ for _name in ("Gyroscope", "Magnetometer", "Accelerometer", "CoarseSunSensor",
                          "extra": [("current_bias", "bias"), "enabled", "seed"]}
 
 
+# Wheel encoders store the current offset separately from the bias law.
+_OVERRIDES["WheelSpeedSensor"] = {
+    "rename": {"bias": _sensor_bias},
+    "extra": [("current_bias", "bias")],
+}
+
+
 def _own_catalogue(sensor):
     """The tracker's own catalogue; ``None`` when it uses the environment's (the attribute is then a stand-in)."""
     return None if getattr(sensor, "use_environment_catalogue", False) else sensor.star_catalogue
@@ -157,6 +166,9 @@ NotStoredError = codecs.NotStoredError
 
 @lru_cache(maxsize=None)
 def _package_of(cls) -> str | None:
+    if cls is WheelSpeedSensor:
+        # The same configuration class is exported by all three hardware packages.
+        return "python"
     module = getattr(cls, "__module__", "") or ""
     for package in _BACKENDS:
         if module.startswith(f"GenADCS.backends.{package}."):
@@ -284,7 +296,11 @@ def _is_attitude_estimator(name: str) -> bool:
 
 def encode_value(value, ctx: _Context):
     """Return the tree form of one attribute value."""
-    if value is None or isinstance(value, (bool, str)):
+    # The tree stores plain text. str(member) can produce the enum name
+    # instead of the string used to look up a mode or monitor.
+    if isinstance(value, str):
+        return str.__str__(value)
+    if value is None or isinstance(value, bool):
         return value
     if isinstance(value, np.bool_):
         return {"numpy": "bool", "value": bool(value)}
@@ -410,6 +426,18 @@ def _PythonStarCatalogue():
     return StarCatalogue
 
 
+def goal_summary(goal: object) -> dict[str, Any] | None:
+    """Describe a registered built-in goal without invoking custom serializers."""
+    backend = _builtin_backend(goal)
+    if backend is None:
+        return None
+    try:
+        entry = encode_object(goal, _Context(backend))
+    except (NotStoredError, CodecError):
+        return None
+    return {"name": entry["name"], "backend": backend, "config": entry["config"]}
+
+
 def encode_object(obj, ctx: _Context) -> dict:
     """Return the entry of one hardware object."""
     backend = _builtin_backend(obj)
@@ -452,6 +480,9 @@ def encode_object(obj, ctx: _Context) -> dict:
         # Readers predating direction-aware callbacks reject unknown fields.
         if name == "CustomController" and config.get("with_pointing") is False:
             del config["with_pointing"]
+        # Older readers can still load wheels without encoders.
+        if name == "ReactionWheel" and config.get("speed_sensor") is None:
+            config.pop("speed_sensor", None)
         entry = codecs._entry(name, config)
         if name in _CALLBACKS:
             entry["requires_reattachment"] = True
@@ -492,6 +523,35 @@ def _set(obj, attribute: str, value) -> None:
                 raise CodecError(f"cannot restore {name} to its saved value") from exc
 
 
+def _needs_python_mission(name: str, values: dict, backend: str) -> bool:
+    """Keep typed, ordered switches intact until the solver resolves its device inventory."""
+    if name in {"Mode", "Telecommand", "ADCSMode"}:
+        bindings = values.get("bindings", {}) if name == "Mode" else values
+        for key in ("sensors", "actuators"):
+            mask = bindings.get(key)
+            if not mask:
+                continue
+            # Both native constructors take string keys. C++ also sorts them,
+            # which can reverse the precedence of overlapping switches.
+            if any(not isinstance(k, str) or not isinstance(v, bool) for k, v in mask.items()):
+                return True
+            if backend == "C" and list(mask) != sorted(mask):
+                return True
+    # Native parents require native children. Keep only the enclosing mission
+    # containers in Python, leaving hardware, laws and filters on the target.
+    if name == "Transition":
+        return _builtin_backend(values.get("trigger")) == "Python"
+    if name == "OBCSubsystem":
+        return _builtin_backend(values.get("state_machine")) == "Python"
+    if name in {"Mode", "StateMachine", "ADCSStateMachine"}:
+        return any(
+            _builtin_backend(child) == "Python"
+            for key in ("submodes", "modes", "transitions")
+            for child in values.get(key, ())
+        )
+    return False
+
+
 def decode_object(entry: dict, ctx: _Context):
     """Rebuild one hardware object for ``ctx.backend``."""
     kind = entry.get("kind")
@@ -505,6 +565,10 @@ def decode_object(entry: dict, ctx: _Context):
         if name != "StateMachine":
             raise CodecError(f"unknown satellite state machine type {name!r}")
         return cls(decode_value(config["initial_mode"], ctx))
+    # Runs saved before the 0.2.2 sliding-mode law was restored as Wisniewski
+    # stored the PD law under that name, with its kp and kd gains.
+    if name == "Wisniewski" and {"kp", "kd"} & set(config):
+        name = "WisniewskiPD"
     cls = resolve(backend, name)
     if cls is None or resolve("Python", name) is None:
         raise CodecError(f"unknown hardware type {name!r} for the {backend} backend")
@@ -545,6 +609,9 @@ def decode_object(entry: dict, ctx: _Context):
         config = {**config, "constrain_roll": True}
     if name in _CALLBACKS and entry.get("requires_reattachment") is not True:
         raise CodecError(f"{name} must be marked for reattachment")
+    # Older saved filters treated clipped measurements as ordinary readings.
+    if "saturation_policy" in known and "saturation_policy" not in config:
+        config = {**config, "saturation_policy": "as_reported"}
     # The first version 1 files predate dynamics propagation. Their plain
     # filters always assumed constant rate, even for asymmetric satellites.
     if (name in {"AttitudeMEKF", "AttitudeEKF", "AttitudeSequentialUKF",
@@ -570,19 +637,35 @@ def decode_object(entry: dict, ctx: _Context):
     # the option was written when it was off.
     if name in {"AttitudeSequentialUKF", "AttitudeSequentialSRUKF"} and "fine_sensor_underweighting" not in config:
         config = {**config, "fine_sensor_underweighting": False}
-    inner = ctx if backend == ctx.backend else _Sub(ctx, backend)
-    saved = {key: (_NAME_SET_TYPES[backend](config[key]) if key in _NAME_SETS else decode_value(config[key], inner))
-             for key, _ in fields if key in config}
+    # encode_object tags every override relative to the satellite, not the parent.
+    saved = {
+        key: (
+            _NAME_SET_TYPES[backend](config[key])
+            if key in _NAME_SETS
+            else decode_value(config[key], ctx)
+        )
+        for key, _ in fields
+        if key in config
+    }
     if ctx.keep_backends:
         kwargs = {key: _constructor_value(value) for key, value in saved.items()}
     else:
         # Another backend may write ``None`` where this one wants its default.
         kwargs = {key: value for key, value in saved.items() if value is not None}
+    if (
+        not ctx.keep_backends
+        and backend != "Python"
+        and _needs_python_mission(name, kwargs, backend)
+    ):
+        cls = resolve("Python", name)
     if name in _CALLBACKS:
         kwargs["kernel"] = cls._detached_kernel
     try:
         obj = cls(**kwargs)
     except TypeError:
+        if name in {"Mode", "Telecommand", "ADCSMode"}:
+            # Omitting an optional goal would shift a switch into the goal slot.
+            raise
         # Some native constructors take positional arguments only.
         obj = cls(*kwargs.values())
     # Put back the saved attribute values: constructors may normalise or
@@ -604,18 +687,10 @@ def decode_object(entry: dict, ctx: _Context):
         if key == "seed" and not ctx.keep_backends and not hasattr(obj, attribute):
             continue
         if key in config and (ctx.keep_backends or config[key] is not None):
-            _set(obj, attribute, decode_value(config[key], inner))
+            _set(obj, attribute, decode_value(config[key], ctx))
     if catalogue_source is not None:
         _set(obj, "source", catalogue_source)
     return obj
-
-
-class _Sub(_Context):
-    """The context of an object of another backend inside a satellite."""
-
-    def __init__(self, parent: _Context, backend: str) -> None:  # noqa: D107
-        self.__dict__.update(parent.__dict__)
-        self.backend = backend
 
 
 # --------------------------------------------------------------------------
@@ -953,6 +1028,10 @@ def _walk(a, b, path: str, depth: int, out: list, first: bool) -> None:
         return
     if a is None or b is None:
         if a is not b:
+            out.append(path)
+        return
+    if isinstance(a, str) and isinstance(b, str):
+        if str.__str__(a) != str.__str__(b):
             out.append(path)
         return
     if isinstance(a, (bool, np.bool_, str)) or isinstance(b, (bool, str)):

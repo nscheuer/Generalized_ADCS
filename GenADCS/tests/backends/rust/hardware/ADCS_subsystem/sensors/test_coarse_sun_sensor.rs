@@ -75,26 +75,43 @@ fn noisy_measurements_are_finite_and_clamped() {
 #[test]
 fn attitude_jacobians_have_zero_error_scaling() {
     let s = sensor([0., 1., 0.], 2., 10., 0.01, 0., PI / 3., id(), id());
-    let sun = [0., 0., 1.];
+    let h = 0.5_f64.sqrt();
+    let sun = [0., h, h];
     let jq = s.jacobian_relative_quaternion(sun, id(), id());
     let jm = s.jacobian_relative_mrp(sun, id(), [0.; 3]);
     let ja = s.jacobian_relative_angle_vector(sun, id(), [0.; 3]);
+    let expected = [-4. * h, 0., 0.];
     for i in 0..3 {
+        close(jq[i], expected[i]);
         close(jm[i], 2. * jq[i]);
         close(ja[i], 0.5 * jq[i]);
     }
 }
 
 #[test]
+fn blocked_sun_has_zero_jacobians() {
+    let s = sensor([0., 1., 0.], 2., 10., 0.01, 0., 0.3, id(), id());
+    let h = 0.5_f64.sqrt();
+    let sun = [0., h, h];
+    let zero = [0.; 3];
+    assert!(!s.availability(sun, id(), true));
+    assert_eq!(s.noiseless_biasfree_measurement(sun, id()), 0.);
+    assert_eq!(s.jacobian_relative_quaternion(sun, id(), id()), zero);
+    assert_eq!(s.jacobian_relative_mrp(sun, id(), zero), zero);
+    assert_eq!(s.jacobian_relative_angle_vector(sun, id(), zero), zero);
+}
+
+#[test]
 fn nonzero_jacobians_are_finite() {
     let s = sensor([1., 0., 0.], 2., 10., 0.01, 0., PI / 3., id(), id());
-    let sun = [0.2, -0.1, 0.97];
+    let sun = [0.8, 0., 0.6];
     for j in [
         s.jacobian_relative_quaternion(sun, id(), q([1., 0., 0.], 0.1)),
         s.jacobian_relative_mrp(sun, id(), [0.02, -0.03, 0.01]),
         s.jacobian_relative_angle_vector(sun, id(), [0.02, -0.03, 0.01]),
     ] {
         assert!(j.iter().all(|x| x.is_finite()));
+        assert!(j.iter().any(|x| *x != 0.));
     }
 }
 

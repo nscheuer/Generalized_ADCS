@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS import (
     ADCSSubsystem,
     AttitudeState,
@@ -52,9 +53,9 @@ from . import _fmc_geometry as geo
 RUNTIME = SimpleNamespace(mu=geo.MU)
 LEVEL = 5.0
 STEP = 0.1
-# The goals difference the line of sight over 1 s (CoordinateGoal) or 0.25 s,
-# which is good to about 1e-6 rad/s at the closest approach used here.
-RATE_TOLERANCE = 2e-6
+# The goal rates are analytic (issue #882). The expected rates difference the
+# closed-form frames over +-0.1 s, which is good to about 1.3e-8 rad/s here.
+RATE_TOLERANCE = 5e-8
 POINTING_TOLERANCE = 1e-6
 BORESIGHTS = ((0.0, 0.0, 1.0), (1.0, 0.0, 0.0), (0.0, 0.0, -1.0), (0.3, -0.4, -0.5))
 # An attitude and body rate that line up with nothing else in the problem.
@@ -266,6 +267,9 @@ def test_free_roll_through_the_state_machine(backend, earth_orientation) -> None
             satellite_velocity=True,
             goal_attitude=True,
             goal_rate=True,
+        ),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
         ),
     ).satellites["sat_000"]
 

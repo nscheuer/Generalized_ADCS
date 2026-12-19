@@ -71,6 +71,10 @@ impl VectorGoal {
 }
 
 impl Goal for VectorGoal {
+    fn requires_orbit(&self) -> bool {
+        false
+    }
+
     fn pointing_axis(&self) -> [f64; 3] {
         self.body_axis
     }

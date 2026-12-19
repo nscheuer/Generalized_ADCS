@@ -20,6 +20,7 @@ import math
 import signal
 import threading
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -142,22 +143,27 @@ def test_overflowing_state_is_refused_not_returned(backend, kind):
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_dop853_run_with_more_than_ten_million_trials_completes(backend):
+def test_dop853_sparse_output_over_ten_million_base_ticks(backend: str) -> None:
+    # This is the long output grid from the integration guard regression.
+    # The previous solver could grow to a 10 s output interval. Keep that
+    # physical cap explicit instead of forcing 10 million interpreted steps.
     dt, every, tf = 0.01, 1000, 100_100.0
     radius = 7.0e6
     speed = math.sqrt(Earth().gravitational_parameter / radius)
     result = _run(
         backend,
         _state((radius, 0.0, 0.0), (0.0, speed, 0.0)),
-        _solver("dop853", dt, tf),
+        CoupledSolver(CoupledDOP853Propagator(dt, max_step=10.0), tf=tf, progress=False),
         N=every,
     )
     times = np.asarray(result.satellites["sat_000"].times_s, dtype=float)
-    assert times.size == round(tf / (every * dt)) + 1
-    assert times[-1] == tf
+    expected = np.arange(0, round(tf / dt) + 1, every) * dt
+    np.testing.assert_array_equal(times, expected)
 
 
-def test_attitude_step_moves_the_epoch_and_freezes_the_orbit(propagation_backend):
+def test_attitude_step_moves_the_epoch_and_freezes_the_orbit(
+    propagation_backend: SimpleNamespace,
+) -> None:
     propagation = propagation_backend.propagation
     if propagation_backend.name == "rust":
         pytest.skip("the Rust RK4 attitude propagator is a configuration marker without step()")
@@ -179,9 +185,7 @@ def test_attitude_step_moves_the_epoch_and_freezes_the_orbit(propagation_backend
         state = stepper.step(
             state, satellite, environment.Environment(), config.DynamicsConfig(forces=[], torques=[])
         )
-    # 1800 additions to a Julian date near 2.46e6 days round at 4.7e-10 days each.
-    elapsed_s = (state.orbit.julian_date - JD) * 86400.0
-    assert elapsed_s == pytest.approx(steps * 1.0, abs=0.5)
+    assert state.orbit.julian_date == JD + steps / 86400.0
     np.testing.assert_array_equal(state.orbit.position, position)
     np.testing.assert_array_equal(state.orbit.velocity, velocity)
 

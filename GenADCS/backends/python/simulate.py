@@ -2,23 +2,28 @@
 
 import math
 from collections.abc import Iterable, Mapping
-from dataclasses import replace
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
+from GenADCS.backends.shared.montecarlo_model import SatelliteWithDipole
+from GenADCS.backends.shared.onboard_inputs import SingleInputs, flight_view
 from GenADCS.backends.shared.preparation import prepare_run, run_options
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult
+from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
 from GenADCS.backends.shared.simulationresult.field_specs import FIELD_SPECS, packed_columns, python_log_flags
 from GenADCS.backends.shared.simulationresult.record import (
+    check_single_biases,
     drop_unrequested_fields,
     record_samples,
     with_actuator_logs,
 )
+from GenADCS.backends.shared.simulationresult.resultsformat import single_results_format
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
 from GenADCS.backends.shared.validation import (
     warn_if_j_gravity_unused,
+    warn_if_mekf_step_unreliable,
 )
 
 from .config import DynamicsConfig
@@ -69,7 +74,7 @@ def _record_sensors(
     reading: np.ndarray | None,
 ) -> dict[str, np.ndarray]:
     """Gather only requested sensor fields, leaving rows between ticks as NaN."""
-    counts, starts = config[-2:]
+    counts, starts = config.counts, config.starts
     sensor_rows: dict[str, np.ndarray] = {}
     for kind, name in enumerate(SENSOR_NAMES):
         start, width = starts[kind], counts[kind]
@@ -116,7 +121,7 @@ def _record_attitude_estimates(
     meta = table.augmented_meta()
     if meta is not None:
         # The augmented state begins after the two 3x3 covariance blocks.
-        offset = 96
+        offset = log_fields.AUGMENTED_START
         columns["estimated_sensor_biases"] = slice(offset, offset + int(meta[0]))
         for name, enabled, first in (
             ("estimated_inertia", meta[1], meta[2]),
@@ -184,10 +189,12 @@ def simulate(
     backend: str = "Python",
     resultsformat: ResultsFormat | None = None,
     seed: int | np.integer = 0,
-    model_satellite: Satellite | None = None,
-    estimator_models: Mapping[object, Satellite | None]
-    | Iterable[tuple[object, Satellite | None]]
+    model_satellite: Satellite | SatelliteWithDipole | None = None,
+    estimator_models: Mapping[object, Satellite | SatelliteWithDipole | None]
+    | Iterable[tuple[object, Satellite | SatelliteWithDipole | None]]
     | None = None,
+    *,
+    onboard_inputs: SingleInputs = None,
 ) -> SimulationResult:
     """Integrate orbit and attitude on the selected backend.
 
@@ -217,7 +224,16 @@ def simulate(
     ``adcs.estimator`` or a mode's ``estimator`` by the object itself; an
     estimator it does not name assumes ``model_satellite``. A ``None`` model
     is the truth satellite. The controllers always assume
-    ``model_satellite``. With neither argument the result is unchanged.
+    ``model_satellite``.
+
+    Pass ``onboard_inputs=OnboardInputs(...)`` to select onboard state
+    sources independently of hardware calibration. Omitting the argument
+    or passing None requests estimated attitude, rate and orbit. Select
+    each ideal signal explicitly, including wheel momentum when required.
+
+    With neither argument every estimator assumes ``satellite`` with zero
+    sensor misalignment and zero sensor bias. Pass
+    ``model_satellite=satellite`` to give the estimators the true values.
     """
     backend, seed = run_options(backend, seed)
     entry_models = prepare_run(
@@ -230,22 +246,16 @@ def simulate(
         model_satellite,
         estimator_models,
     )
-    if model_satellite is satellite:
-        model_satellite = None
     # Forward the resolved pairs. A generator has already been exhausted
     # by validation, and a None entry must still override the default.
-    has_model = model_satellite is not None or any(m is not None for _, m in entry_models)
-    model_kwargs = (
-        {"model_satellite": model_satellite, "estimator_models": entry_models}
-        if has_model
-        else {}
-    )
+    model_kwargs = {"model_satellite": model_satellite, "estimator_models": entry_models}
     if backend == "C":
         from GenADCS.backends.cpp.simulate import simulate as cpp_simulate
 
         return cpp_simulate(
             satellite, environment, dynamics, state, solver,
             backend=backend, resultsformat=resultsformat, seed=seed,
+            onboard_inputs=onboard_inputs,
             **model_kwargs,
         )
     if backend == "Rust":
@@ -254,8 +264,14 @@ def simulate(
         return rust_simulate(
             satellite, environment, dynamics, state, solver,
             backend=backend, resultsformat=resultsformat, seed=seed,
+            onboard_inputs=onboard_inputs,
             **model_kwargs,
         )
+    if model_satellite is satellite:
+        model_satellite = None
+    if model_satellite is None and all(model is None for _, model in entry_models):
+        model_kwargs = {}
+    flight = flight_view(satellite, onboard_inputs)
     separate = isinstance(solver, Solver) and solver.coupled is None
     if separate:
         assert isinstance(solver, Solver)
@@ -283,19 +299,14 @@ def simulate(
             solver = solver.coupled
         dt = solver.propagator.dt
         tf = solver.tf
-    warn_if_simulation_leaves_space_weather(environment, dynamics, state, solver)
+    warn_if_simulation_leaves_space_weather(
+        environment, dynamics, state, solver, satellite=satellite
+    )
     warn_if_j_gravity_unused(environment, dynamics, solver)
-    if resultsformat is None:
-        resultsformat = ResultsFormat()
-    if satellite.adcs.estimator is not None and satellite.adcs.estimator.record:
-        resultsformat = replace(
-            resultsformat, **{name: True for name in satellite.adcs.estimator.record}
-        )
+    warn_if_mekf_step_unreliable(satellite, solver)
+    check_single_biases(resultsformat, satellite, entry_models)
+    resultsformat = single_results_format(resultsformat, satellite)
     orbit_estimator = getattr(satellite.adcs, "orbit_estimator", None)
-    if orbit_estimator is not None and orbit_estimator.record:
-        resultsformat = replace(
-            resultsformat, **{name: True for name in orbit_estimator.record}
-        )
     if isinstance(satellite.adcs.N, bool) or satellite.adcs.N < 1:
         raise ValueError("ADCSSubsystem.N must be a positive integer")
     # Keep the np.uint64 form: plain Python ints >= 2**63 overflow numba's
@@ -308,29 +319,14 @@ def simulate(
     sensor_every = (
         satellite.adcs.N
         if satellite.adcs.sensors
+        or getattr(flight, "_wheel_speed_config", None) is not None
         or satellite.adcs.estimator is not None
         or satellite.adcs.controller is not None
         or satellite.adcs.state_machine is not None
         else 0
     )
-    # RK4 samples sensors directly at completed steps, without storing those
-    # states. DOP853 must stop at sensor boundaries, even between result rows.
-    record_every = (
-        math.gcd(resultsformat.N, sensor_every)
-        if sensor_every
-        and not separate
-        and not isinstance(solver.propagator, CoupledRK4Propagator)
-        else resultsformat.N
-    )
-    # The OBC state machine ticks every obc.N steps, which DOP853 only reaches
-    # if they are stops too. The ADCS state machine ticks with the sensors.
-    if (
-        not separate
-        and not isinstance(solver.propagator, CoupledRK4Propagator)
-        and satellite.obc is not None
-        and satellite.obc.state_machine is not None
-    ):
-        record_every = math.gcd(record_every, satellite.obc.N)
+    # Propagators own their physical clocks. Output stride only selects rows.
+    record_every = requested_format.N
     estimator_flags, ctrl_log_flags = _log_flags(resultsformat, (satellite,))
     if separate:
         assert tf is not None
@@ -341,7 +337,7 @@ def simulate(
             )
         integration = simulate_uncoupled(
             state,
-            satellite,
+            flight,
             environment,
             dynamics,
             dt,
@@ -362,7 +358,7 @@ def simulate(
     else:
         integration = cast(Any, solver).propagator._run(
             state,
-            satellite,
+            flight,
             environment,
             dynamics,
             tf,
@@ -452,7 +448,7 @@ def _log_flags(resultsformat: ResultsFormat, satellites) -> tuple[int, int]:
     """Select the same estimator diagnostics and control logs for both entry points."""
     estimator_flags, ctrl_log_flags = python_log_flags(resultsformat)
     # Validate the full set before any member of a constellation gets its first tick.
-    if estimator_flags & 0x13F0 and any(
+    if estimator_flags & log_fields.KALMAN_ONLY and any(
         isinstance(satellite.adcs.estimator, CustomEstimator) for satellite in satellites
     ):
         raise ValueError("CustomEstimator does not supply Kalman filter diagnostics")

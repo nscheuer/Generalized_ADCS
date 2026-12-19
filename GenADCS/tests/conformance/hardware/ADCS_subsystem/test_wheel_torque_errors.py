@@ -1,6 +1,7 @@
 """Truth wheel torque errors and the filter's assumed command uncertainty."""
 
 from importlib import import_module
+from typing import Any
 
 import numpy as np
 import pytest
@@ -88,7 +89,12 @@ def test_model_has_no_wheel_bias_and_requires_valid_noise(inputs, backend):
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("override", [None, 0.0, 0.03])
 @pytest.mark.parametrize("source", ["truth", "model", "estimator", "fleet"])
-def test_wheel_uncertainty_only_changes_filter_covariance(inputs, backend, override, source):
+def test_wheel_uncertainty_only_changes_filter_covariance(
+    inputs: tuple[g.Environment, g.DynamicsConfig, g.State, g.CoupledSolver],
+    backend: str,
+    override: float | None,
+    source: str,
+):
     # No sensors or commands. A held torque error over one step contributes
     # (sigma * dt / J_bus_zz)^2 to the z rate variance, with J_bus_zz = 1 - 0.01.
     estimator = g.AttitudeMEKF(
@@ -102,14 +108,22 @@ def test_wheel_uncertainty_only_changes_filter_covariance(inputs, backend, overr
         run = g.simulate_constellation(
             truth, env, dyn, [state], solver,
             backend=backend, model_satellites=[model], resultsformat=fmt,
+            onboard_inputs=g.OnboardInputs(wheel_momentum="ideal"),
         )
     else:
-        options = {}
+        options: dict[str, Any] = {}
         if source == "estimator":
             options["estimator_models"] = [(estimator, model)]
         elif source == "model":
             options["model_satellite"] = model
-        run = g.simulate(truth, *inputs, backend=backend, resultsformat=fmt, **options)
+        run = g.simulate(
+            truth,
+            *inputs,
+            backend=backend,
+            resultsformat=fmt,
+            **options,
+            onboard_inputs=g.OnboardInputs(wheel_momentum="ideal"),
+        )
     result = run.satellites["sat_000"]
     default = 0.0 if source == "truth" else 0.02
     sigma = default if override is None else override

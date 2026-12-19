@@ -12,6 +12,7 @@ ends steps within round-off of a stop; those steps must still land on it.
 """
 
 import math
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -60,6 +61,36 @@ def _environment_and_state():
 
 def _geometry():
     return SatelliteGeometry(mass=6.0, inertia=np.diag((0.13, 0.10, 0.05)), panels=[])
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("stride", [1, 10])
+def test_capped_passive_orbit_matches_circular_solution(backend: str, stride: int) -> None:
+    """A coarse output grid must still respect the requested integration cap."""
+    radius = 7.0e6
+    earth = Earth()
+    mean_motion = math.sqrt(earth.gravitational_parameter / radius**3)
+    state = State(
+        AttitudeState(np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3)),
+        OrbitalState.from_cartesian(
+            (radius, 0.0, 0.0), (0.0, radius * mean_motion, 0.0), 2_461_000.5
+        ),
+    )
+    result = simulate(
+        Satellite(_geometry(), ADCSSubsystem()),
+        Environment(planetary_body=earth),
+        DynamicsConfig(forces=[], torques=[]),
+        state,
+        CoupledSolver(CoupledDOP853Propagator(dt=60.0, max_step=60.0), tf=6000.0, progress=False),
+        backend=backend,
+        resultsformat=ResultsFormat(N=stride, satellite_position=True),
+    ).satellites["sat_000"]
+    times = np.arange(0.0, 6001.0, 60.0 * stride)
+    phase = mean_motion * times
+    exact = radius * np.column_stack((np.cos(phase), np.sin(phase), np.zeros_like(phase)))
+    np.testing.assert_array_equal(result.times_s, times)
+    assert result.satellite_position is not None
+    np.testing.assert_allclose(result.satellite_position, exact, rtol=0.0, atol=1e-5)
 
 
 def _gyroscope():
@@ -161,3 +192,56 @@ def test_dop853_obc_timeline_event_fires_on_its_tick(backend):
     # 900.05 s lies between steps 9000 and 9001, so the command fires at step 9001.
     expected = np.where(np.arange(rows) >= 9001, 1.0, 0.0)
     np.testing.assert_array_equal(mode, expected)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("max_step", [None, 60.0, np.inf])
+def test_dense_output_preserves_circular_orbit_and_spin(
+    backend: str, max_step: float | None
+) -> None:
+    # An independent circular orbit and a principal-axis spin check interior
+    # values. Bitwise comparisons separately catch any effect on propagation.
+    env, state = _environment_and_state()
+    dt = 2.0
+
+    def run(n: int):
+        settings: dict[str, float] = {} if max_step is None else {"max_step": max_step}
+        prop = CoupledDOP853Propagator(dt, rtol=1e-11, atol=1e-14, **settings)
+        if max_step is None:
+            assert prop.max_step == dt
+        return simulate(
+            Satellite(_geometry(), ADCSSubsystem()),
+            env,
+            DynamicsConfig(forces=[], torques=[]),
+            state,
+            CoupledSolver(prop, tf=1200.0, progress=False),
+            backend=backend,
+            resultsformat=ResultsFormat(N=n, satellite_position=True, satellite_attitude=True),
+        ).satellites["sat_000"]
+
+    full = run(1)
+    sparse = run(15)
+    np.testing.assert_array_equal(full.times_s, np.arange(601) * dt)
+    np.testing.assert_array_equal(sparse.times_s, full.times_s[::15])
+    for name in ("satellite_position", "satellite_attitude"):
+        np.testing.assert_array_equal(sparse.fields[name], full.fields[name][::15])
+    radius = 6_878_137.0
+    phase = full.times_s * math.sqrt(env.planetary_body.gravitational_parameter / radius**3)
+    exact = radius * np.column_stack((np.cos(phase), np.sin(phase), np.zeros_like(phase)))
+    assert full.satellite_position is not None
+    np.testing.assert_allclose(full.satellite_position, exact, atol=1e-4, rtol=0)
+    q = full.satellite_attitude
+    assert q is not None
+    np.testing.assert_allclose(np.linalg.norm(q, axis=1), 1.0, rtol=0, atol=5e-16)
+    np.testing.assert_allclose(q[:, 0], np.cos(0.5 * RATE * full.times_s), atol=2e-9, rtol=0)
+
+
+def test_decimal_steps_without_a_recording_schedule(propagation_backend: SimpleNamespace) -> None:
+    # integrate() without record_every exposes accepted endpoints directly.
+    # At 0.1 s, a running sum used to produce a 7 ps extra final step and
+    # interpolate most of the regular output even at one row per step.
+    env, state = _environment_and_state()
+    dt = 0.1
+    solver = propagation_backend.propagation.CoupledDOP853Propagator(dt)
+    times, _ = solver.integrate(state, Satellite(_geometry()), env, DynamicsConfig(), tf=200.0)
+    np.testing.assert_array_equal(times, np.arange(2001) * dt)

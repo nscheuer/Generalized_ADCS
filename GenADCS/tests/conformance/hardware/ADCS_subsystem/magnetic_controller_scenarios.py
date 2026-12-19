@@ -5,6 +5,7 @@ from typing import Any
 
 import numpy as np
 
+from GenADCS import OnboardInputs
 from GenADCS import (
     IGRF14,
     ADCSSubsystem,
@@ -34,6 +35,7 @@ from GenADCS.backends.python.hardware import (
     BCross,
     Lovera,
     Wisniewski,
+    WisniewskiPD,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import QuaternionGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
@@ -43,7 +45,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
 
 BACKENDS = ("Python", "C", "Rust")
 SOLVERS = ("rk4", "dop853", "split")
-LAWS = ("bcross", "lovera", "wisniewski")
+LAWS = ("bcross", "lovera", "wisniewski", "wisniewski_pd")
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
 DT = 0.5
 EVERY = 2  # control period in solver steps
@@ -54,13 +56,16 @@ INITIAL_ATTITUDE = np.array([np.cos(0.25), np.sin(0.25) * 0.6, 0.0, np.sin(0.25)
 INITIAL_RATE = (0.02, -0.015, 0.01)
 GOAL = np.array([np.cos(0.1), 0.0, np.sin(0.1), 0.0])
 BCROSS_GAIN = 2.0e-4
-# Lovera divides by |B|^2 and Wisniewski does not, so their gains differ by
+# Lovera divides by |B|^2 and WisniewskiPD does not, so their gains differ by
 # about 1/|B| (|B| is near 4e-5 T) for dipoles of the same size.
 LOVERA_KP = np.diag((2.0e-5, 3.0e-5, 4.0e-5))
 LOVERA_KD = np.diag((4.0e-4, 5.0e-4, 6.0e-4))
 EPSILON = 0.7
-WISNIEWSKI_KP = np.diag((0.2, 0.3, 0.4))
-WISNIEWSKI_KD = np.diag((4.0, 5.0, 6.0))
+WISNIEWSKI_PD_KP = np.diag((0.2, 0.3, 0.4))
+WISNIEWSKI_PD_KD = np.diag((4.0, 5.0, 6.0))
+# Sliding-mode Wisniewski: torque gains in 1/s (lambda_s) and N m (lambda_q).
+WISNIEWSKI_LAMBDA_S = np.array([[0.010, 0.001, 0.0], [0.0, 0.012, 0.0], [0.002, 0.0, 0.015]])
+WISNIEWSKI_LAMBDA_Q = np.diag((2.0e-3, 3.0e-3, 4.0e-3))
 
 
 def _controller(law: str, compensate: bool) -> Any:
@@ -68,7 +73,13 @@ def _controller(law: str, compensate: bool) -> Any:
         return BCross(gain=BCROSS_GAIN)
     if law == "lovera":
         return Lovera(kp=LOVERA_KP, kd=LOVERA_KD, epsilon=EPSILON, gyro_compensation=compensate)
-    return Wisniewski(kp=WISNIEWSKI_KP, kd=WISNIEWSKI_KD, gyro_compensation=compensate)
+    if law == "wisniewski":
+        return Wisniewski(
+            lambda_s=WISNIEWSKI_LAMBDA_S,
+            lambda_q=WISNIEWSKI_LAMBDA_Q,
+            gyro_compensation=compensate,
+        )
+    return WisniewskiPD(kp=WISNIEWSKI_PD_KP, kd=WISNIEWSKI_PD_KD, gyro_compensation=compensate)
 
 
 def _solver(name: str) -> CoupledSolver | Solver:
@@ -146,6 +157,7 @@ def run_magnetic_controller(
                 commanded_magnetic_dipole=True,
                 reference_torque=True,
             ),
+            onboard_inputs=OnboardInputs(attitude="ideal", angular_rate="ideal"),
         )
         .satellites["sat_000"]
         .fields

@@ -1,5 +1,5 @@
 [package]
-name = "adcs-omni-rust-config"
+name = "genadcs-rust-config"
 version.workspace = true
 edition = "2021"
 

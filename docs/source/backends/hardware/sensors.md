@@ -15,10 +15,17 @@ one for each sensor plane (XZ and YZ). Each must satisfy $0 < \theta \le \pi/2$.
 `GNSS` readings feed the {doc}`orbit estimators <orbit_estimator>`; the
 attitude estimators do not use them.
 
-An `Accelerometer` reads the specific force: the acceleration from drag, solar
-radiation pressure, thrust and body-fixed forces divided by the mass. Central,
-zonal and Sun and Moon gravity are not sensed, so a satellite in free fall reads
-zero.
+An `Accelerometer` measures specific force in m/s². Divide the sum of the
+non-gravitational forces (drag, solar radiation pressure, thrust and body-fixed
+forces) by the spacecraft mass. A clean sample in free fall is zero, even with
+zonal gravity and the gravity of the Sun and Moon enabled.
+
+At a plant tick, including time zero, the accelerometer sees the new
+body-fixed disturbance draw held for the step beginning at that tick.
+With `Solver(ignore_thruster_force=True)`, thrust still turns the spacecraft
+but contributes no translational acceleration to the orbit or accelerometer.
+The reading models specific force at the centre of mass. A mounting offset
+does not add centripetal or tangential acceleration.
 
 `simulate()` accepts the built-in sensor classes of any backend and copies
 their settings once at the start. A subclass is rejected, because its methods
@@ -58,14 +65,18 @@ Rust backends.
 Sensor classes and `simulate()` manage their own draws. When calling the
 Rust measurement kernels through Python, pass `noise_draw` whenever
 `with_noise=True`. The draw contains independent standard normal samples.
-Use a scalar for a coarse Sun sensor, two components for a fine Sun or
+Use a scalar or a one-element array for a coarse Sun sensor, two components for a fine Sun or
 Earth sensor, three for a gyroscope, accelerometer, magnetometer or star
 tracker, and six for GNSS. The rotation-noise quaternion helper always
 requires a three-component draw. A missing required draw raises `ValueError`.
 
-For the Python kernels, always supply a draw to avoid repeating a fixed
-sample. The C++ vector and rate kernels skip the noise term when given a
-null draw pointer.
+The Python kernels also require a draw for each noisy measurement. Use a
+one-element array for the coarse Sun sensor and the vector sizes above for
+the other sensors. A missing draw raises `ValueError`. In native C++, the
+vector, rate, acceleration and fine-direction kernels throw
+`std::invalid_argument` if noise is enabled with a null draw pointer.
+For a clean reading, set `with_noise=False` and omit the draw or pass
+a null pointer in C++.
 
 ### Migrating native Rust calls
 
@@ -114,11 +125,26 @@ fine Sun sensor, fine Earth sensor, GNSS and accelerometer, in that order.
 This changes seeded standalone draws. In `simulate()` the run seed,
 subsystem tick and sensor list position still select each draw.
 
+## Coarse Sun sensor acceptance
+
+The half-angle limits light reaching the photodiode. For example, at 60°
+incidence a sensor with unit sensitivity receives 0.5 through a 75° cone
+and zero through a 30° cone. Direct sunlight and reflected light from
+Earth are checked separately against the same cone. Bias, noise and
+output clipping still apply to a shaded diode. Eclipse and disabled
+sensor handling are unchanged.
+
+The estimators apply the cone to their predicted direct signal. At a
+sharp optical boundary, a local derivative cannot represent a jump in
+brightness. Check acquisition with realistic pointing uncertainty when
+using a narrow baffle.
+
 ## Earthshine on coarse Sun sensors
 
 A photodiode cannot tell direct sunlight from sunlight reflected off the
 Earth. `CoarseSunSensor(..., albedo=0.3)` adds this earthshine to the
-reading, in all three backends:
+reading in all three backends. Outside the cone, the contribution from
+nadir is zero. When nadir lies inside the cone, the contribution is
 
 $$y_\oplus = k\, a \left(\frac{R_\oplus}{|\mathbf{r}|}\right)^2
 \max(\hat{\mathbf{r}}\cdot\hat{\mathbf{s}}_\oplus, 0)\,
@@ -134,14 +160,13 @@ at the sub-satellite point, so the term is zero over the night side.
 - The term is added before bias, noise and saturation. The scale-factor error
   scales it too. In eclipse the reading stays `NaN`. It draws no random
   numbers, so seeded runs keep their noise.
-- `simulate()` adds it to the truth readings only. The filters predict the
-  plain cosine law, so earthshine is an unmodelled error for them.
+- `simulate()` adds it to the truth readings only. The filters predict only
+  direct sunlight admitted by the cone, so earthshine is an unmodelled
+  error for them.
 - The measurement and Jacobian methods take an optional `position`
   (satellite, inertial, m). Then `sun_inertial` must be the satellite-to-Sun
   vector in metres. `earthshine_measurement(sun, attitude, position)` gives
   the term alone. In Rust these are the `*_at` methods.
-- With an albedo, the C++ sampler gates the sensor on illumination only, as
-  Python and Rust do. Without one it keeps its field-of-view gate.
 
 The model is GenADCS 0.2.2's `SunSensorWithEarthshine`: the Earth is one
 Lambertian point at the sub-satellite point. It leaves out the integration
@@ -317,7 +342,7 @@ the Moon disc (`moon` is the Moon relative to the spacecraft, in metres).
 .. describe:: struct StarCatalogue
 
    Star directions and magnitudes; reads the bundled CDS V/50 file natively
-   (crate ``adcs-omni-rust-star-catalogue``).
+   (crate ``genadcs-rust-star-catalogue``).
 
 .. describe:: struct CoarseSunSensor
 

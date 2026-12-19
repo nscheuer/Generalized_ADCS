@@ -27,6 +27,7 @@ from .ADCS_subsystem import (
     NoDesaturation as NoDesaturation,
     Passthrough as Passthrough,
     Wisniewski as Wisniewski,
+    WisniewskiPD as WisniewskiPD,
 )
 from .ADCS_subsystem import (
     CustomEstimator as CustomEstimator,
@@ -37,6 +38,7 @@ from .ADCS_subsystem import (
 )
 from .ADCS_subsystem import (
     ReactionWheel as ReactionWheel,
+    WheelSpeedSensor as WheelSpeedSensor,
     Thruster as Thruster,
 )
 from .OBC_subsystem import (
@@ -64,6 +66,7 @@ from .OBC_subsystem import (
     MissionTimeAfter as MissionTimeAfter,
     Mode as Mode,
     Not as Not,
+    Unavailable as Unavailable,
     OBCSubsystem as OBCSubsystem,
     Or as Or,
     RateAbove as RateAbove,

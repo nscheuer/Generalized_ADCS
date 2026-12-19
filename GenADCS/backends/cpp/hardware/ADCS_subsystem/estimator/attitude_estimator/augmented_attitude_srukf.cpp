@@ -62,7 +62,7 @@ Eigen::MatrixXd qr_lower_triangular_dyn(const Eigen::MatrixXd &compound) {
 }
 
 Eigen::MatrixXd sensor_noise_sqrt_dyn(const Sensor &sensor, int meas_width) {
-  if (sensor.code == 3) {
+  if (sensor.code == SENSOR_COARSE_SUN_SENSOR) {
     Eigen::MatrixXd s_r(1, 1);
     s_r(0, 0) = std::abs(sensor.noise_std);
     return s_r;
@@ -70,15 +70,14 @@ Eigen::MatrixXd sensor_noise_sqrt_dyn(const Sensor &sensor, int meas_width) {
   return sensor.noise_cholesky.topLeftCorner(meas_width, meas_width);
 }
 
-void predict_sqrt_augmented(
-    Q &q, Eigen::Vector3d &w, Eigen::VectorXd &aug_state,
-    Eigen::MatrixXd &s_mat, const Eigen::Matrix3d &acceleration_psd,
-    const Eigen::VectorXd &aug_psd, const std::array<Eigen::Index, 8> &aug_meta,
-    const Eigen::Matrix3d &nominal_inertia,
-    const Eigen::Vector3d &applied_torque,
-    const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
-    double dt, double alpha, double beta, double kappa,
-    AugmentedProcess *process = nullptr) {
+void predict_sqrt_augmented(Q &q, Eigen::Vector3d &w, Eigen::VectorXd &aug_state,
+                            Eigen::MatrixXd &s_mat, const Eigen::Matrix3d &acceleration_psd,
+                            const Eigen::VectorXd &aug_psd, const AugmentedLayout &aug_meta,
+                            const Eigen::Matrix3d &nominal_inertia,
+                            const Eigen::Vector3d &applied_torque,
+                            const Eigen::Vector3d &wheel_momentum,
+                            const Eigen::Vector3d &mag_field_i, double dt, double alpha,
+                            double beta, double kappa, AugmentedProcess *process = nullptr) {
   if (!std::isfinite(dt) || dt < 0.0) {
     throw std::invalid_argument("dt must be nonnegative");
   }
@@ -128,13 +127,12 @@ void predict_sqrt_augmented(
   s_mat = std::move(s_pred);
 }
 
-void correct_srukf_augmented(
-    Q &q, Eigen::Vector3d &w, Eigen::VectorXd &aug_state,
-    Eigen::MatrixXd &s_mat, const Eigen::MatrixXd &dx_pts,
-    const Eigen::MatrixXd &dz_pts, const Eigen::VectorXd &w_c,
-    const Eigen::MatrixXd &s_r, const Eigen::VectorXd &residual,
-    const std::array<Eigen::Index, 8> &aug_meta,
-    detail::UnscentedMeasurement *measurement) {
+void correct_srukf_augmented(Q &q, Eigen::Vector3d &w, Eigen::VectorXd &aug_state,
+                             Eigen::MatrixXd &s_mat, const Eigen::MatrixXd &dx_pts,
+                             const Eigen::MatrixXd &dz_pts, const Eigen::VectorXd &w_c,
+                             const Eigen::MatrixXd &s_r, const Eigen::VectorXd &residual,
+                             const AugmentedLayout &aug_meta,
+                             detail::UnscentedMeasurement *measurement) {
   const Eigen::Index count = dz_pts.rows();
   const Eigen::Index m = dz_pts.cols();
   const Eigen::Index n_total = s_mat.rows();
@@ -339,15 +337,13 @@ AugmentedConfig AugmentedAttitudeSRUKF::build_augmented_config(
 }
 
 AugmentedState AugmentedAttitudeSRUKF::predict_augmented_srukf(
-    const Eigen::Vector4d &q_in, const Eigen::Vector3d &w_in,
-    const Eigen::VectorXd &aug_in, const Eigen::MatrixXd &p_in,
-    const Eigen::Matrix3d &acceleration_psd, const Eigen::VectorXd &aug_psd,
-    const std::array<Eigen::Index, 8> &aug_meta,
-    const Eigen::Matrix3d &nominal_inertia,
-    const Eigen::Vector3d &applied_torque,
-    const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
-    double dt, double alpha, double beta, std::optional<double> kappa_in,
-    AugmentedProcess *process) {
+    const Eigen::Vector4d &q_in, const Eigen::Vector3d &w_in, const Eigen::VectorXd &aug_in,
+    const Eigen::MatrixXd &p_in, const Eigen::Matrix3d &acceleration_psd,
+    const Eigen::VectorXd &aug_psd, const AugmentedLayout &aug_meta,
+    const Eigen::Matrix3d &nominal_inertia, const Eigen::Vector3d &applied_torque,
+    const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i, double dt,
+    double alpha, double beta, std::optional<double> kappa_in, AugmentedProcess *process) {
+  require_nonzero_quaternion(q_in);
   const double kappa = detail::resolve_kappa(kappa_in, p_in.rows());
   detail::validate_augmented_predict_inputs(
       q_in, w_in, aug_in, p_in, acceleration_psd, aug_psd, aug_meta,
@@ -371,18 +367,17 @@ AugmentedState AugmentedAttitudeSRUKF::predict_augmented_srukf(
 }
 
 namespace {
-AugmentedState step_impl(
-    const Eigen::Vector4d &q_in, const Eigen::Vector3d &w_in,
-    const Eigen::VectorXd &aug_in, const Eigen::MatrixXd &p_in,
-    const Eigen::Matrix3d &acceleration_psd, const Eigen::VectorXd &aug_psd,
-    const std::array<Eigen::Index, 8> &aug_meta,
-    const Eigen::Matrix<Eigen::Index, Eigen::Dynamic, 2> &sensor_bias_map,
-    const Eigen::Matrix3d &nominal_inertia,
-    const Eigen::Vector3d &applied_torque,
-    const Eigen::Vector3d &wheel_momentum, double dt,
-    const Eigen::VectorXd &readings, const std::vector<Sensor> &sensors,
-    const Eigen::Vector3d *mag_field_i_override, double alpha, double beta,
-    std::optional<double> kappa_in, const detail::AugmentedDiagnostics *log) {
+AugmentedState step_impl(const Eigen::Vector4d &q_in, const Eigen::Vector3d &w_in,
+                         const Eigen::VectorXd &aug_in, const Eigen::MatrixXd &p_in,
+                         const Eigen::Matrix3d &acceleration_psd, const Eigen::VectorXd &aug_psd,
+                         const AugmentedLayout &aug_meta,
+                         const Eigen::Matrix<Eigen::Index, Eigen::Dynamic, 2> &sensor_bias_map,
+                         const Eigen::Matrix3d &nominal_inertia,
+                         const Eigen::Vector3d &applied_torque,
+                         const Eigen::Vector3d &wheel_momentum, double dt,
+                         const Eigen::VectorXd &readings, const std::vector<Sensor> &sensors,
+                         const Eigen::Vector3d *mag_field_i_override, double alpha, double beta,
+                         std::optional<double> kappa_in, const detail::AugmentedDiagnostics *log) {
   const double kappa = detail::resolve_kappa(kappa_in, p_in.rows());
   detail::validate_augmented_predict_inputs(
       q_in, w_in, aug_in, p_in, acceleration_psd, aug_psd, aug_meta,
@@ -395,7 +390,7 @@ AugmentedState step_impl(
     mag_field_i = *mag_field_i_override;
   } else {
     for (const auto &s : sensors) {
-      if (s.code == 1) {
+      if (s.code == SENSOR_MAGNETOMETER) {
         mag_field_i = s.reference;
         break;
       }
@@ -415,16 +410,15 @@ AugmentedState step_impl(
   for (Eigen::Index i = 0; i < n_sensors; ++i) {
     const Sensor &sensor = sensors[static_cast<std::size_t>(i)];
     const int kind = sensor.code;
-    if (!sensor.enabled || kind < 0 || kind > 5) {
+    if (!sensor.enabled || kind < SENSOR_GYROSCOPE || kind > SENSOR_FINE_EARTH_SENSOR) {
       continue;
     }
-    const int obs_width =
-        kind == 2 ? 4 : ((kind == 0 || kind == 1) ? 3 : (kind == 3 ? 1 : 2));
+    const int obs_width = sensor_width(kind);
     if (sensor.offset < 0 || sensor.offset + obs_width > readings.size()) {
       throw std::invalid_argument("sensor reading offset is out of range");
     }
     const Eigen::VectorXd observed = readings.segment(sensor.offset, obs_width);
-    if (sensor.code == 2 && (observed.array() == 0.0).all()) {
+    if (sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER && (observed.array() == 0.0).all()) {
       continue;
     }
     if (!observed.allFinite()) {
@@ -432,10 +426,11 @@ AugmentedState step_impl(
     }
 
     Sensor local_sensor = sensor;
-    if (kind == 1 && mag_field_i_override != nullptr) {
+    if (kind == SENSOR_MAGNETOMETER && mag_field_i_override != nullptr) {
       local_sensor.reference = *mag_field_i_override;
     }
-    if ((kind == 1 || kind == 3 || kind == 4 || kind == 5) &&
+    if ((kind == SENSOR_MAGNETOMETER || kind == SENSOR_COARSE_SUN_SENSOR ||
+         kind == SENSOR_FINE_SUN_SENSOR || kind == SENSOR_FINE_EARTH_SENSOR) &&
         !local_sensor.reference.allFinite()) {
       report_skipped(sensor, "augmented SRUKF sensor " + std::to_string(i),
                      "predicted measurement is not finite");
@@ -452,14 +447,14 @@ AugmentedState step_impl(
     const Eigen::MatrixXd dx_pts = detail::state_deviations_augmented(
         q_pts, w_pts, aug_pts, q, w, aug_state);
 
-    const int meas_width =
-        (kind == 0 || kind == 1 || kind == 2) ? 3 : obs_width;
+    const int meas_width = sensor_residual_width(kind);
     Eigen::MatrixXd s_r = sensor_noise_sqrt_dyn(sensor, meas_width);
 
+    const bool saturated = saturated_vector(sensor, observed);
     Eigen::MatrixXd dz_pts(count, meas_width);
     Eigen::VectorXd residual(meas_width);
 
-    if (kind == 0) {
+    if (kind == SENSOR_GYROSCOPE) {
       const Q mount_q = (detail::quat(sensor.misalignment) *
                          detail::quat(sensor.orientation))
                             .normalized();
@@ -478,7 +473,7 @@ AugmentedState step_impl(
       for (int j = 0; j < 3; ++j) {
         residual[j] = observed[j] - z_mean[j];
       }
-    } else if (kind == 2) {
+    } else if (kind == SENSOR_AUTONOMOUS_STAR_TRACKER) {
       const Q mount_q = (detail::quat(sensor.misalignment) *
                          detail::quat(sensor.orientation))
                             .normalized();
@@ -512,8 +507,8 @@ AugmentedState step_impl(
                       aug_pts.row(k).segment(b_off, meas_width).transpose())
                 : Eigen::VectorXd::Zero(meas_width);
         const Eigen::VectorXd z_k = detail::direction_prediction_aug(
-            local_sensor, detail::vec(q_pts[static_cast<std::size_t>(k)]), b_k,
-            use_override);
+            local_sensor, detail::vec(q_pts[static_cast<std::size_t>(k)]), b_k, use_override,
+            !latent_field(sensor));
         if (!z_k.allFinite()) {
           all_finite = false;
           break;
@@ -525,7 +520,7 @@ AugmentedState step_impl(
                        "predicted measurement is not finite");
         continue;
       }
-      if (kind == 4 || kind == 5) {
+      if (kind == SENSOR_FINE_SUN_SENSOR || kind == SENSOR_FINE_EARTH_SENSOR) {
         Eigen::VectorXd z_mean(meas_width);
         for (int c = 0; c < meas_width; ++c) {
           z_mean[c] = circular_mean(
@@ -552,6 +547,12 @@ AugmentedState step_impl(
     }
 
     detail::UnscentedMeasurement measurement;
+    SaturationAdjustment adjustment;
+    if (saturated) {
+      adjustment = condition_sigma(sensor, observed, w_c, dz_pts, residual, s_r, true);
+      if (!adjustment.any())
+        continue;
+    }
     try {
       correct_srukf_augmented(q, w, aug_state, s_mat, dx_pts, dz_pts, w_c, s_r,
                               residual, aug_meta, log ? &measurement : nullptr);
@@ -562,10 +563,9 @@ AugmentedState step_impl(
       continue;
     }
     if (log) {
-      const Eigen::Index b_off =
-          i < sensor_bias_map.rows() ? sensor_bias_map(i, 0) : -1;
-      measurement.record(*log, local_sensor, observed, residual,
-                         detail::vec(q), w, aug_state, b_off, true);
+      const Eigen::Index b_off = i < sensor_bias_map.rows() ? sensor_bias_map(i, 0) : -1;
+      measurement.record(*log, local_sensor, observed, residual, detail::vec(q), w, aug_state,
+                         b_off, true, adjustment);
     }
   }
 
@@ -577,10 +577,9 @@ AugmentedState step_impl(
 } // namespace
 
 AugmentedState AugmentedAttitudeSRUKF::step_augmented_srukf(
-    const Eigen::Vector4d &q_in, const Eigen::Vector3d &w_in,
-    const Eigen::VectorXd &aug_in, const Eigen::MatrixXd &p_in,
-    const Eigen::Matrix3d &acceleration_psd, const Eigen::VectorXd &aug_psd,
-    const std::array<Eigen::Index, 8> &aug_meta,
+    const Eigen::Vector4d &q_in, const Eigen::Vector3d &w_in, const Eigen::VectorXd &aug_in,
+    const Eigen::MatrixXd &p_in, const Eigen::Matrix3d &acceleration_psd,
+    const Eigen::VectorXd &aug_psd, const AugmentedLayout &aug_meta,
     const Eigen::Matrix<Eigen::Index, Eigen::Dynamic, 2> &sensor_bias_map,
     const Eigen::Matrix3d &nominal_inertia,
     const Eigen::Vector3d &applied_torque,
@@ -588,6 +587,7 @@ AugmentedState AugmentedAttitudeSRUKF::step_augmented_srukf(
     const Eigen::VectorXd &readings, const std::vector<Sensor> &sensors,
     const Eigen::Vector3d *mag_field_i_override, double alpha, double beta,
     std::optional<double> kappa) {
+  require_nonzero_quaternion(q_in);
   return step_impl(q_in, w_in, aug_in, p_in, acceleration_psd, aug_psd,
                    aug_meta, sensor_bias_map, nominal_inertia, applied_torque,
                    wheel_momentum, dt, readings, sensors, mag_field_i_override,
@@ -635,10 +635,10 @@ AugmentedAttitudeSRUKF::sample_augmented_srukf(
   const AugmentedConfig config =
       estimator.build_augmented_config(sensors, satellite_inertia);
   const State base_state = estimator.prepare();
-  auto output = allocate_samples(times.size(), fields, config.aug_meta[0],
-                                 base_state.covariance.size());
-  AugmentedState current{base_state.quaternion, base_state.rate,
-                         config.aug_state, base_state.covariance};
+  auto output =
+      allocate_samples(times.size(), fields, config.aug_meta.n_bias, base_state.covariance.size());
+  AugmentedState current{base_state.quaternion, base_state.rate, config.aug_state,
+                         base_state.covariance};
   double previous = 0.0;
   std::vector<Sensor> local_sensors = sensors;
   for (Eigen::Index row = 0; row < times.size(); ++row) {
@@ -663,13 +663,13 @@ AugmentedAttitudeSRUKF::sample_augmented_srukf(
     if (mag_fields_i.rows() == times.size() && mag_fields_i.cols() == 3) {
       mag = mag_fields_i.row(row).transpose();
       for (auto &s : local_sensors) {
-        if (s.code == 1) {
+        if (s.code == SENSOR_MAGNETOMETER) {
           s.reference = mag;
         }
       }
     } else {
       for (const auto &s : local_sensors) {
-        if (s.code == 1) {
+        if (s.code == SENSOR_MAGNETOMETER) {
           mag = s.reference;
           break;
         }

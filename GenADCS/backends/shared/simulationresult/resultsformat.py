@@ -13,8 +13,11 @@ class ResultsFormat:
 
     Each Boolean option selects the field of the same name. By default
     the simulation records attitude, body rate and wheel momenta. The
-    positive integer ``N`` sets the spacing in full solver steps, starting
-    at zero. Sensor sampling follows the independent ``ADCSSubsystem.N``.
+    positive integer ``N`` sets the spacing to ``N * dt`` seconds from time
+    zero. Sensor sampling follows the independent ``ADCSSubsystem.N``.
+    Coupled DOP853 interpolates output inside accepted steps. Changing
+    ``N`` alone leaves the integration steps and control schedule unchanged.
+    Set the propagator's ``max_step`` to limit the internal step size.
 
     Force fields are in newtons in the inertial (GCRS) frame. Torque fields are
     in newton metres in the body frame, about the centre of mass. Each
@@ -24,8 +27,7 @@ class ResultsFormat:
     * ``environmental_force`` = the perturbing forces only: ``J2_force`` ...
       ``J6_force`` + ``lunisolar_force`` + ``aerodynamic_force``
       + ``solar_radiation_force`` + ``body_fixed_force``. Central gravity is
-      left out: in low Earth orbit it is about four orders of magnitude
-      larger than the rest, so a sum that included it would show gravity alone;
+      recorded separately in ``gravity_force``.
     * ``AOCS_force`` = ``thruster_force``;
     * ``total_force`` = ``gravity_force`` + ``environmental_force``
       + ``AOCS_force``. When the solver integrates the orbit from these forces,
@@ -41,7 +43,9 @@ class ResultsFormat:
     * ``total_torque`` = ``environmental_torque`` + ``AOCS_torque``. Central
       gravity exerts no torque, so the torque sums have no such split.
 
-    ``thruster_enabled`` has one column per thruster (1 firing, 0 off).
+    ``thruster_enabled`` has one column per thruster (1 enabled, 0 disabled).
+    An enabled thruster can produce zero thrust if its bias cancels the
+    nominal thrust.
     """
 
     #: Read-only descriptions shared by every backend. Not a constructor option.
@@ -135,6 +139,8 @@ class ResultsFormat:
     AOCS_force: bool = False
     AOCS_torque: bool = False
     skipped_measurements: bool = False
+    sensor_biases: bool = False
+    wheel_speed_reading: bool = False
 
     def __post_init__(self) -> None:
         if isinstance(self.N, bool) or not isinstance(self.N, int) or self.N < 1:
@@ -180,3 +186,8 @@ def with_orbit_record(resultsformat: ResultsFormat, satellite: Any) -> ResultsFo
     if estimator is None or not estimator.record:
         return resultsformat
     return replace(resultsformat, **{name: True for name in estimator.record})
+
+
+def single_results_format(resultsformat: ResultsFormat | None, satellite: Any) -> ResultsFormat:
+    """Include the same mode, subsystem and orbit requests as a one-member fleet."""
+    return with_orbit_record(fleet_results_format(resultsformat, (satellite,)), satellite)

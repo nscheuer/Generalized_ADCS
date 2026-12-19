@@ -15,27 +15,25 @@ using omni::hardware::sensors::AutonomousStarTracker;
                                std::to_string(__LINE__) + " failed: " #c);     \
   } while (false)
 namespace {
-const AutonomousStarTracker::Q id{{1, 0, 0, 0}};
-AutonomousStarTracker make(AutonomousStarTracker::M noise = {{{1e-8, 0, 0},
-                                                              {0, 1e-8, 0},
-                                                              {0, 0, 1e-8}}},
-                           AutonomousStarTracker::Q o = id,
-                           AutonomousStarTracker::Q m = id) {
+const AutonomousStarTracker::QuatArray id{{1, 0, 0, 0}};
+AutonomousStarTracker
+make(AutonomousStarTracker::M noise = {{{1e-8, 0, 0}, {0, 1e-8, 0}, {0, 0, 1e-8}}},
+     AutonomousStarTracker::QuatArray o = id, AutonomousStarTracker::QuatArray m = id) {
   return {{{0, 0, 0}}, o, m, 1., noise, {{0, 0, 0}}};
 }
-AutonomousStarTracker::Q axis(AutonomousStarTracker::V v, double a) {
+AutonomousStarTracker::QuatArray axis(AutonomousStarTracker::V v, double a) {
   double n = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
   return {{std::cos(a / 2), std::sin(a / 2) * v[0] / n,
            std::sin(a / 2) * v[1] / n, std::sin(a / 2) * v[2] / n}};
 }
-AutonomousStarTracker::Q product(const AutonomousStarTracker::Q &a,
-                                 const AutonomousStarTracker::Q &b) {
+AutonomousStarTracker::QuatArray product(const AutonomousStarTracker::QuatArray &a,
+                                         const AutonomousStarTracker::QuatArray &b) {
   return {{a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
            a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
            a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
            a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0]}};
 }
-AutonomousStarTracker::M rotation(const AutonomousStarTracker::Q &q) {
+AutonomousStarTracker::M rotation(const AutonomousStarTracker::QuatArray &q) {
   const auto [w, x, y, z] = q;
   return {
       {{1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)},
@@ -94,7 +92,7 @@ void earth_limb_availability() {
             .earth_limb_margin == 0.);
   // Outside the 20 degree cone but inside the 68 degree disk at 500 km.
   CHECK(!limb.availability(id, near));
-  CHECK(limb.availability(AutonomousStarTracker::Q{{0, 1, 0, 0}}, near));
+  CHECK(limb.availability(AutonomousStarTracker::QuatArray{{0, 1, 0, 0}}, near));
   CHECK(limb.availability(id, far, direction(21)));
   CHECK(!limb.availability(id, far, direction(19)));
 

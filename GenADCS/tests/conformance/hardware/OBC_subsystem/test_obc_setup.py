@@ -14,7 +14,7 @@ import random
 import numpy as np
 import pytest
 
-from GenADCS import DynamicsConfig, ResultsFormat, simulate
+from GenADCS import DynamicsConfig, OnboardInputs, ResultsFormat, simulate
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import QuaternionGoal
 from GenADCS.backends.python.hardware.OBC_subsystem import (
     ACEMonitor,
@@ -146,9 +146,10 @@ def _obc(seed: int) -> OBCSubsystem:
             for _ in range(rng.randint(0, 3))
         ]
 
+    pointing_modes = ("a", "x") if any("x" in subs for subs in submodes.values()) else ("a",)
     monitors = (
         AngularRateMonitor(0.2, name="rate"),
-        ACEMonitor(0.15, name="pointing", duration=1.2, modes=("a", "x")),
+        ACEMonitor(0.15, name="pointing", duration=1.2, modes=pointing_modes),
         WheelSaturationMonitor(0.9, name="wheels", target_mode=rng.choice(targets)),
         ACEMonitor(0.3, name="lost", duration=2.1, target_mode=rng.choice(targets)),
     )
@@ -165,6 +166,7 @@ def _run(seed: int, backend: str) -> dict[str, np.ndarray]:
         _state(q=(0.995, 0.05, -0.08, 0.03), w=(0.01, -0.02, 0.005)),
         _solver("rk4", _TF),
         backend=backend,
+        onboard_inputs=OnboardInputs(orbit="ideal", wheel_momentum="ideal", on_missing="inhibit"),
         seed=7,
         resultsformat=ResultsFormat(**{name: True for name in _FIELDS}),
     ).satellites["sat_000"]

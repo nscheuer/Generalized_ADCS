@@ -7,10 +7,13 @@ of the rerun must have exactly the same bytes. No other backend is involved.
 from __future__ import annotations
 
 from dataclasses import dataclass, fields
+from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS.backends.shared.simulationresult import SimulationResult
 from GenADCS.backends.shared.simulationresult.configuration import ConfigurationWarning, NotStoredError, tree
 
@@ -52,8 +55,18 @@ def test_inputs_equal_the_originals_field_by_field(api, case, tmp_path) -> None:
     sat, env, dynamics, state, solver, results = RUNS[case](api)
     original = api.simulate(sat, env, dynamics, state, solver, backend=api.backend, resultsformat=results, seed=3)
     inputs = SimulationResult.load(original.save(tmp_path / "result.h5")).to_inputs()
-    assert set(inputs) == {"satellite", "environment", "dynamics", "state", "solver", "backend", "resultsformat",
-                           "seed"}
+    assert set(inputs) == {
+        "satellite",
+        "environment",
+        "dynamics",
+        "state",
+        "solver",
+        "backend",
+        "resultsformat",
+        "seed",
+        "onboard_inputs",
+    }
+    assert inputs["onboard_inputs"] == OnboardInputs()
     assert inputs["backend"] == api.backend and inputs["seed"] == 3 and inputs["resultsformat"] == results
     # The state and satellite are compared with fresh ones: the run advanced the originals.
     fresh = RUNS[case](api)
@@ -95,9 +108,52 @@ def test_constellation_rerun_is_bit_identical(api, tmp_path) -> None:
     assert original.configuration["constellation"] is True
     assert len(original.configuration["states"]) == 2 and len(original.configuration["dynamics"]) == 1
     loaded = SimulationResult.load(original.save(tmp_path / "constellation.h5"))
-    assert set(loaded.to_inputs()) == {"satellites", "environment", "dynamics", "states", "solver", "backend",
-                                       "resultsformat", "seed"}
+    assert set(loaded.to_inputs()) == {
+        "satellites",
+        "environment",
+        "dynamics",
+        "states",
+        "solver",
+        "backend",
+        "resultsformat",
+        "seed",
+        "onboard_inputs",
+    }
+    assert loaded.to_inputs()["onboard_inputs"] == OnboardInputs()
     assert_identical(original, loaded.rerun())
+
+
+def test_empty_estimator_models_replay_like_omission(api: SimpleNamespace) -> None:
+    run = api.simulate(*split_run(api)[:5], backend=api.backend, estimator_models={})
+    assert run.rerunnable
+    assert_identical(run, run.rerun())
+
+
+@pytest.mark.parametrize("one_shot", [False, True])
+def test_repeated_plant_models_follow_their_own_member(
+    api: SimpleNamespace, tmp_path: Path, one_shot: bool
+) -> None:
+    plant, env, dynamics, state, solver = rk4_run(api)[:5]
+    twin = satellite(api)
+    states = [state, cartesian_state(api, offset=1e3), cartesian_state(api, offset=2e3)]
+    models = [plant, plant, None]
+    run = api.simulate_constellation(
+        [plant, plant, twin],
+        env,
+        dynamics,
+        states,
+        solver,
+        backend=api.backend,
+        resultsformat=api.ResultsFormat(satellite_position=True),
+        model_satellites=iter(models) if one_shot else models,
+    )
+    loaded = SimulationResult.load(run.save(tmp_path / "members.h5"))
+    assert_identical(run, loaded.rerun())
+    data = loaded.to_inputs()
+    first, second, third = data["model_satellites"]
+    assert first is data["satellites"][0]
+    assert second is data["satellites"][1]
+    assert third is None
 
 
 def test_one_satellite_for_every_state_is_passed_as_one_again(api) -> None:
@@ -112,7 +168,7 @@ def test_one_satellite_for_every_state_is_passed_as_one_again(api) -> None:
     assert_identical(original, original.rerun())
 
 
-def _plain_filter_run(api, kind, **options):
+def _plain_filter_run(api: SimpleNamespace, kind: str, **options: object) -> SimulationResult:
     estimators = module_of(api, "hardware.ADCS_subsystem.estimator.attitude_estimator")
     sat = satellite(api, sensors=False)
     cov = np.eye(7 if kind == "AttitudeEKF" else 6) * 1e-5
@@ -120,8 +176,17 @@ def _plain_filter_run(api, kind, **options):
     solver = api.solver.CoupledSolver(api.propagation.CoupledRK4Propagator(0.25), tf=0.5, progress=False)
     results = api.ResultsFormat(estimated_attitude=True, estimated_rate=True, estimated_covariance=True)
     env = api.env.Environment(magnetic_field=api.env.IGRF14())
-    return api.simulate(sat, env, api.config.DynamicsConfig(), cartesian_state(api), solver,
-                        backend=api.backend, resultsformat=results, seed=101)
+    return api.simulate(
+        sat,
+        env,
+        api.config.DynamicsConfig(),
+        cartesian_state(api),
+        solver,
+        backend=api.backend,
+        resultsformat=results,
+        seed=101,
+        onboard_inputs=OnboardInputs(orbit="ideal", wheel_momentum="ideal"),
+    )
 
 
 @pytest.mark.parametrize("kind", ("AttitudeMEKF", "AttitudeEKF", "AttitudeSequentialUKF",
@@ -313,7 +378,18 @@ def test_custom_controller_law_is_not_stored_and_must_be_attached_again(tmp_path
     law = controllers.CustomController.from_python(_law, params=[0.25], state_size=2)
     sat.adcs.controller = law
     results = results_format(api, commanded_wheel_torque=True)
-    original = api.simulate(sat, env, dynamics, state, solver, backend="Python", resultsformat=results)
+    original = api.simulate(
+        sat,
+        env,
+        dynamics,
+        state,
+        solver,
+        backend="Python",
+        resultsformat=results,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
+    )
     assert original.satellites["sat_000"].commanded_wheel_torque[-1, 0] == 1e-4
     assert not original.rerunnable and "CustomController" in original.configuration["reason"]
     loaded = SimulationResult.load(original.save(tmp_path / "law.h5"))
@@ -346,6 +422,49 @@ def test_unexpected_recording_error_warns_and_is_kept_as_the_reason(api, monkeyp
         result.rerun()
 
 
+def test_unrecordable_model_does_not_replay_with_the_plant(tmp_path: Path) -> None:
+    api = load_backend("python")
+
+    class CustomGeometry(api.hardware.SatelliteGeometry):
+        pass
+
+    model = satellite(api, sensors=False)
+    model.geometry = CustomGeometry(4.0, np.eye(3))
+    result = api.simulate(*split_run(api)[:5], model_satellite=model)
+    loaded = SimulationResult.load(result.save(tmp_path / "unrecordable.h5"))
+    assert not loaded.rerunnable
+    with pytest.raises(NotStoredError, match="model satellite.*CustomGeometry"):
+        loaded.rerun()
+
+
+def test_incomplete_model_block_cannot_replay_as_the_plant(api: SimpleNamespace) -> None:
+    model = satellite(api, sensors=False)
+    run = api.simulate(*split_run(api)[:5], backend=api.backend, model_satellite=model)
+    assert run.configuration["version"] == 4
+    del run.configuration["estimator_models"]
+    with pytest.raises(NotStoredError, match="estimator model"):
+        run.rerun()
+
+
+def test_model_dipole_survives_replay(api: SimpleNamespace, tmp_path: Path) -> None:
+    from GenADCS.backends.shared.montecarlo_model import with_model_dipole
+
+    plant = satellite(api, sensors=False)
+    expected = np.array([0.004, -0.01, 0.003])
+    model = with_model_dipole(plant, expected)
+    run = api.simulate(*split_run(api)[:5], backend=api.backend, model_satellite=model)
+    model.model_residual_dipole[:] = 0.0
+    import h5py  # pyright: ignore[reportMissingTypeStubs]
+
+    path = run.save(tmp_path / "dipole.h5")
+    replay = SimulationResult.load(path).rerun()
+    assert_identical(run, replay)
+    with h5py.File(replay.save(tmp_path / "replay.h5"), "r") as file:
+        moment = file["configuration/estimator_models/hardware/000001/moment"]
+        assert isinstance(moment, h5py.Dataset)
+        np.testing.assert_array_equal(np.asarray(moment), expected)
+
+
 def test_unknown_configuration_version_is_a_clear_error(api, tmp_path) -> None:
     import h5py
 
@@ -353,12 +472,12 @@ def test_unknown_configuration_version_is_a_clear_error(api, tmp_path) -> None:
     result = api.simulate(sat, env, dynamics, state, solver, backend=api.backend, resultsformat=results)
     path = result.save(tmp_path / "result.h5")
     with h5py.File(path, "r+") as file:
-        file["configuration"].attrs["version"] = 2
+        file["configuration"].attrs["version"] = 999
     loaded = SimulationResult.load(path)
-    with pytest.raises(ValueError, match="Unsupported run configuration version 2; this GenADCS reads version 1"):
+    with pytest.raises(ValueError, match="Unsupported run configuration version 999"):
         loaded.rerun()
     with h5py.File(path, "r+") as file:
-        file["configuration"].attrs["version"] = 1
+        file["configuration"].attrs["version"] = 4
         file["configuration/solver"].attrs["name"] = "WarpSolver"
     with pytest.raises(ValueError, match="unknown solver type 'WarpSolver'"):
         SimulationResult.load(path).rerun()

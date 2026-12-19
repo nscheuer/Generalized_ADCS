@@ -12,6 +12,9 @@
 #include <stdexcept>
 #include <utility>
 #include <vector>
+
+#include "../../hardware/ADCS_subsystem/runtime_codes.hpp"
+
 namespace omni::propagation {
 /// Signal check for the native loops. It raises KeyboardInterrupt when the
 /// cooperative flag is set (Monte Carlo) or when Python has a pending signal
@@ -36,6 +39,20 @@ inline Runtime runtime_from_python(
     const pybind11::object &p,
     std::shared_ptr<EphemerisCache> constellation_ephemeris = {}) {
   Runtime r;
+  r.report_first_skip = [](std::size_t sensor, double time) {
+    pybind11::gil_scoped_acquire acquire;
+    pybind11::module_::import("GenADCS.backends.shared.skipped_updates")
+        .attr("warn_first_skip")(sensor, time);
+  };
+  const auto inputs = pybind11::getattr(p, "onboard_inputs", pybind11::none());
+  if (!inputs.is_none()) {
+    r.onboard_inputs = OnboardInputs{
+        inputs.attr("attitude").cast<std::string>() == "ideal",
+        inputs.attr("angular_rate").cast<std::string>() == "ideal",
+        inputs.attr("orbit").cast<std::string>() == "ideal",
+        inputs.attr("on_missing").cast<std::string>() == "inhibit",
+        pybind11::getattr(p, "onboard_member", pybind11::int_(0)).cast<std::size_t>()};
+  }
   r.mu = p.attr("mu").cast<double>();
   r.radius = p.attr("radius").cast<double>();
   r.mass = p.attr("mass").cast<double>();
@@ -88,7 +105,7 @@ inline Runtime runtime_from_python(
   r.magnetic_kind = p.attr("magnetic_kind").cast<int>();
   if (pybind11::hasattr(p, "atmosphere_kind")) {
     r.atmosphere_kind = p.attr("atmosphere_kind").cast<int>();
-    if (r.atmosphere_kind == 2) {
+    if (r.atmosphere_kind == hardware::ATMOSPHERE_SMAD) {
       try {
         r.smad = std::make_shared<const omni::environment::SMADAtmosphere>(
             p.attr("atmosphere_altitude_km").cast<Vector>(),

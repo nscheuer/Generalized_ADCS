@@ -1,4 +1,5 @@
 #include "gyroscope.hpp"
+#include "kernels.hpp"
 
 #include <cmath>
 #include <stdexcept>
@@ -15,12 +16,11 @@ using omni::hardware::sensors::Gyroscope;
   } while (false)
 
 namespace {
-const Gyroscope::Q identity{{1, 0, 0, 0}};
-Gyroscope make_sensor(
-    double limit = 100.0,
-    Gyroscope::M noise = {{{{1e-8, 0, 0}}, {{0, 1e-8, 0}}, {{0, 0, 1e-8}}}},
-    Gyroscope::V bias = {{0, 0, 0}}, Gyroscope::Q orientation = identity,
-    Gyroscope::Q misalignment = identity) {
+const Gyroscope::QuatArray identity{{1, 0, 0, 0}};
+Gyroscope make_sensor(double limit = 100.0,
+                      Gyroscope::M noise = {{{{1e-8, 0, 0}}, {{0, 1e-8, 0}}, {{0, 0, 1e-8}}}},
+                      Gyroscope::V bias = {{0, 0, 0}}, Gyroscope::QuatArray orientation = identity,
+                      Gyroscope::QuatArray misalignment = identity) {
   return {{{0, 0, 0}}, orientation, misalignment, limit, noise, bias};
 }
 
@@ -81,6 +81,36 @@ void noisy_measurements_and_api_contract() {
   CHECK(!sensor.availability());
 }
 
+void noisy_kernels_require_draws() {
+  namespace kernels = omni::hardware::sensors::kernels;
+  const Gyroscope::V zero{};
+  const Gyroscope::M factor{{{{1, 0, 0}}, {{0, 1, 0}}, {{0, 0, 1}}}};
+  auto rate = [&](bool noisy, const Gyroscope::V *draw) {
+    return kernels::rate_measurement(zero, identity, identity, zero, factor, 10, false, noisy,
+                                     draw);
+  };
+  const Gyroscope::V draw{{0.25, -0.75, 0.5}};
+  CHECK(rate(false, nullptr) == zero);
+  CHECK(rate(true, &draw) == draw);
+  auto rejects_missing_draw = [](auto measure) {
+    try {
+      measure();
+    } catch (const std::invalid_argument &err) {
+      return std::string(err.what()).find("noise_draw") != std::string::npos;
+    }
+    return false;
+  };
+  CHECK(rejects_missing_draw([&] { rate(true, nullptr); }));
+  CHECK(rejects_missing_draw([&] {
+    kernels::vector_measurement(zero, identity, identity, identity, zero, factor, 10, false, true,
+                                nullptr);
+  }));
+  CHECK(rejects_missing_draw([&] {
+    kernels::fine_direction_measurement({{0, 0, 1}}, identity, identity, identity, {}, {}, false,
+                                        true, nullptr);
+  }));
+}
+
 void rejects_invalid_configuration() {
   bool rejected = false;
   try {
@@ -102,5 +132,6 @@ void rejects_invalid_configuration() {
 int main() {
   mounting_bias_and_saturation();
   noisy_measurements_and_api_contract();
+  noisy_kernels_require_draws();
   rejects_invalid_configuration();
 }

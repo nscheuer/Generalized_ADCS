@@ -262,3 +262,39 @@ fn polar_motion_puts_the_pole_at_xp_minus_yp() {
     assert!((pole[0] - xp).abs() < 1e-13);
     assert!((pole[1] + yp).abs() < 1e-13);
 }
+
+#[test]
+fn gcrf_to_ecef_rate_matches_richardson_differences() {
+    // Power-of-two day steps keep every Julian date exact. Near J2000 the
+    // reference is good to 1e-13; at current epochs the rounding of the 8e8 s
+    // GMST argument limits it to a few parts in 1e10.
+    let (xp, yp) = (1e-6, -2e-6);
+    for (jd_ut1, tolerance) in [(2451545.25, 1e-11), (2460800.375, 1e-8)] {
+        let jd_tt = jd_ut1 + 69.184 / 86400.0;
+        let (matrix, rate) = gcrf_to_ecef_matrix_and_rate_native(jd_ut1, jd_tt, xp, yp);
+        assert!((matrix - gcrf_to_ecef_matrix_native(jd_ut1, jd_tt, xp, yp)).norm() < 1e-15);
+        assert_eq!(rate, gcrf_to_ecef_matrix_rate_native(jd_ut1, jd_tt, xp, yp));
+        let levels = 5;
+        let mut table: Vec<Vec<M>> = Vec::new();
+        for i in 0..levels {
+            let h = 2f64.powi(-6 - i);
+            let mut row = vec![
+                (gcrf_to_ecef_matrix_native(jd_ut1 + h, jd_tt + h, xp, yp)
+                    - gcrf_to_ecef_matrix_native(jd_ut1 - h, jd_tt - h, xp, yp))
+                    / (2.0 * h * 86400.0),
+            ];
+            let mut factor = 4.0;
+            for j in 1..=i as usize {
+                let next =
+                    row[j - 1] + (row[j - 1] - table[i as usize - 1][j - 1]) / (factor - 1.0);
+                row.push(next);
+                factor *= 4.0;
+            }
+            table.push(row);
+        }
+        let numeric = *table.last().unwrap().last().unwrap();
+        assert!((rate - numeric).abs().max() < tolerance * rate.abs().max());
+        // Dominated by the Earth's spin about the pole.
+        assert!(((rate * matrix.transpose())[(1, 0)].abs() - 7.2921e-5).abs() < 1e-8);
+    }
+}

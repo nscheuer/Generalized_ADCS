@@ -14,6 +14,7 @@ from GenADCS import (
     Environment,
     KeplerianOrbitalPropagator,
     OrbitalSolver,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     RK4AttitudePropagator,
@@ -48,13 +49,20 @@ from GenADCS.backends.python.hardware.OBC_subsystem import (
     ACEAbove,
     ACEBelow,
     ACEMonitor,
+    AltitudeAbove,
+    AngularRateMonitor,
     CovarianceAbove,
+    HoldFor,
+    MissionTimeAfter,
     Mode,
     OBCSubsystem,
+    RateAbove,
+    RateBelow,
     RateErrorAbove,
     RateErrorBelow,
     StateMachine,
     Transition,
+    Trigger,
 )
 
 BACKENDS = ("Python", "C", "Rust")
@@ -121,6 +129,12 @@ def _startup(backend: str, path: str, source: str, guard: str, truth: float):
     orbit = OrbitalState.from_cartesian(
         position=(7e6, 0.0, 0.0), velocity=(0.0, 7500.0, 0.0), julian_date=2_461_000.5
     )
+    if source == "none":
+        inputs = OnboardInputs(attitude="ideal", angular_rate="ideal", wheel_momentum="ideal")
+    elif source == "quest":
+        inputs = OnboardInputs(wheel_momentum="ideal", on_missing="inhibit")
+    else:
+        inputs = OnboardInputs(wheel_momentum="ideal")
     result = simulate(
         Satellite(SatelliteGeometry(4.0, 0.1 * np.eye(3)), adcs=adcs, obc=obc),
         Environment(),
@@ -128,6 +142,7 @@ def _startup(backend: str, path: str, source: str, guard: str, truth: float):
         State(AttitudeState(_yaw(truth), zero), orbit, WheelMomentumState(wheel_momentum=[0.0])),
         _solver(path),
         backend=backend,
+        onboard_inputs=inputs,
         resultsformat=ResultsFormat(obc_mode=True, commanded_wheel_torque=True),
     )
     return result.satellites["sat_000"].fields
@@ -154,7 +169,7 @@ def test_first_obc_guard_uses_selected_prior(
     backend: str, path: str, source: str, guard: str, safe: bool
 ) -> None:
     # True errors straddle 0.3 rad. The MEKF prior is 0.4 rad, trace(P) = 0.006.
-    # Cold QUEST starts at identity and cannot command before acquisition.
+    # Cold QUEST has no attitude and cannot command before acquisition.
     for truth in (0.1, -0.8):
         fields = _startup(backend, path, source, guard, truth)
         np.testing.assert_array_equal(fields["obc_mode"][:, 0], [int(safe)] * 3)
@@ -165,7 +180,9 @@ def test_first_obc_guard_uses_selected_prior(
 
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("path", SOLVERS)
-def test_first_obc_guard_without_any_estimator_uses_truth(backend: str, path: str) -> None:
+def test_first_obc_guard_without_any_estimator_uses_explicit_ideal_attitude(
+    backend: str, path: str
+) -> None:
     for truth, safe in ((0.1, False), (-0.8, True)):
         fields = _startup(backend, path, "none", "high", truth)
         assert fields["obc_mode"][0, 0] == int(safe)
@@ -210,9 +227,9 @@ def test_rate_guards_need_an_attitude_only_for_moving_free_roll(
     orbit = OrbitalState.from_cartesian(
         position=(7e6, 0.0, 0.0), velocity=(0.0, 7500.0, 0.0), julian_date=2_461_000.5
     )
-    # Fixed roll maps +Z to -Y. Rate-only and the valid prior match +X.
-    # Without a fix neither comparison may fire on any tick.
-    expected = {"prior": 1, "rate": 1, "fixed": 2}.get(source, 0)
+    # No gyro is enabled. Knowing the target rate (even a fixed one)
+    # cannot supply the missing measured rate for the comparison.
+    expected = 1 if source == "prior" else 0
     for yaw in (0.0, np.pi / 3):
         result = simulate(
             Satellite(SatelliteGeometry(4.0, 0.1 * np.eye(3)), adcs=adcs, obc=obc),
@@ -221,7 +238,188 @@ def test_rate_guards_need_an_attitude_only_for_moving_free_roll(
             State(AttitudeState(_yaw(yaw), rate), orbit),
             _solver(path),
             backend=backend,
+            onboard_inputs=OnboardInputs(orbit="ideal", on_missing="inhibit"),
             resultsformat=ResultsFormat(obc_mode=True),
         )
         modes = result.satellites["sat_000"].fields["obc_mode"]
         np.testing.assert_array_equal(modes[:, 0], [expected] * 3)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("path", SOLVERS)
+@pytest.mark.parametrize(
+    "guard", [RateAbove, RateBelow, RateErrorAbove, RateErrorBelow, AngularRateMonitor]
+)
+def test_obc_rate_guards_use_active_estimator(
+    backend: str,
+    path: str,
+    guard: type[RateAbove | RateBelow | RateErrorAbove | RateErrorBelow | AngularRateMonitor],
+) -> None:
+    # The selected mode overrides an inherited, faster prior. With no samples
+    # and no torques the spherical body's estimated rate stays at its prior.
+    threshold = 2 / 64
+    target = 3 / 64
+    z = np.array([0.0, 0.0, 1.0])
+    zero = np.zeros(3)
+    condition = guard(threshold)
+    obc = OBCSubsystem(
+        state_machine=StateMachine(
+            initial="start",
+            modes=[Mode(n, bindings={"adcs": "track"}) for n in ("start", "safe")],
+            transitions=[]
+            if isinstance(condition, AngularRateMonitor)
+            else [Transition("start", "safe", condition)],
+        ),
+        fdir=FDIR([condition], safe_mode="safe")
+        if isinstance(condition, AngularRateMonitor)
+        else None,
+    )
+    orbit = OrbitalState.from_cartesian(
+        position=(7e6, 0.0, 0.0), velocity=(0.0, 7500.0, 0.0), julian_date=2_461_000.5
+    )
+    for prior in (1 / 128, target):
+        mode = ADCSMode(
+            "track",
+            goal=AngularRateGoal(z * target),
+            estimator=AttitudeMEKF(IDENTITY, z * prior, 1e-3 * np.eye(6), 1e-10),
+            sensors={"*": False},
+        )
+        adcs = ADCSSubsystem(
+            sensors=[Gyroscope(zero, IDENTITY, IDENTITY, 1.0, 1e-8 * np.eye(3), zero)],
+            estimator=AttitudeMEKF(IDENTITY, z * 0.1, 1e-3 * np.eye(6), 1e-10),
+            state_machine=ADCSStateMachine(initial="track", modes=[mode]),
+        )
+        value = abs(prior - target) if guard in (RateErrorAbove, RateErrorBelow) else prior
+        trips = value < threshold if guard in (RateBelow, RateErrorBelow) else value > threshold
+        # Both the true speed and true tracking error cross their respective
+        # thresholds between runs. Neither changes the available onboard rate.
+        for truth in (-1 / 64, target):
+            result = simulate(
+                Satellite(SatelliteGeometry(4.0, 0.1 * np.eye(3)), adcs=adcs, obc=obc),
+                Environment(),
+                DynamicsConfig(),
+                State(AttitudeState(IDENTITY, z * truth), orbit),
+                _solver(path),
+                backend=backend,
+                resultsformat=ResultsFormat(obc_mode=True, satellite_rate=True),
+            )
+            satellite = result.satellites["sat_000"]
+            assert satellite.obc_mode is not None and satellite.satellite_rate is not None
+            np.testing.assert_array_equal(satellite.obc_mode[:, 0], [int(trips)] * 3)
+            np.testing.assert_allclose(satellite.satellite_rate[:, 2], truth, atol=1e-14)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("path", SOLVERS)
+@pytest.mark.parametrize("source", [AttitudeQUEST, AttitudeTRIAD, AttitudeREQUEST])
+@pytest.mark.parametrize("enabled", [False, True])
+def test_rate_observation_before_attitude_fix(
+    backend: str,
+    path: str,
+    source: type[AttitudeQUEST | AttitudeTRIAD | AttitudeREQUEST],
+    enabled: bool,
+) -> None:
+    # No direction sensors. The OBC runs before the first gyro sample.
+    # At t=0 the body rate is unavailable, even if the spacecraft is spinning.
+    zero = np.zeros(3)
+    z = np.array([0.0, 0.0, 1.0])
+    mode = ADCSMode(
+        "observe", goal=AngularRateGoal(zero), estimator=source(), sensors={"*": enabled}
+    )
+    adcs = ADCSSubsystem(
+        sensors=[Gyroscope(zero, IDENTITY, IDENTITY, 1.0, 1e-14 * np.eye(3), zero)],
+        state_machine=ADCSStateMachine(initial="observe", modes=[mode]),
+    )
+    obc = OBCSubsystem(
+        state_machine=StateMachine(
+            initial="wait",
+            modes=[Mode(n, bindings={"adcs": "observe"}) for n in ("wait", "low", "high")],
+            transitions=[
+                Transition("wait", "low", RateBelow(0.02)),
+                Transition("wait", "high", RateAbove(0.02)),
+            ],
+        )
+    )
+    orbit = OrbitalState.from_cartesian((7e6, 0, 0), (0, 7500.0, 0), 2_461_000.5)
+    for rate, expected in ((0.0, 1), (0.04, 2)):
+        result = simulate(
+            Satellite(SatelliteGeometry(4.0, 0.1 * np.eye(3)), adcs=adcs, obc=obc),
+            Environment(),
+            DynamicsConfig(),
+            State(AttitudeState(IDENTITY, z * rate), orbit),
+            _solver(path),
+            backend=backend,
+            onboard_inputs=OnboardInputs() if enabled else OnboardInputs(on_missing="inhibit"),
+            resultsformat=ResultsFormat(obc_mode=True),
+        )
+        modes = result.satellites["sat_000"].fields["obc_mode"]
+        np.testing.assert_array_equal(
+            modes[:, 0], [0, expected, expected] if enabled else [0, 0, 0]
+        )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("path", SOLVERS)
+def test_strict_gyro_startup_only_waits_for_the_reading(backend: str, path: str) -> None:
+    zero = np.zeros(3)
+    orbit = OrbitalState.from_cartesian((7e6, 0, 0), (0, 7500.0, 0), 2_461_000.5)
+    state = State(AttitudeState(IDENTITY, np.array([0.04, 0.0, 0.0])), orbit)
+
+    def modes(
+        guard: Trigger | AngularRateMonitor,
+        *,
+        enabled: bool = True,
+        goal: AngularRateGoal | NadirGoal | None = None,
+    ) -> np.ndarray:
+        track = ADCSMode(
+            "track",
+            goal=goal if goal is not None else AngularRateGoal(zero),
+            estimator=AttitudeQUEST(),
+            sensors={"*": enabled},
+        )
+        adcs = ADCSSubsystem(
+            sensors=[Gyroscope(zero, IDENTITY, IDENTITY, 1.0, 1e-14 * np.eye(3), zero)],
+            state_machine=ADCSStateMachine(initial="track", modes=[track]),
+        )
+        if isinstance(guard, AngularRateMonitor):
+            fdir = FDIR([guard], safe_mode="safe")
+            transitions = []
+        else:
+            fdir = None
+            transitions = [Transition("wait", "safe", guard)]
+        obc = OBCSubsystem(
+            state_machine=StateMachine(
+                initial="wait",
+                modes=[Mode("wait"), Mode("safe")],
+                transitions=transitions,
+            ),
+            fdir=fdir,
+        )
+        result = simulate(
+            Satellite(SatelliteGeometry(4.0, 0.1 * np.eye(3)), adcs=adcs, obc=obc),
+            Environment(),
+            DynamicsConfig(),
+            state,
+            _solver(path),
+            backend=backend,
+            resultsformat=ResultsFormat(obc_mode=True),
+        )
+        return result.satellites["sat_000"].fields["obc_mode"][:, 0]
+
+    for guard in (AngularRateMonitor(0.02), RateErrorAbove(0.02), ~RateBelow(0.02)):
+        np.testing.assert_array_equal(modes(guard), [0, 1, 1])
+        with pytest.raises(ValueError, match="angular_rate") as error:
+            modes(guard, enabled=False)
+        assert "0.25" in str(error.value)
+
+    # A pending reading is unknown through negation. It cannot start a timer.
+    np.testing.assert_array_equal(modes(HoldFor(~RateBelow(0.02), 0.25)), [0, 0, 1])
+    # Only an unresolved dependency should raise, even in a compound guard.
+    altitude = AltitudeAbove(0.0)
+    spin = RateAbove(0.02)
+    known = MissionTimeAfter(0.0)
+    np.testing.assert_array_equal(modes((altitude | known) & spin), [0, 1, 1])
+    with pytest.raises(ValueError, match="orbit"):
+        modes(altitude & spin)
+    with pytest.raises(ValueError, match="orbit"):
+        modes(RateErrorAbove(0.02), goal=NadirGoal(constrain_roll=True))

@@ -1,8 +1,12 @@
+use adcs_subsystem::state_layout::{BASE_SIZE, POSITION, VELOCITY};
+
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use super::keplerian_orbital_propagator::keplerian_step_native;
 
+/// Advance a two-body orbit by dt seconds and return position (m) and velocity (m/s). mu is the
+/// gravitational parameter in m^3/s^2.
 #[pyfunction]
 pub(crate) fn keplerian_step(
     position: Vec<f64>,
@@ -28,6 +32,9 @@ pub(crate) fn keplerian_step(
     Ok((p.to_vec(), v.to_vec()))
 }
 
+/// Propagate the position (m) and velocity (m/s) in elements 7 to 12 of the packed state y on a
+/// two-body orbit for tf seconds in steps of dt seconds. Return elapsed times (s) and the states
+/// recorded every record_every steps and at tf.
 #[pyfunction]
 pub(crate) fn integrate_keplerian(
     y: Vec<f64>,
@@ -36,7 +43,7 @@ pub(crate) fn integrate_keplerian(
     tf: f64,
     record_every: usize,
 ) -> PyResult<(Vec<f64>, Vec<Vec<f64>>)> {
-    if y.len() < 13
+    if y.len() < BASE_SIZE
         || !mu.is_finite()
         || mu <= 0.0
         || !dt.is_finite()
@@ -57,14 +64,14 @@ pub(crate) fn integrate_keplerian(
     for step in 0..total {
         let step_dt = if step == full { rem } else { dt };
         let (p, v) = keplerian_step_native(
-            state[7..10].try_into().unwrap(),
-            state[10..13].try_into().unwrap(),
+            state[POSITION..VELOCITY].try_into().unwrap(),
+            state[VELOCITY..BASE_SIZE].try_into().unwrap(),
             mu,
             step_dt,
         )
         .map_err(PyValueError::new_err)?;
-        state[7..10].copy_from_slice(&p);
-        state[10..13].copy_from_slice(&v);
+        state[POSITION..VELOCITY].copy_from_slice(&p);
+        state[VELOCITY..BASE_SIZE].copy_from_slice(&v);
         let completed = step + 1;
         if completed % record_every == 0 || completed == total {
             times.push(if completed == total {

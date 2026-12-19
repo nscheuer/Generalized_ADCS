@@ -1,10 +1,19 @@
+use super::sensor_py::bind_inputs;
 use super::{
     magnetometer::Magnetometer as Native,
     sensor_py::{array, bias_draw, bias_model, bias_model_object, matrix3, vector},
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyTuple};
 
+const MEASUREMENT_INPUTS: [(&str, &str); 2] = [("field_inertial", "field"), ("attitude", "q")];
+
+/// Magnetic field in sensor axes (tesla).
+///
+/// Position is in body-frame metres. The scalar-first quaternions orientation and misalignment
+/// map body axes to sensor axes in that order. Supply noise as a 3 x 3 covariance per reading.
+/// Bias and saturation_value are in tesla per axis.
 #[pyclass(name = "Magnetometer")]
 pub struct PyMagnetometer {
     inner: Native,
@@ -125,6 +134,7 @@ impl PyMagnetometer {
     fn bias_model(&self, py: Python<'_>) -> PyResult<PyObject> {
         bias_model_object(py, &self.inner.sensor.bias_model)
     }
+    /// Advance the sensor bias by elapsed_seconds (s) with optional standard normal draws.
     #[pyo3(signature = (elapsed_seconds, standard_normal_draw=None))]
     fn advance_bias(
         &mut self,
@@ -153,12 +163,17 @@ impl PyMagnetometer {
     fn set_estimate_bias(&mut self, v: bool) {
         self.inner.sensor.estimate_bias = v;
     }
+    /// Return the sensor-frame field (T) without noise or bias for an inertial field.
+    ///
+    /// Also accepts `field` for `field_inertial`, `q` for `attitude`.
+    #[pyo3(signature = (*args, **kwargs), text_signature = "($self, /, field_inertial, attitude)")]
     fn noiseless_biasfree_measurement(
         &self,
         py: Python<'_>,
-        field: &PyAny,
-        q: &PyAny,
+        args: &PyTuple,
+        kwargs: Option<&PyDict>,
     ) -> PyResult<PyObject> {
+        let [field, q] = bind_inputs(args, kwargs, MEASUREMENT_INPUTS)?;
         array(
             py,
             self.inner
@@ -169,12 +184,17 @@ impl PyMagnetometer {
                 .to_vec(),
         )
     }
+    /// Return the sensor-frame field (T) with bias only for an inertial field.
+    ///
+    /// Also accepts `field` for `field_inertial`, `q` for `attitude`.
+    #[pyo3(signature = (*args, **kwargs), text_signature = "($self, /, field_inertial, attitude)")]
     fn noiseless_biased_measurement(
         &self,
         py: Python<'_>,
-        field: &PyAny,
-        q: &PyAny,
+        args: &PyTuple,
+        kwargs: Option<&PyDict>,
     ) -> PyResult<PyObject> {
+        let [field, q] = bind_inputs(args, kwargs, MEASUREMENT_INPUTS)?;
         array(
             py,
             self.inner
@@ -185,12 +205,17 @@ impl PyMagnetometer {
                 .to_vec(),
         )
     }
+    /// Return the sensor-frame field (T) with noise only for an inertial field.
+    ///
+    /// Also accepts `field` for `field_inertial`, `q` for `attitude`.
+    #[pyo3(signature = (*args, **kwargs), text_signature = "($self, /, field_inertial, attitude)")]
     fn noisy_biasfree_measurement(
         &self,
         py: Python<'_>,
-        field: &PyAny,
-        q: &PyAny,
+        args: &PyTuple,
+        kwargs: Option<&PyDict>,
     ) -> PyResult<PyObject> {
+        let [field, q] = bind_inputs(args, kwargs, MEASUREMENT_INPUTS)?;
         array(
             py,
             self.inner
@@ -198,12 +223,17 @@ impl PyMagnetometer {
                 .to_vec(),
         )
     }
+    /// Return the sensor-frame field (T) with noise and bias for an inertial field.
+    ///
+    /// Also accepts `field` for `field_inertial`, `q` for `attitude`.
+    #[pyo3(signature = (*args, **kwargs), text_signature = "($self, /, field_inertial, attitude)")]
     fn noisy_biased_measurement(
         &self,
         py: Python<'_>,
-        field: &PyAny,
-        q: &PyAny,
+        args: &PyTuple,
+        kwargs: Option<&PyDict>,
     ) -> PyResult<PyObject> {
+        let [field, q] = bind_inputs(args, kwargs, MEASUREMENT_INPUTS)?;
         array(
             py,
             self.inner
@@ -211,16 +241,29 @@ impl PyMagnetometer {
                 .to_vec(),
         )
     }
+    /// Return the measurement Jacobian with respect to the sensor bias.
     fn jacobian_bias(&self, py: Python<'_>) -> PyResult<PyObject> {
         array(py, self.inner.jacobian_bias().to_vec())
     }
+    /// Return the measurement Jacobian for the attitude error quaternion vector part.
+    ///
+    /// Also accepts `field` for `field_inertial`, `q` for `attitude`, `d` for `delta_quaternion`.
+    #[pyo3(signature = (*args, **kwargs), text_signature = "($self, /, field_inertial, attitude, delta_quaternion)")]
     fn jacobian_relative_quaternion(
         &self,
         py: Python<'_>,
-        field: &PyAny,
-        q: &PyAny,
-        d: &PyAny,
+        args: &PyTuple,
+        kwargs: Option<&PyDict>,
     ) -> PyResult<PyObject> {
+        let [field, q, d] = bind_inputs(
+            args,
+            kwargs,
+            [
+                ("field_inertial", "field"),
+                ("attitude", "q"),
+                ("delta_quaternion", "d"),
+            ],
+        )?;
         array(
             py,
             self.inner
@@ -232,13 +275,25 @@ impl PyMagnetometer {
                 .to_vec(),
         )
     }
+    /// Return the measurement Jacobian for a body attitude error in MRPs.
+    ///
+    /// Also accepts `field` for `field_inertial`, `q` for `attitude`, `d` for `delta_mrp`.
+    #[pyo3(signature = (*args, **kwargs), text_signature = "($self, /, field_inertial, attitude, delta_mrp)")]
     fn jacobian_relative_mrp(
         &self,
         py: Python<'_>,
-        field: &PyAny,
-        q: &PyAny,
-        d: &PyAny,
+        args: &PyTuple,
+        kwargs: Option<&PyDict>,
     ) -> PyResult<PyObject> {
+        let [field, q, d] = bind_inputs(
+            args,
+            kwargs,
+            [
+                ("field_inertial", "field"),
+                ("attitude", "q"),
+                ("delta_mrp", "d"),
+            ],
+        )?;
         array(
             py,
             self.inner
@@ -250,13 +305,25 @@ impl PyMagnetometer {
                 .to_vec(),
         )
     }
+    /// Return the measurement Jacobian for a body rotation vector (rad).
+    ///
+    /// Also accepts `field` for `field_inertial`, `q` for `attitude`, `d` for `delta_angle`.
+    #[pyo3(signature = (*args, **kwargs), text_signature = "($self, /, field_inertial, attitude, delta_angle)")]
     fn jacobian_relative_angle_vector(
         &self,
         py: Python<'_>,
-        field: &PyAny,
-        q: &PyAny,
-        d: &PyAny,
+        args: &PyTuple,
+        kwargs: Option<&PyDict>,
     ) -> PyResult<PyObject> {
+        let [field, q, d] = bind_inputs(
+            args,
+            kwargs,
+            [
+                ("field_inertial", "field"),
+                ("attitude", "q"),
+                ("delta_angle", "d"),
+            ],
+        )?;
         array(
             py,
             self.inner
@@ -268,16 +335,29 @@ impl PyMagnetometer {
                 .to_vec(),
         )
     }
+    /// Check sensor enablement and any applicable visibility limits.
     fn availability(&self) -> bool {
         self.inner.availability()
     }
+    /// Return the Fisher information matrix for the body attitude error.
+    ///
+    /// Also accepts `field` for `field_inertial`, `q` for `attitude`, `cov` for `field_covariance`.
+    #[pyo3(signature = (*args, **kwargs), text_signature = "($self, /, field_inertial, attitude, field_covariance)")]
     fn fisher_information_matrix(
         &self,
         py: Python<'_>,
-        field: &PyAny,
-        q: &PyAny,
-        cov: &PyAny,
+        args: &PyTuple,
+        kwargs: Option<&PyDict>,
     ) -> PyResult<PyObject> {
+        let [field, q, cov] = bind_inputs(
+            args,
+            kwargs,
+            [
+                ("field_inertial", "field"),
+                ("attitude", "q"),
+                ("field_covariance", "cov"),
+            ],
+        )?;
         let cov = matrix3(py, cov)?;
         let cov = std::array::from_fn(|i| std::array::from_fn(|j| cov[i][j]));
         array(

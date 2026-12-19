@@ -46,8 +46,12 @@ the 12 h and 24 h resonances).
   TLE is given.
 - **TLE fit.** Without `tle`, a TLE is fitted to the initial orbital state, as
   GenADCS 0.2.2 did: a fixed-point iteration on equinoctial elements, each
-  pass rounded to TLE precision, stops when SGP4 at the epoch is within
-  `fit_tol_m` of the initial position. TLE angles carry $10^{-4}$ degrees, so a
+  pass rounded to TLE precision, uses TEME for both the target and the
+  SGP4 trial states. After reaching `fit_tol_m` in position it tries one
+  final correction for mean-element accuracy, within `fit_iterations`.
+  It keeps the smallest position residual. A failed later correction
+  cannot erase a valid fit. A failed first trial raises an error.
+  TLE angles carry $10^{-4}$ degrees, so a
   warning is issued only when the residual exceeds
   $\max(\texttt{fit\_tol\_m}, |\mathbf{r}|\,10^{-4}\,\text{deg})$ (about 12 m in
   LEO, 74 m at GEO). After the fit, `tle`, `bstar`, `fit_residual_m` and
@@ -65,9 +69,11 @@ the 12 h and 24 h resonances).
 - **Solver and forces.** SGP4 runs on the split `Solver` with
   `RK4AttitudePropagator` or `ReferenceAttitudePropagator`; `CoupledSolver`
   has no orbital-propagator slot. SGP4 has its own WGS-72 $J_2$-$J_4$ gravity
-  and B\* drag, so zonal, SRP, third-body and thrust forces raise
-  `ValueError`; a drag force model is accepted as the B\* source and is not
-  integrated. Torque models are unaffected. Standalone `integrate` and `step`
+  and B\* drag. Additional zonal, SRP and third-body forces raise
+  `ValueError`. The [split solver opt-in](../solver/solver.md) lets RK4
+  apply thruster torque while omitting the thrust force from the orbit.
+  A projected-area drag model can supply B\* for a fit. Torque models
+  are unaffected. Standalone `integrate` and `step`
   apply the same rule to `dynamics.forces` (thrusters are on the satellite,
   which they do not receive).
 - **Errors.** The reference error codes raise `ValueError`

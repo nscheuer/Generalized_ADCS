@@ -22,15 +22,16 @@ propagator's base step `dt`:
 
 | Clock | Configured by | Runs every | What runs |
 |---|---|---|---|
-| Integrator step | `propagator.dt` | 1 step (`dt`) | State integration (orbit, attitude, wheel momentum) |
+| Base clock | `propagator.dt` | `dt` | Fixed RK4 step or scheduling interval for adaptive DOP853 |
 | ADCS tick | `ADCSSubsystem(N=...)` | `N_adcs` steps (`N_sensor = N_est = N_sm = N_ctrl`) | ADCS mode and masks, sensor sampling, estimator update, controller |
 | OBC tick | `OBCSubsystem(N=...)` | `N_obc` steps | FDIR monitors, OBC state machine, telecommand timeline |
 | Recording | `ResultsFormat(N=...)` | `N_save` steps | Saves a state and telemetry row to `SimulationResult` |
 
 Between ADCS ticks, actuator commands (wheel torques and magnetorquer dipoles)
 are held constant. In `simulate()`, `CoupledDOP853Propagator` stops at
-scheduled ADCS updates and result rows. The `obc.N` clock adds stops when
-the OBC has a state machine.
+scheduled ADCS updates. The `obc.N` clock adds stops when the OBC has a
+state machine. A recording between these updates can use
+{ref}`dense output <dop853-recording>` without interrupting the integrator.
 
 ```{image} /_static/diagrams/every_n_steps-light.svg
 :class: only-light
@@ -108,7 +109,10 @@ and monitors you configure can act on that reading.
 Both visibility triggers use geodetic latitude and longitude in degrees.
 For a station 3,571 metres above the WGS84 ellipsoid, pass `alt_km=3.571`.
 The orbital altitude thresholds `AltitudeAbove` and `AltitudeBelow` instead
-take `alt_m` in metres above the configured spherical radius.
+take `alt_m` in metres. The OBC subtracts
+`environment.planetary_body.reference_radius` (6,378,137 m for default Earth)
+from the magnitude of the onboard position. Changing this spherical radius
+does not change the WGS84 geometry of a ground station.
 
 ### Switching to a backup estimator
 

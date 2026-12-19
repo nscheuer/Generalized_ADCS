@@ -1,8 +1,11 @@
 //! Pure-Rust in-loop sensor sampling and attitude estimation.
 
+use adcs_subsystem::state_layout::{BASE_SIZE, POSITION, QUATERNION, RATES, VELOCITY};
+
 use std::cell::Cell;
 
 use super::estimator_health::Health;
+use super::wheel_speed::WheelSpeedSampler;
 use obc_subsystem::EstimatorFailure;
 
 use super::augmented_process::AugmentedProcess;
@@ -14,18 +17,7 @@ use adcs_subsystem::estimator::orbit_estimator::base::{
     orbit_update, Mat6, OrbitEstimate, OrbitEstimator, OrbitMeasurement, ORBIT_RECORD_WIDTH,
 };
 
-pub const SENSOR_NAMES: [&str; 8] = [
-    "gyroscope",
-    "magnetometer",
-    "autonomous_star_tracker",
-    "coarse_sun_sensor",
-    "fine_sun_sensor",
-    "fine_earth_sensor",
-    "gnss",
-    "accelerometer",
-];
-
-pub const SENSOR_WIDTH: [usize; 8] = [3, 3, 4, 1, 2, 2, 6, 3];
+include!("sensor_layout.rs");
 
 /// Star-field gates of one autonomous star tracker: a Moon exclusion cone
 /// and at least `min_stars` catalogue stars within `star_fov_half_angle`
@@ -130,10 +122,10 @@ pub struct SensorSpec {
 /// is the satellite-to-Sun vector, so the Sun from the Earth's centre is
 /// `sun + pos`.
 pub(super) fn earthshine(s: &SensorSpec, q: [f64; 4], sun: [f64; 3], pos: [f64; 3]) -> f64 {
-    if s.kind != 3 || s.albedo <= 0.0 {
+    if s.kind != SENSOR_COARSE_SUN_SENSOR || s.albedo <= 0.0 {
         return 0.0;
     }
-    k::earthshine_measurement(
+    k::earthshine_measurement_in_cone(
         [sun[0] + pos[0], sun[1] + pos[1], sun[2] + pos[2]],
         pos,
         q,
@@ -143,6 +135,7 @@ pub(super) fn earthshine(s: &SensorSpec, q: [f64; 4], sun: [f64; 3], pos: [f64; 
         s.sensitivity,
         s.albedo,
         s.earth_radius,
+        s.fov[0],
     )
 }
 
@@ -216,7 +209,7 @@ pub(super) fn scaled_bias(
     let l = std::array::from_fn(|i| std::array::from_fn(|j| s.chol[i][j]));
     let mut ideal = [0.0; 6];
     match kind {
-        0 => ideal[..3].copy_from_slice(&k::rate_measurement(
+        SENSOR_GYROSCOPE => ideal[..3].copy_from_slice(&k::rate_measurement(
             w,
             ori,
             mis,
@@ -226,19 +219,25 @@ pub(super) fn scaled_bias(
             false,
             k::MeasurementNoise::Off,
         )),
-        1 | 7 => ideal[..3].copy_from_slice(&k::vector_measurement(
-            if kind == 1 { field } else { specific },
-            q,
-            ori,
-            mis,
-            [0.0; 3],
-            l,
-            f64::INFINITY,
-            false,
-            k::MeasurementNoise::Off,
-        )),
-        3 => {
-            ideal[0] = k::scalar_sun_measurement_with_earthshine(
+        SENSOR_MAGNETOMETER | SENSOR_ACCELEROMETER => {
+            ideal[..3].copy_from_slice(&k::vector_measurement(
+                if kind == SENSOR_MAGNETOMETER {
+                    field
+                } else {
+                    specific
+                },
+                q,
+                ori,
+                mis,
+                [0.0; 3],
+                l,
+                f64::INFINITY,
+                false,
+                k::MeasurementNoise::Off,
+            ))
+        }
+        SENSOR_COARSE_SUN_SENSOR => {
+            ideal[0] = k::scalar_sun_measurement_with_earthshine_in_cone(
                 sun_dir,
                 q,
                 ori,
@@ -251,19 +250,26 @@ pub(super) fn scaled_bias(
                 false,
                 k::MeasurementNoise::Off,
                 earthshine(s, q, sun, pos),
+                s.fov[0],
             )
         }
-        4 | 5 => ideal[..2].copy_from_slice(&k::fine_direction_measurement(
-            if kind == 4 { sun } else { earth },
-            q,
-            ori,
-            mis,
-            [0.0; 2],
-            [[s.chol[0][0], s.chol[0][1]], [s.chol[1][0], s.chol[1][1]]],
-            false,
-            k::MeasurementNoise::Off,
-        )),
-        6 => {
+        SENSOR_FINE_SUN_SENSOR | SENSOR_FINE_EARTH_SENSOR => {
+            ideal[..2].copy_from_slice(&k::fine_direction_measurement(
+                if kind == SENSOR_FINE_SUN_SENSOR {
+                    sun
+                } else {
+                    earth
+                },
+                q,
+                ori,
+                mis,
+                [0.0; 2],
+                [[s.chol[0][0], s.chol[0][1]], [s.chol[1][0], s.chol[1][1]]],
+                false,
+                k::MeasurementNoise::Off,
+            ))
+        }
+        SENSOR_GNSS => {
             ideal[..3].copy_from_slice(&pos);
             ideal[3..].copy_from_slice(&vel);
         }
@@ -284,13 +290,29 @@ pub struct ModelSatellite {
     pub specs: Vec<SensorSpec>,
     /// Total inertia, rotors included (kg m^2).
     pub inertia: [[f64; 3]; 3],
-    /// Wheel spin axes, rotor inertias and torque limits.
+    /// Wheel spin axes, rotor inertias, torque and momentum limits.
     pub wheel_axes: Vec<[f64; 3]>,
     pub wheel_inertias: Vec<f64>,
     pub wheel_max_torque: Vec<f64>,
+    pub wheel_max_momentum: Vec<f64>,
     /// Magnetorquer axes and dipole limits.
     pub mtq_axes: Vec<[f64; 3]>,
     pub mtq_max_dipole: Vec<f64>,
+    pub disturbances: ModelDisturbances,
+}
+
+/// Panel geometry and thruster parameters known to the selected estimator.
+#[derive(Clone, Debug, Default)]
+pub struct ModelDisturbances {
+    pub normals: Vec<[f64; 3]>,
+    pub arms: Vec<[f64; 3]>,
+    pub areas: Vec<f64>,
+    pub drag_coefficients: Vec<f64>,
+    pub optical_coefficients: Vec<[f64; 3]>,
+    pub residual_dipole: Option<[f64; 3]>,
+    pub thruster_axes: Vec<[f64; 3]>,
+    pub thruster_arms: Vec<[f64; 3]>,
+    pub thruster_thrust: Vec<f64>,
 }
 
 impl ModelSatellite {
@@ -309,6 +331,18 @@ impl ModelSatellite {
 }
 
 /// The measurement models an estimator uses, one per sensor in `specs`.
+pub(super) fn set_saturation(
+    config: &mut super::attitude_mekf::SensorConfig,
+    settings: super::process_model::SaturationSettings,
+) {
+    for (&code, row) in config.code.iter().zip(&mut config.scalars) {
+        if matches!(code as usize, SENSOR_GYROSCOPE | SENSOR_MAGNETOMETER) {
+            row[1] = f64::from(settings.code);
+            row[2] = settings.inflation.unwrap_or(1.);
+        }
+    }
+}
+
 pub(super) fn estimator_config(specs: &[SensorSpec]) -> super::attitude_mekf::SensorConfig {
     let mut config = super::attitude_mekf::SensorConfig::default();
     let mut total_width = 0;
@@ -365,7 +399,7 @@ impl EstimateState {
                 // u = (h0 - h1) / dt gives the body the delivered impulse
                 // and lets RK4 sample h throughout this span, even at a stop.
                 let momenta = y
-                    .get(13..13 + count)
+                    .get(BASE_SIZE..BASE_SIZE + count)
                     .ok_or("missing wheel momenta in estimator state")?;
                 if dt > 0. && !previous_wheels.is_empty() {
                     inputs.momentum.copy_from_slice(previous_wheels);
@@ -716,11 +750,11 @@ pub struct OrbitSampler {
 impl OrbitSampler {
     fn new(estimator: OrbitEstimator, use_estimated: bool, specs: &[SensorSpec]) -> Self {
         let estimate = estimator.prepare();
-        // The plant's GNSS order and Cholesky factors are fixed throughout
-        // a run. Only readings and enable flags change between samples.
+        // Receiver order and assumed noise stay fixed. Readings and masks
+        // come from the plant at each sample.
         let measurements = specs
             .iter()
-            .filter(|s| s.kind == 6)
+            .filter(|s| s.kind == SENSOR_GNSS)
             .map(|s| {
                 let noise: Mat6 = std::array::from_fn(|i| {
                     std::array::from_fn(|j| (0..6).map(|k| s.chol[i][k] * s.chol[j][k]).sum())
@@ -830,12 +864,10 @@ impl RecordLayout {
 pub(super) fn estimator_environment(
     r: &Runtime,
     magnetic: Option<&magnetic_native::NativeMagneticField>,
-    y: &[f64],
+    (pos, vel): ([f64; 3], [f64; 3]),
     jd: f64,
     flags: u32,
 ) -> Result<[f64; ENVIRONMENT_SIZE], String> {
-    let pos = super::vec3(&y[7..]);
-    let vel = super::vec3(&y[10..]);
     let mut env = [0.0; ENVIRONMENT_SIZE];
     env[0..3].copy_from_slice(&pos);
     env[3..6].copy_from_slice(&vel);
@@ -869,18 +901,22 @@ pub(super) fn estimator_environment(
             env[6..9].copy_from_slice(&field);
         }
     }
-    if flags & THRUSTER != 0 {
-        env[14..17].copy_from_slice(&thruster_torque(r, &r.thruster_enabled));
-    }
     Ok(env)
 }
 
-fn thruster_torque(r: &Runtime, enabled: &[bool]) -> [f64; 3] {
+fn thruster_torque(r: &Runtime, hardware: Option<&ModelSatellite>, enabled: &[bool]) -> [f64; 3] {
+    let (axes, arms, thrust) = match hardware {
+        Some(model) => {
+            let d = &model.disturbances;
+            (&d.thruster_axes, &d.thruster_arms, &d.thruster_thrust)
+        }
+        None => (&r.thruster_axes, &r.thruster_arms, &r.thruster_thrust),
+    };
     let mut torque = [0.0; 3];
-    for i in 0..r.thruster_axes.len() {
-        if enabled.get(i).copied().unwrap_or(r.thruster_enabled[i]) && r.thruster_thrust[i] > 0.0 {
-            let force = super::scale3(r.thruster_axes[i], r.thruster_thrust[i]);
-            torque = super::add3(torque, super::cross3(r.thruster_arms[i], force));
+    for (i, &magnitude) in thrust.iter().enumerate() {
+        if enabled[i] && magnitude > 0.0 {
+            let force = super::scale3(axes[i], magnitude);
+            torque = super::add3(torque, super::cross3(arms[i], force));
         }
     }
     torque
@@ -894,42 +930,90 @@ fn held_commands((wheels, dipoles): (&[f64], &[f64])) -> Vec<f64> {
 }
 
 /// End state and inputs held up to a mask change since the previous sample.
-struct ThrusterInterval {
+struct CommandInterval {
     time: f64,
     state: Vec<f64>,
-    torque: [f64; 3],
+    enabled: Vec<bool>,
     commands: Vec<f64>,
+    cutoff: bool,
+}
+
+impl CommandInterval {
+    fn applies_to(&self, model: &ProcessModel) -> bool {
+        self.cutoff || model.flags & THRUSTER != 0
+    }
+}
+
+/// A paused estimate has its own epoch. Retain one set of held inputs,
+/// however long navigation is unavailable.
+struct PredictionGap {
+    start: f64,
+    commands: Vec<f64>,
+    thrusters: Vec<bool>,
+    wheel_momenta: Vec<f64>,
+    history_lost: bool,
 }
 
 /// Advance the process model to this tick: commands held since the last
-/// control update, the simulated (true) wheel momentum and the environment.
+/// control update, the selected wheel telemetry and the environment.
 fn process_inputs(
     model: &mut ProcessModel,
+    hardware: Option<&ModelSatellite>,
     r: &Runtime,
     magnetic: Option<&magnetic_native::NativeMagneticField>,
     y: &[f64],
     jd: f64,
-    interval: Option<ThrusterInterval>,
+    interval: Option<CommandInterval>,
     requests: (&[f64], &[f64]),
+    navigation: Option<&OrbitSampler>,
+    wheel_speed: Option<&[f64]>,
 ) -> Result<ProcessInputs, String> {
-    let mut env = estimator_environment(r, magnetic, y, jd, model.flags)?;
+    let pos = super::vec3(&y[POSITION..]);
+    let vel = super::vec3(&y[VELOCITY..]);
+    let orbit = navigation.map_or((pos, vel), |nav| nav.reference(pos, vel));
+    let mut env = estimator_environment(r, magnetic, orbit, jd, model.flags)?;
+    if model.flags & THRUSTER != 0 {
+        let enabled = interval
+            .as_ref()
+            .map_or(&r.thruster_enabled, |i| &i.enabled);
+        env[14..17].copy_from_slice(&thruster_torque(r, hardware, enabled));
+    }
     let commands = if let Some(interval) = interval {
-        env[14..17].copy_from_slice(&interval.torque);
         interval.commands
     } else {
         held_commands(requests)
     };
-    let n_w = r.wheel_commands.len();
-    let momentum = (0..n_w).map(|i| y[13 + i]).collect();
+    let momentum = match wheel_speed {
+        Some(speed) => speed
+            .iter()
+            .zip(&model.wheel_inertias)
+            .map(|(omega, inertia)| omega * inertia)
+            .collect(),
+        None => y[BASE_SIZE..BASE_SIZE + r.wheel_commands.len()].to_vec(),
+    };
     Ok(model.advance(env, commands, momentum))
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct OnboardInputs {
+    pub ideal_attitude: bool,
+    pub ideal_rate: bool,
+    pub ideal_orbit: bool,
+    pub strict: bool,
+    pub member: usize,
+}
+
 pub struct SimulationSampler {
+    pub(super) ignore_thruster_force: bool,
+    pub(super) onboard: Option<OnboardInputs>,
+    pub(super) onboard_mode: i64,
+    pub(super) wheel_speeds: Option<WheelSpeedSampler>,
     pub specs: Vec<SensorSpec>,
     pub counts: [usize; 8],
     /// Measurement models of the live estimator: its own model satellite's
     /// sensors, or the plant's. The enable flags always follow the plant.
     pub estimator_config: super::attitude_mekf::SensorConfig,
+    pub(super) saturation: super::process_model::SaturationSettings,
     /// The plant's sensors as an estimator without a model sees them.
     plant_config: super::attitude_mekf::SensorConfig,
     /// The model satellite of the live estimator (`None`: the plant). Each
@@ -944,7 +1028,10 @@ pub struct SimulationSampler {
     pub process: Option<ProcessModel>,
     pub(super) estimator_failure: EstimatorFailure,
     pub(super) health: Health,
-    thruster_intervals: Vec<ThrusterInterval>,
+    pub(super) gyro_valid: bool,
+    command_intervals: Vec<CommandInterval>,
+    prediction_gap: Option<PredictionGap>,
+    attitude_started: bool, // Run-wide, including across mode switches.
     pub is_ekf: bool,
     /// Recorded estimate columns, for every estimator the run may switch to.
     pub layout: RecordLayout,
@@ -971,7 +1058,7 @@ pub struct SimulationSampler {
     pub expected_width: usize,
     /// Attitude and rate held through modes without an estimator, so the
     /// next estimator warm-starts from them.
-    held_quaternion_and_rate: Option<([f64; 4], [f64; 3])>,
+    held_quaternion_and_rate: Option<([f64; 4], Option<[f64; 3]>)>,
     pub recorded_rows: usize,
     batched_workspace: Option<Box<super::attitude_batched_ukf::BatchedWorkspace>>,
     scratch_clean: [Vec<f64>; 8],
@@ -981,7 +1068,13 @@ pub struct SimulationSampler {
     sensor_chol3: Vec<[[f64; 3]; 3]>,
     expected_missing: Vec<f64>,
     pub orbit: Option<OrbitSampler>,
+    /// Called at the first reading a filter could not use in the run, with
+    /// the sensor index and the time. Python sets it to raise a warning.
+    pub report_first_skip: Option<FirstSkipHook>,
 }
+
+/// See [`SimulationSampler::report_first_skip`].
+pub type FirstSkipHook = Box<dyn Fn(usize, f64) -> Result<(), String> + Send + Sync>;
 
 impl SimulationSampler {
     /// A sampler without a process model (constant-rate prediction). The
@@ -1028,7 +1121,10 @@ impl SimulationSampler {
         }
         let scratch_readings_flat = vec![f64::NAN; total_width];
         let expected_width = if estimate.is_some() {
-            specs.iter().filter(|s| s.kind == 4 || s.kind == 5).count()
+            specs
+                .iter()
+                .filter(|s| s.kind == SENSOR_FINE_SUN_SENSOR || s.kind == SENSOR_FINE_EARTH_SENSOR)
+                .count()
         } else {
             0
         };
@@ -1039,12 +1135,18 @@ impl SimulationSampler {
             .collect();
         Self {
             specs,
+            ignore_thruster_force: false,
             sensor_chol3,
             counts,
             estimator_config,
+            saturation: super::process_model::SaturationSettings::default(),
             plant_config,
             estimator_model: None,
             controller_model: None,
+            onboard: None,
+            onboard_mode: -1,
+            wheel_speeds: None,
+            gyro_valid: false,
             health: if estimate
                 .as_ref()
                 .is_some_and(EstimateState::is_determination)
@@ -1057,7 +1159,9 @@ impl SimulationSampler {
             estimate,
             process,
             batched_workspace: None,
-            thruster_intervals: Vec::new(),
+            command_intervals: Vec::new(),
+            prediction_gap: None,
+            attitude_started: false,
             is_ekf,
             layout,
             epoch_jd,
@@ -1083,6 +1187,7 @@ impl SimulationSampler {
             scratch_readings_flat,
             expected_missing: vec![0.0; expected_width],
             orbit: None,
+            report_first_skip: None,
         }
     }
 
@@ -1092,17 +1197,43 @@ impl SimulationSampler {
         if self.counts[6] == 0 {
             return Err("an orbit estimator requires at least one GNSS sensor".to_owned());
         }
-        self.orbit = Some(OrbitSampler::new(estimator, use_estimated, &self.specs));
+        // Orbit estimation uses the shared onboard model independently of
+        // attitude-filter overrides and mode changes.
+        let specs = self
+            .controller_model
+            .as_ref()
+            .map_or(&self.specs, |model| &model.specs);
+        let use_estimated = self.onboard.map_or(use_estimated, |p| !p.ideal_orbit);
+        self.orbit = Some(OrbitSampler::new(estimator, use_estimated, specs));
         Ok(())
     }
 
-    /// `y` with [7..13] replaced by the orbit the goal should use.
+    /// The controller and OBC use the same mechanical model. Before the
+    /// first encoder sample wheel conditions are unavailable.
+    pub(super) fn controller_momenta<'a>(&'a self, y: &'a [f64]) -> &'a [f64] {
+        match &self.wheel_speeds {
+            Some(encoders) => &encoders.controller_momentum,
+            None => y.get(13..).unwrap_or_default(),
+        }
+    }
+
+    /// Substitute onboard wheel and orbit inputs in a scratch state only.
     pub fn goal_state_into(&self, y: &[f64], out: &mut Vec<f64>) {
         y.clone_into(out);
-        if let Some(orbit) = self.orbit.as_ref() {
-            let (r, v) = orbit.reference(super::vec3(&y[7..]), super::vec3(&y[10..]));
-            out[7..10].copy_from_slice(&r);
-            out[10..13].copy_from_slice(&v);
+        if let Some(encoders) = &self.wheel_speeds {
+            if encoders.controller_momentum.iter().all(|h| h.is_finite()) {
+                out[13..].copy_from_slice(&encoders.controller_momentum);
+            } else {
+                // No aggregate FDIR or wheel comparison on a partial reading.
+                out[13..].fill(f64::NAN);
+            }
+        }
+        if self.missing_orbit() {
+            out[POSITION..BASE_SIZE].fill(f64::NAN);
+        } else if let Some(orbit) = self.orbit.as_ref() {
+            let (r, v) = orbit.reference(super::vec3(&y[POSITION..]), super::vec3(&y[VELOCITY..]));
+            out[POSITION..VELOCITY].copy_from_slice(&r);
+            out[VELOCITY..BASE_SIZE].copy_from_slice(&v);
         }
     }
 
@@ -1113,11 +1244,33 @@ impl SimulationSampler {
             .is_some_and(|o| o.use_estimated && o.estimate.valid)
     }
 
+    pub(super) fn missing_orbit(&self) -> bool {
+        self.onboard.is_some_and(|p| !p.ideal_orbit) && !self.uses_estimated_orbit()
+    }
+
+    fn filter_needs_orbit(&self, magnetic_prediction: bool) -> bool {
+        self.estimate.is_some()
+            && (magnetic_prediction
+                || self.process.as_ref().is_some_and(|model| {
+                    model.flags & !THRUSTER != 0 || !model.mtq_axes.is_empty()
+                })
+                || self.specs.iter().any(|s| {
+                    s.enabled
+                        && matches!(
+                            SENSOR_NAMES[s.kind],
+                            "magnetometer"
+                                | "coarse_sun_sensor"
+                                | "fine_sun_sensor"
+                                | "fine_earth_sensor"
+                        )
+                }))
+    }
+
     fn update_orbit(&mut self, time: f64, jd: f64) -> Result<(), String> {
         let Some(orbit) = self.orbit.as_mut() else {
             return Ok(());
         };
-        let gnss = self.specs.iter().filter(|s| s.kind == 6);
+        let gnss = self.specs.iter().filter(|s| s.kind == SENSOR_GNSS);
         for (sensor, measurement) in gnss.zip(&mut orbit.measurements) {
             if sensor.enabled {
                 measurement.value.copy_from_slice(
@@ -1158,24 +1311,101 @@ impl SimulationSampler {
         r.magnetic.as_ref().or(self.sampling_magnetic.as_ref())
     }
 
-    pub(super) fn end_thruster_interval(
+    pub(super) fn end_command_interval(
         &mut self,
         time: f64,
         y: &[f64],
         r: &Runtime,
-        next_enabled: &[bool],
+        cutoff: bool,
         requests: Option<(&[f64], &[f64])>,
     ) {
-        let torque = thruster_torque(r, &r.thruster_enabled);
-        if torque == thruster_torque(r, next_enabled) {
-            return;
-        }
-        self.thruster_intervals.push(ThrusterInterval {
+        // The selected filter replays these commands with its own model.
+        // A future navigation fix cannot supply this boundary's orbit.
+        let mut state = Vec::new();
+        self.goal_state_into(y, &mut state);
+        self.command_intervals.push(CommandInterval {
+            cutoff,
             time,
-            state: y.to_vec(),
-            torque,
+            state,
+            enabled: r.thruster_enabled.clone(),
             commands: held_commands(requests.unwrap_or((&r.wheel_commands, &r.dipole_commands))),
         });
+    }
+
+    /// Keep the prior at its last prediction epoch during an inhibited tick.
+    /// A later GNSS fix cannot recover the orbit at an earlier command change.
+    fn prediction_inhibited(
+        &mut self,
+        time: f64,
+        r: &Runtime,
+        requests: (&[f64], &[f64]),
+        magnetic_prediction: bool,
+    ) -> bool {
+        if self.health == Health::Blocked || self.estimate.is_none() {
+            return false;
+        }
+        let missing_orbit = self.missing_orbit();
+        let missing = missing_orbit && self.filter_needs_orbit(magnetic_prediction);
+        let model = self.process.as_ref();
+        let boundary = model.and_then(|model| {
+            self.command_intervals
+                .iter()
+                .find(|span| span.applies_to(model))
+        });
+        let interior = boundary.is_some_and(|span| !super::time_reached(span.time, time));
+        let missing_boundary = interior
+            && self.onboard.is_some_and(|p| !p.ideal_orbit)
+            && model.is_some_and(|m| m.flags & !THRUSTER != 0 || !m.mtq_axes.is_empty())
+            && boundary.is_some_and(|span| !span.state[POSITION].is_finite());
+        if !missing && !missing_boundary && self.prediction_gap.is_none() {
+            return false;
+        }
+        if time <= self.previous_time {
+            return missing;
+        }
+        // Use commands held up to this tick, including a coincident cutoff.
+        let gap = self.prediction_gap.get_or_insert_with(|| PredictionGap {
+            start: self.previous_time,
+            commands: boundary
+                .map_or_else(|| held_commands(requests), |span| span.commands.clone()),
+            thrusters: boundary
+                .map_or(&r.thruster_enabled, |span| &span.enabled)
+                .clone(),
+            wheel_momenta: self.previous_wheel_momenta.clone(),
+            history_lost: false,
+        });
+        if let Some(model) = model {
+            let changed = match boundary {
+                Some(span) => span.commands != gap.commands,
+                None => requests.0.iter().chain(requests.1).ne(&gap.commands),
+            };
+            let mask = boundary.map_or(&r.thruster_enabled, |span| &span.enabled);
+            gap.history_lost |= missing_boundary
+                || (missing && interior)
+                || changed
+                || (model.flags & THRUSTER != 0 && gap.thrusters != *mask);
+        }
+        let determination = self
+            .estimate
+            .as_ref()
+            .is_some_and(EstimateState::is_determination);
+        if gap.history_lost
+            && !determination
+            && !self.attitude_started
+            && !self.health.failed()
+            && self.onboard.is_some()
+            && !missing_orbit
+        {
+            // First fix after changing commands. Correct the untouched prior at
+            // dt=0 rather than replaying earlier inputs with today's orbit.
+            self.command_intervals.clear();
+            self.prediction_gap = None;
+            self.previous_time = time;
+            return false;
+        }
+        // A determination can acquire a fresh solution. REQUEST starts
+        // each mode with empty memory.
+        missing || (gap.history_lost && !determination)
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -1200,6 +1430,13 @@ impl SimulationSampler {
         requests: Option<(&[f64], &[f64])>,
     ) -> Result<(), String> {
         let requests = requests.unwrap_or((&r.wheel_commands, &r.dipole_commands));
+        if let Some(encoders) = &mut self.wheel_speeds {
+            let inertia = self
+                .controller_model
+                .as_ref()
+                .map_or(&r.wheel_inertias, |model| &model.wheel_inertias);
+            encoders.sample(&y[13..], inertia, self.seed, tick)?;
+        }
         for k in 0..8 {
             self.scratch_clean[k].fill(f64::NAN);
             self.scratch_reading[k].fill(f64::NAN);
@@ -1217,10 +1454,15 @@ impl SimulationSampler {
             Some(_) => {}
         }
         let jd = self.epoch_jd + time / 86400.0;
-        let q = [y[0], y[1], y[2], y[3]];
-        let w = super::vec3(&y[4..]);
-        let pos = super::vec3(&y[7..]);
-        let vel = super::vec3(&y[10..]);
+        let q = [
+            y[QUATERNION],
+            y[QUATERNION + 1],
+            y[QUATERNION + 2],
+            y[QUATERNION + 3],
+        ];
+        let w = super::vec3(&y[RATES..]);
+        let pos = super::vec3(&y[POSITION..]);
+        let vel = super::vec3(&y[VELOCITY..]);
         let earth = pos.map(|x| -x);
         let mut sun = [0.0; 3];
         let mut sun_dir = [0.0; 3];
@@ -1268,11 +1510,12 @@ impl SimulationSampler {
             [0.0; 3]
         };
         let specific = if self.counts[7] > 0 {
-            let d = super::derivative_vec(y, jd, r)?;
+            let mut d = vec![0.; y.len()];
+            super::derivative_with_force_policy(y, jd, r, &mut d, y, self.ignore_thruster_force)?;
             let g = gravity_native::native_acceleration(pos, r.mu, r.radius, &r.zonals)
                 .map_err(|e| e.to_string())?;
             super::sub3(
-                super::vec3(&d[10..]),
+                super::vec3(&d[VELOCITY..]),
                 super::add3(g, super::third_body_acceleration(pos, jd, r)?),
             )
         } else {
@@ -1286,23 +1529,27 @@ impl SimulationSampler {
             let kind = s.kind;
             let ori = s.ori;
             let mis = s.mis;
-            if kind == 3 && !visible {
+            if kind == SENSOR_COARSE_SUN_SENSOR && !visible {
                 continue;
             }
-            if (kind == 4 || kind == 5)
+            if (kind == SENSOR_FINE_SUN_SENSOR || kind == SENSOR_FINE_EARTH_SENSOR)
                 && !k::fine_direction_available(
-                    if kind == 4 { sun } else { earth },
+                    if kind == SENSOR_FINE_SUN_SENSOR {
+                        sun
+                    } else {
+                        earth
+                    },
                     q,
                     ori,
                     mis,
                     s.fov,
                     true,
-                    kind == 5 || visible,
+                    kind == SENSOR_FINE_EARTH_SENSOR || visible,
                 )
             {
                 continue;
             }
-            if kind == 2 && !s.tracker_available(earth, sun, q) {
+            if kind == SENSOR_AUTONOMOUS_STAR_TRACKER && !s.tracker_available(earth, sun, q) {
                 continue;
             }
             if let Some(Some(gate)) = self.star_gates.get(index) {
@@ -1325,15 +1572,19 @@ impl SimulationSampler {
                     &mut self.scratch_clean[kind]
                 };
                 match kind {
-                    0 => {
+                    SENSOR_GYROSCOPE => {
                         let v = k::rate_measurement(
                             w, ori, mis, b, l, s.saturation, noisy, z,
                         );
                         dest[s.offset..s.offset + 3].copy_from_slice(&v);
                     }
-                    1 | 7 => {
+                    SENSOR_MAGNETOMETER | SENSOR_ACCELEROMETER => {
                         let v = k::vector_measurement(
-                            if kind == 1 { field } else { specific },
+                            if kind == SENSOR_MAGNETOMETER {
+                                field
+                            } else {
+                                specific
+                            },
                             q,
                             ori,
                             mis,
@@ -1345,12 +1596,12 @@ impl SimulationSampler {
                         );
                         dest[s.offset..s.offset + 3].copy_from_slice(&v);
                     }
-                    2 => {
+                    SENSOR_AUTONOMOUS_STAR_TRACKER => {
                         let v = k::star_tracker_measurement(q, ori, mis, l, z);
                         dest[s.offset..s.offset + 4].copy_from_slice(&v);
                     }
-                    3 => {
-                        let v = k::scalar_sun_measurement_with_earthshine(
+                    SENSOR_COARSE_SUN_SENSOR => {
+                        let v = k::scalar_sun_measurement_with_earthshine_in_cone(
                             sun_dir,
                             q,
                             ori,
@@ -1363,12 +1614,17 @@ impl SimulationSampler {
                             noisy,
                             k::MeasurementNoise::when(noisy, draw[0]),
                             earthshine(s, q, sun, pos),
+                            s.fov[0],
                         );
                         dest[s.offset] = v;
                     }
-                    4 | 5 => {
+                    SENSOR_FINE_SUN_SENSOR | SENSOR_FINE_EARTH_SENSOR => {
                         let v = k::fine_direction_measurement(
-                            if kind == 4 { sun } else { earth },
+                            if kind == SENSOR_FINE_SUN_SENSOR {
+                                sun
+                            } else {
+                                earth
+                            },
                             q,
                             ori,
                             mis,
@@ -1394,9 +1650,22 @@ impl SimulationSampler {
         }
 
         self.update_orbit(time, jd)?;
+        let inhibit = self.prediction_inhibited(time, r, requests, need_aug_mag);
+        if inhibit {
+            let waiting = self.orbit.is_some() && self.missing_orbit() && !self.attitude_started;
+            if let Some(policy) = self.onboard.filter(|p| p.strict && !waiting) {
+                return Err(format!(
+                    "satellite sat_{:03}, t={time} s, ADCS mode {}: attitude estimator needs orbit",
+                    policy.member, self.onboard_mode
+                ));
+            }
+        }
         // The attitude references follow the orbit estimate when one exists
         // and is selected; the sensor readings above always use the truth.
-        let (field, sun, earth) = if self.uses_estimated_orbit() {
+        let (field, sun, earth) = if self.missing_orbit() {
+            visible = false;
+            ([f64::NAN; 3], [f64::NAN; 3], [f64::NAN; 3])
+        } else if self.uses_estimated_orbit() {
             let orbit = self.orbit.as_ref().expect("orbit estimate in use");
             let ref_pos = orbit.estimate.position;
             let ref_sun = if self.sun_needed {
@@ -1427,9 +1696,9 @@ impl SimulationSampler {
         self.scratch_readings_flat.fill(f64::NAN);
         for (i, s) in self.specs.iter().enumerate() {
             self.estimator_config.reference[i] = match s.kind {
-                1 => field,
-                3 | 4 => sun,
-                5 => earth,
+                SENSOR_MAGNETOMETER => field,
+                SENSOR_COARSE_SUN_SENSOR | SENSOR_FINE_SUN_SENSOR => sun,
+                SENSOR_FINE_EARTH_SENSOR => earth,
                 _ => [0.0; 3],
             };
             let off = self.estimator_config.offsets[i];
@@ -1438,10 +1707,27 @@ impl SimulationSampler {
                 .copy_from_slice(&self.scratch_reading[s.kind][s.offset..s.offset + w_len]);
         }
 
+        let determination = self
+            .estimate
+            .as_ref()
+            .is_some_and(EstimateState::is_determination);
+        if determination {
+            self.gyro_valid = super::attitude_determination::determination_rate(
+                &self.scratch_readings_flat,
+                &self.estimator_config,
+            )
+            .is_some();
+        }
         // Continue sampling during recovery, but never update a corrupted
         // filter. A mode switch or reset installs a fresh prior.
-        if self.health != Health::Blocked {
+        if inhibit {
+            self.gyro_valid = false;
+            if !self.health.failed() {
+                self.health = Health::Acquiring;
+            }
+        } else if self.health != Health::Blocked {
             let skipped_before = self.first_skipped().is_some();
+            self.attitude_started |= self.estimate.is_some();
             let update = self.update_attitude(y, time, r, requests, jd, field, sun, earth, visible);
             if let Some(est) = self.estimate.as_ref() {
                 self.health =
@@ -1451,25 +1737,56 @@ impl SimulationSampler {
                 update?;
             }
             if !skipped_before {
-                if let Some(sensor) = self.first_skipped() {
-                    // Once per run; the counts hold the rest.
-                    eprintln!(
-                        "WARNING: measurement update of sensor {sensor} skipped at t = {time} s \
-                         (singular innovation covariance or non-finite prediction). \
-                         Record skipped_measurements to count all of them."
-                    );
+                // Once per run; the counts hold the rest.
+                if let (Some(sensor), Some(report)) =
+                    (self.first_skipped(), self.report_first_skip.as_ref())
+                {
+                    report(sensor, time)?;
                 }
             }
         }
-        self.thruster_intervals.clear();
-        if self.health == Health::Blocked {
+        if determination && !self.gyro_valid {
+            self.scratch_estimate[4..7].fill(f64::NAN);
+        }
+        self.command_intervals.clear();
+        if self.health == Health::Valid || self.health == Health::Blocked {
+            self.prediction_gap = None;
+        } else if !inhibit && matches!(self.estimate, Some(EstimateState::Request(_))) {
+            // REQUEST advanced its memory even if it is still acquiring.
+            if let Some(gap) = &mut self.prediction_gap {
+                gap.start = time;
+            }
+        }
+        if inhibit || self.health == Health::Blocked {
             self.previous_time = time;
             self.scratch_estimate.fill(f64::NAN);
+            // Missing references block the attitude solve, not the independent gyro.
+            if inhibit && self.health == Health::Acquiring {
+                let base = match self.estimate.as_mut() {
+                    Some(EstimateState::Quest(est)) => Some(&mut est.base),
+                    Some(EstimateState::Triad(base)) => Some(base),
+                    Some(EstimateState::Request(est)) => Some(&mut est.base),
+                    _ => None,
+                };
+                if let Some(base) = base {
+                    if let Some(rate) = super::attitude_determination::determination_rate(
+                        &self.scratch_readings_flat,
+                        &self.estimator_config,
+                    ) {
+                        base.rate = rate;
+                        self.scratch_estimate[4..7].copy_from_slice(&rate);
+                        self.gyro_valid = true;
+                    }
+                }
+            }
             // A restarted filter must see just the next wheel impulse,
             // including when the failed update stopped between samples.
-            if self.layout.aug_meta.is_some() && !r.wheel_axes.is_empty() {
+            if self.wheel_speeds.is_none()
+                && self.layout.aug_meta.is_some()
+                && !r.wheel_axes.is_empty()
+            {
                 let momenta = y
-                    .get(13..13 + r.wheel_axes.len())
+                    .get(BASE_SIZE..BASE_SIZE + r.wheel_axes.len())
                     .ok_or("missing wheel momenta in estimator state")?;
                 self.previous_wheel_momenta.clear();
                 self.previous_wheel_momenta.extend_from_slice(momenta);
@@ -1499,40 +1816,58 @@ impl SimulationSampler {
         debug_assert!(augmented.is_none() || self.layout.aug_meta.is_some());
         // A mode without an estimator still advances the clock, so the next
         // estimator predicts over one sensor interval, as in Python.
-        let mut start = self.previous_time;
+        let mut start = self
+            .prediction_gap
+            .as_ref()
+            .map_or(self.previous_time, |gap| gap.start);
         self.previous_time = time;
+        if let Some(gap) = &self.prediction_gap {
+            self.previous_wheel_momenta.clone_from(&gap.wheel_momenta);
+        }
         // Keep wheel samples across mode switches. A physical parameter
         // filter consumes the impulse span by span in predict_interval.
         let uses_impulse = self.process.is_some()
             && augmented.is_some_and(|m| m.n_bias < m.n_aug);
-        let (mut applied_torque, wheel_momentum) =
-            if !uses_impulse && self.layout.aug_meta.is_some() && !r.wheel_axes.is_empty() {
-                let axes = self
-                    .estimator_model
-                    .as_ref()
-                    .map_or(&r.wheel_axes, |m| &m.wheel_axes);
-                let momenta = y
-                    .get(13..13 + axes.len())
-                    .ok_or("missing wheel momenta in estimator state")?;
-                augmented_wheel_inputs(
-                    axes,
-                    momenta,
-                    &mut self.previous_wheel_momenta,
-                    time - start,
-                )
-            } else {
-                ([0.0; 3], [0.0; 3])
-            };
+        // An encoder reading is a speed, not a delivered impulse. Physical
+        // parameter filters need a separate noise model for differencing it.
+        if self.wheel_speeds.is_some() && uses_impulse {
+            return Err("wheel speed measurements cannot supply an augmented wheel impulse".into());
+        }
+        let (mut applied_torque, wheel_momentum) = if !uses_impulse
+            && self.wheel_speeds.is_none()
+            && self.layout.aug_meta.is_some()
+            && !r.wheel_axes.is_empty()
+        {
+            let axes = self
+                .estimator_model
+                .as_ref()
+                .map_or(&r.wheel_axes, |m| &m.wheel_axes);
+            let momenta = y
+                .get(BASE_SIZE..BASE_SIZE + axes.len())
+                .ok_or("missing wheel momenta in estimator state")?;
+            augmented_wheel_inputs(
+                axes,
+                momenta,
+                &mut self.previous_wheel_momenta,
+                time - start,
+            )
+        } else {
+            ([0.0; 3], [0.0; 3])
+        };
         // Replay after mode selection, so intermediate OBC monitors saw
         // the last sampled estimate and the selected filter owns the prior.
         let inputs = match (self.process.as_mut(), self.estimate.as_mut()) {
             (Some(model), Some(est)) => {
                 let magnetic = r.magnetic.as_ref().or(self.sampling_magnetic.as_ref());
+                let hardware = self.estimator_model.as_ref();
                 let mut last = None;
-                if model.flags & THRUSTER != 0 {
-                    for mut interval in self.thruster_intervals.drain(..) {
+                if !self.command_intervals.is_empty() {
+                    for mut interval in self.command_intervals.drain(..) {
+                        if !interval.applies_to(model) {
+                            continue;
+                        }
                         let end = interval.time;
-                        if end == time {
+                        if super::time_reached(end, time) {
                             // A coincident change ends the normal measurement step.
                             last = Some(interval);
                             break;
@@ -1540,7 +1875,18 @@ impl SimulationSampler {
                         let state = std::mem::take(&mut interval.state);
                         let end_jd = self.epoch_jd + end / 86400.0;
                         let inputs = process_inputs(
-                            model, r, magnetic, &state, end_jd, Some(interval), requests,
+                            model,
+                            hardware,
+                            r,
+                            magnetic,
+                            &state,
+                            end_jd,
+                            Some(interval),
+                            requests,
+                            None,
+                            self.wheel_speeds
+                                .as_ref()
+                                .map(|s| s.previous_speed.as_slice()),
                         )?;
                         est.predict_interval(
                             end - start, model, inputs, &state, &mut self.previous_wheel_momenta,
@@ -1548,7 +1894,18 @@ impl SimulationSampler {
                         start = end;
                     }
                 }
-                let inputs = process_inputs(model, r, magnetic, y, jd, last, requests)?;
+                let inputs = process_inputs(
+                    model,
+                    hardware,
+                    r,
+                    magnetic,
+                    y,
+                    jd,
+                    last,
+                    requests,
+                    self.orbit.as_ref(),
+                    self.wheel_speeds.as_ref().map(|s| s.speed.as_slice()),
+                )?;
                 if est.aug_meta().is_some() {
                     // Consume the final span before the single measurement
                     // update. The update sees dt = 0, preventing a second prediction.
@@ -1809,13 +2166,17 @@ impl SimulationSampler {
             std::array::from_fn(|a| std::array::from_fn(|b| e[start + a * 3 + b]));
         let mut column = 0;
         for (i, s) in self.specs.iter().enumerate() {
-            if s.kind != 4 && s.kind != 5 {
+            if s.kind != SENSOR_FINE_SUN_SENSOR && s.kind != SENSOR_FINE_EARTH_SENSOR {
                 continue;
             }
             // The estimate expects a reading through the estimator's
             // own model of the sensor.
             let expected = k::fine_direction_expected(
-                if s.kind == 4 { sun } else { earth },
+                if s.kind == SENSOR_FINE_SUN_SENSOR {
+                    sun
+                } else {
+                    earth
+                },
                 q_est,
                 self.estimator_config.orientation[i],
                 self.estimator_config.misalignment[i],
@@ -1823,7 +2184,7 @@ impl SimulationSampler {
                 covariance,
                 EXPECTED_READING_MARGIN_SIGMA,
                 s.enabled,
-                s.kind == 5 || visible,
+                s.kind == SENSOR_FINE_EARTH_SENSOR || visible,
             );
             let off = self.estimator_config.offsets[i];
             let arrived = self.scratch_readings_flat[off..off + 2]
@@ -1852,6 +2213,7 @@ impl SimulationSampler {
         if model.wheel_axes.len() != r.wheel_commands.len()
             || model.wheel_inertias.len() != r.wheel_commands.len()
             || model.wheel_max_torque.len() != r.wheel_commands.len()
+            || model.wheel_max_momentum.len() != r.wheel_commands.len()
             || model.mtq_axes.len() != r.dipole_commands.len()
             || model.mtq_max_dipole.len() != r.dipole_commands.len()
         {
@@ -1874,6 +2236,11 @@ impl SimulationSampler {
             *flag = plant.enabled;
         }
         config
+    }
+
+    pub(super) fn set_saturation(&mut self, settings: super::process_model::SaturationSettings) {
+        self.saturation = settings;
+        set_saturation(&mut self.estimator_config, settings);
     }
 
     /// Give the live estimator its own sensor models and actuator axes.
@@ -1945,7 +2312,10 @@ impl SimulationSampler {
     pub fn reserve_estimators(&mut self, others: &[EstimateState]) -> Result<(), String> {
         self.layout = RecordLayout::for_estimates(self.estimate.iter().chain(others.iter()))?;
         self.expected_width = if self.layout.width > 0 {
-            self.specs.iter().filter(|s| s.kind == 4 || s.kind == 5).count()
+            self.specs
+                .iter()
+                .filter(|s| s.kind == SENSOR_FINE_SUN_SENSOR || s.kind == SENSOR_FINE_EARTH_SENSOR)
+                .count()
         } else {
             0
         };
@@ -1973,12 +2343,18 @@ impl SimulationSampler {
         // Each estimator brings its own process model; a fresh clone of the
         // slot's model remembers no inputs.
         self.process = process;
+        let carry_rate = self.gyro_valid
+            || !self
+                .estimate
+                .as_ref()
+                .is_some_and(EstimateState::is_determination);
+        self.gyro_valid = false;
         let Some(mut next_est) = next else {
-            if self.health.failed() {
+            if self.prediction_gap.take().is_some() || self.health.failed() {
                 self.held_quaternion_and_rate = None;
             } else if let Some(ref prev) = self.estimate {
                 let c = prev.to_carry();
-                self.held_quaternion_and_rate = Some((c.quaternion, c.rate));
+                self.held_quaternion_and_rate = Some((c.quaternion, carry_rate.then_some(c.rate)));
             }
             self.estimate = None;
             self.health = self.health.switched(false);
@@ -1986,6 +2362,9 @@ impl SimulationSampler {
             return Ok(());
         };
         self.validate_estimator(&next_est)?;
+        if reset || self.health.failed() {
+            self.prediction_gap = None;
+        }
         // Acquiring determinations still carry their held mean. Only an
         // actual loss or a corrupted state invalidates the handoff.
         if !reset && !self.health.failed() {
@@ -2007,6 +2386,9 @@ impl SimulationSampler {
                         }
                     }
                     let mut target = next_est.to_carry();
+                    if !carry_rate {
+                        source.rate = target.rate;
+                    }
                     super::handoff::carry_estimate(&source, &mut target)?;
                     next_est.set_from_carry(&target);
                 }
@@ -2014,13 +2396,13 @@ impl SimulationSampler {
                     let held = match prev {
                         Some(p) => {
                             let c = p.to_carry();
-                            Some((c.quaternion, c.rate))
+                            Some((c.quaternion, carry_rate.then_some(c.rate)))
                         }
                         None => self.held_quaternion_and_rate,
                     };
                     if let Some((q, w)) = held {
                         let mut target = next_est.to_carry();
-                        target.set_held_mean(q, w)?;
+                        target.set_held_mean(q, w.unwrap_or(target.rate))?;
                         next_est.set_from_carry(&target);
                     }
                 }

@@ -3,6 +3,7 @@ from GenADCS.backends.cpp.propagation import _separate as _separate_native
 from ._solver import OrbitalSolver as _NativeOrbitalSolver
 from GenADCS.backends.python.propagation.coupled_propagators._state_layout import pack_state
 from GenADCS.backends.python.state import OrbitalState, State
+from GenADCS.backends.shared._sgp4_time import stepped_orbit
 import numpy as np
 
 class OrbitalSolver:
@@ -27,8 +28,9 @@ class OrbitalSolver:
             return self._propagator.step(state, environment, dynamics)
         mu = float(environment.planetary_body.gravitational_parameter)
         values = self._native.step(pack_state(state, state.internal.wheel_momentum.size), mu)
-        orbit = OrbitalState.from_cartesian(values[7:10], values[10:13],
-            state.orbit.julian_date + self.dt / 86400.0, state.orbit.ephemeris)
+        orbit = stepped_orbit(
+            OrbitalState.from_cartesian, state.orbit, self.dt, values[7:10], values[10:13]
+        )
         return State(state.attitude, orbit, state.internal)
     def integrate(self, state, environment, dynamics, tf, record_every=1):
         if isinstance(record_every, bool) or not isinstance(record_every, int) or record_every < 1:

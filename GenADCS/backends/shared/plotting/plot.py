@@ -2,18 +2,28 @@
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 from typing import Sequence
 
 import numpy as np
 
+from GenADCS.backends.shared.obc_puml import automatic_target
 from GenADCS.backends.shared.simulationresult import SimulationResult
+from GenADCS.backends.shared.simulationresult.configuration.satellite_codec import decode_satellite
 from GenADCS.backends.shared.simulationresult.satellite_configuration import (
     UNREADABLE_CONFIGURATION,
-    saved_part,
 )
 
 MODES = ("single", "spaghetti", "1sigma", "10-90")
+_DIAGNOSTICS = {
+    "measurement_innovation",
+    "measurement_residual",
+    "measurement_innovation_covariance",
+    "kalman_gain",
+    "normalized_innovation_squared",
+    "normalized_estimation_error_squared",
+}
 
 
 def _runs(sim):
@@ -43,6 +53,18 @@ class Subplot:
             raise ValueError(f"{self.field} was not recorded for {self.satellite}")
         return satellite.times_s, np.asarray(values, dtype=float)
 
+    def _line_style(self, values):
+        style = dict(self.plot_kwargs)
+        if self.field in _DIAGNOSTICS and "marker" not in style and "markevery" not in style:
+            # A sample with no finite neighbour has no line segment to draw.
+            valid = np.isfinite(values)
+            isolated = valid.copy()
+            isolated[1:] &= ~valid[:-1]
+            isolated[:-1] &= ~valid[1:]
+            if isolated.any():
+                style.update(marker=".", markevery=np.flatnonzero(isolated))
+        return style
+
     def draw(self, ax, runs, mode):
         series = [self._series(run) for run in runs]
         width = series[0][1].shape[1]
@@ -56,10 +78,12 @@ class Subplot:
         colors = self.colors or [None] * width
         if mode == "single":
             series = series[:1]
+        if getattr(self, "_auto_rank_labels", False):
+            labels = _measurement_rank_labels(series, self.field)
         if mode in ("single", "spaghetti"):
             for index, (times, values) in enumerate(series):
                 for component in range(width):
-                    style = dict(self.plot_kwargs)
+                    style = self._line_style(values[:, component])
                     if mode == "spaghetti":
                         style.setdefault("alpha", max(0.15, 1 / len(series) ** 0.5))
                     if colors[component] is not None:
@@ -79,7 +103,7 @@ class Subplot:
                 center = np.median(samples, axis=0)
                 low, high = np.percentile(samples, [10, 90], axis=0)
             for component in range(width):
-                style = dict(self.plot_kwargs)
+                style = self._line_style(center[:, component])
                 if colors[component] is not None:
                     style.setdefault("color", colors[component])
                 line, = ax.plot(times, center[:, component], label=labels[component], **style)
@@ -321,11 +345,66 @@ class EstimatedRatePlot(Subplot):
         super().__init__("estimated_rate", **kwargs)
 
 
+def _measurement_rank_labels(series, field):
+    """Order by rank when a panel mixes two- and three-axis observations."""
+    widths = set()
+    for _, values in series:
+        widths.update(np.unique(np.isfinite(values).sum(axis=1)))
+    if 3 in widths:
+        ranks = (
+            ("largest", "second largest", "third largest")
+            if 2 in widths
+            else ("largest", "middle", "smallest")
+        )
+    elif 2 in widths:
+        ranks = ("largest", "smallest")
+    else:
+        ranks = ("largest",)
+    suffix = " singular value" if field == "kalman_gain" else ""
+    return [rank + suffix for rank in ranks] + ["_nolegend_"] * (3 - len(ranks))
+
+
+def _measurement_summary(matrices, option, *, covariance=False):
+    """Reduce only the active measurement coordinates at each tick.
+
+    A scalar or two-angle update pads unused columns (and covariance rows)
+    with NaN. Leave missing ticks and malformed blocks as gaps in the plot.
+    """
+    out = np.full((len(matrices), 1 if option == "trace" else 3), np.nan)
+    for width in (1, 2, 3):
+        rows = width if covariance else matrices.shape[1]
+        block = matrices[:, :rows, :width]
+        valid = np.all(np.isfinite(block), axis=(1, 2))
+        if width < 3:
+            valid &= np.all(np.isnan(matrices[:, :, width:]), axis=(1, 2))
+            if covariance:
+                valid &= np.all(np.isnan(matrices[:, width:, :width]), axis=(1, 2))
+        if not np.any(valid):
+            continue
+        active = block[valid]
+        if option == "trace":
+            if covariance:
+                out[valid, 0] = np.sqrt(np.maximum(np.trace(active, axis1=1, axis2=2), 0.0))
+            else:
+                out[valid, 0] = np.linalg.norm(active, axis=(1, 2))
+        elif covariance:
+            symmetric = 0.5 * (active + np.swapaxes(active, 1, 2))
+            out[valid, :width] = np.sqrt(np.maximum(np.linalg.eigvalsh(symmetric)[:, ::-1], 0.0))
+        else:
+            out[valid, :width] = np.linalg.svd(active, compute_uv=False)
+    return out
+
+
 class _EstimatedCovariancePlot(Subplot):
     def __init__(self, field, *, option="individual", **kwargs):
         if option not in ("individual", "trace", "eigenvalues"):
             raise ValueError("option must be 'individual', 'trace', or 'eigenvalues'")
         self.option = option
+        self._auto_rank_labels = (
+            field == "measurement_innovation_covariance"
+            and option == "eigenvalues"
+            and "labels" not in kwargs
+        )
         if "labels" not in kwargs:
             kwargs["labels"] = (("trace",) if option == "trace" else
                                 ("largest", "middle", "smallest") if option == "eigenvalues" else
@@ -335,6 +414,8 @@ class _EstimatedCovariancePlot(Subplot):
     def _series(self, run):
         times, values = super()._series(run)
         matrices = values.reshape((-1, 3, 3))
+        if self.field == "measurement_innovation_covariance" and self.option != "individual":
+            return times, _measurement_summary(matrices, self.option, covariance=True)
         if self.option == "trace":
             return times, np.sqrt(np.maximum(np.trace(matrices, axis1=1, axis2=2), 0.0))[:, None]
         if self.option == "eigenvalues":
@@ -368,23 +449,26 @@ class _EstimatedWithTruthPlot(Subplot):
     def _truth_series(self, run, times, width):
         raise NotImplementedError
 
+    def _comparison(self, runs, times, width):
+        # The dashed reference in ensemble plots belongs to the first run.
+        return None, None, self._truth_series(runs[0], times, width)
+
     def draw(self, ax, runs, mode):
+        if mode == "single":
+            runs = runs[:1]
         series = [self._series(run) for run in runs]
         width = series[0][1].shape[1]
         if any(values.shape[1] != width for _, values in series):
             raise ValueError("all runs must have the same number of components")
-        labels = list(self.labels) if self.labels is not None else [f"{self.field} {i}" for i in range(width)]
+        auto_labels, auto_ylabel, truth = self._comparison(runs, series[0][0], width)
+        labels = self.labels if self.labels is not None else auto_labels
+        if labels is None:
+            labels = [f"{self.field} {i}" for i in range(width)]
         if len(labels) != width:
             raise ValueError("labels must match the number of components")
         colors = self.colors or [None] * width
-        if mode == "single":
-            series = series[:1]
-            truth_list = [self._truth_series(runs[0], series[0][0], width)]
-        else:
-            truth_list = [self._truth_series(run, t, width) for run, (t, _) in zip(runs, series)]
-
         if mode in ("single", "spaghetti"):
-            for index, ((times, values), truth) in enumerate(zip(series, truth_list)):
+            for index, (times, values) in enumerate(series):
                 for component in range(width):
                     style = dict(self.plot_kwargs)
                     if mode == "spaghetti":
@@ -417,7 +501,6 @@ class _EstimatedWithTruthPlot(Subplot):
             else:
                 center = np.median(samples, axis=0)
                 low, high = np.percentile(samples, [10, 90], axis=0)
-            truth = truth_list[0]
             for component in range(width):
                 style = dict(self.plot_kwargs)
                 if colors[component] is not None:
@@ -432,54 +515,121 @@ class _EstimatedWithTruthPlot(Subplot):
                         color=line.get_color(),
                         label=f"{labels[component]} (real)",
                     )
-        ax.set(title=self.title or self.field.replace("_", " ").title(), xlabel="Time [s]", ylabel=self.ylabel)
+        ylabel = self.ylabel if self.ylabel is not None else auto_ylabel
+        ax.set(
+            title=self.title or self.field.replace("_", " ").title(),
+            xlabel="Time [s]",
+            ylabel=ylabel,
+        )
         ax.set(**self.axes_kwargs)
         ax.grid(True, alpha=0.3)
         ax.legend()
 
 
 class EstimatedBiasPlot(_EstimatedWithTruthPlot):
-    """Plot estimated sensor biases alongside the true configured sensor biases."""
+    """Plot estimated sensor biases alongside the true sensor biases.
+
+    The estimator model selects the sensors. The corresponding devices on
+    the physical satellite supply the true biases, in each sensor's units.
+    If the saved model does not identify the columns, only estimates are shown.
+    Record ``sensor_biases`` to draw a true bias that changes during the run
+    (``LinearDrift`` or ``RandomWalkBias``). Without that field, only constant
+    biases are drawn, from the saved satellite.
+    """
 
     def __init__(self, **kwargs):
         kwargs.setdefault("title", "Estimated Sensor Biases")
-        kwargs.setdefault("ylabel", "Bias")
         super().__init__("estimated_sensor_biases", **kwargs)
 
-    def draw(self, ax, runs, mode):
-        if self.labels is None:
-            sat = runs[0].satellites[self.satellite].to_satellite(partial=True)
-            auto_labels = []
-            for sensor in sat.adcs.sensors:
-                if not getattr(sensor, "estimate_bias", False):
-                    continue
-                name = type(sensor).__name__
-                if name in ("Gyroscope", "Magnetometer"):
-                    auto_labels.extend([f"{name} x", f"{name} y", f"{name} z"])
-                elif name == "CoarseSunSensor":
-                    auto_labels.append(f"{name}")
-                elif name in ("FineSunSensor", "FineEarthSensor"):
-                    auto_labels.extend([f"{name} x", f"{name} y"])
-            if auto_labels:
-                self.labels = auto_labels
-        super().draw(ax, runs, mode)
+    def _layout(self, run):
+        """Recover the model's shared augmented layout and the matching plant sensors."""
+        from GenADCS.backends.shared.sensor_records import sensor_bias_width
+        from GenADCS.backends.shared.simulationresult.simulationresult import key_index
+        from GenADCS.backends.shared.validation import resolve_estimator_models
 
-    def _truth_series(self, run, times, width):
-        sat = run.satellites[self.satellite].to_satellite(partial=True)
-        bias_vals = []
-        for sensor in sat.adcs.sensors:
-            if not getattr(sensor, "estimate_bias", False):
+        # Replay handles shared hardware, plant references and estimator overrides.
+        inputs = run.to_inputs(backend="Python")
+        index = key_index(self.satellite)
+        plant = inputs.get("satellites", inputs.get("satellite"))
+        model = inputs.get("model_satellites", inputs.get("model_satellite"))
+        overrides = inputs.get("estimator_models")
+        if isinstance(plant, list):
+            plant = plant[index]
+        if isinstance(model, list):
+            model = model[index]
+        if "satellites" in inputs and overrides is not None:
+            overrides = overrides[index]
+        layouts = set()
+        for estimator, hardware in resolve_estimator_models(plant, model, overrides):
+            if not hasattr(estimator, "estimate_inertia"):
                 continue
-            name = type(sensor).__name__
-            if name in ("Gyroscope", "Magnetometer"):
-                bias_vals.extend(np.asarray(sensor.bias, dtype=float)[:3].tolist())
-            elif name == "CoarseSunSensor":
-                bias_vals.append(float(sensor.bias))
-            elif name in ("FineSunSensor", "FineEarthSensor"):
-                bias_vals.extend(np.asarray(sensor.bias, dtype=float)[:2].tolist())
-        if len(bias_vals) != width:
-            return None
-        return np.tile(np.asarray(bias_vals, dtype=float), (len(times), 1))
+            sensors = (plant if hardware is None else hardware).adcs.sensors
+            layouts.add(
+                tuple(
+                    (i, type(sensor).__name__, sensor_bias_width(sensor))
+                    for i, sensor in enumerate(sensors)
+                    if sensor.estimate_bias and sensor_bias_width(sensor)
+                )
+            )
+        if len(layouts) != 1:
+            raise ValueError("no unique augmented sensor layout")
+        return layouts.pop(), plant.adcs.sensors
+
+    def _comparison(self, runs, times, width):
+        try:
+            layout, sensors = self._layout(runs[0])
+            if sum(n for _, _, n in layout) != width:
+                raise ValueError("bias layout does not match recorded estimates")
+            if any(self._layout(run)[0] != layout for run in runs[1:]):
+                raise ValueError("estimated sensors differ between runs")
+        except UNREADABLE_CONFIGURATION as exc:
+            warnings.warn(
+                f"cannot identify estimated bias columns ({exc}), showing estimates only",
+                stacklevel=2,
+            )
+            return None, "Bias", None
+
+        units = {
+            "Gyroscope": "rad/s",
+            "Magnetometer": "T",
+            "FineEarthSensor": "rad",
+            "FineSunSensor": "rad",
+            "CoarseSunSensor": "sensitivity units",
+        }
+        used_units = {units[name] for _, name, _ in layout}
+        ylabel = f"Bias [{next(iter(used_units))}]" if len(used_units) == 1 else "Bias"
+        labels, columns, changing = [], [], []
+        offsets = np.cumsum([0, *(np.size(sensor.bias) for sensor in sensors)])
+        names = [type(sensor).__name__ for sensor in sensors]
+        for index, name, size in layout:
+            label = f"{name} [{index}]" if names.count(name) > 1 else name
+            axes = [label] if size == 1 else [f"{label} {axis}" for axis in "xyz"[:size]]
+            labels.extend(
+                f"{axis} [{units[name]}]" if len(used_units) > 1 else axis for axis in axes
+            )
+            columns.extend(range(offsets[index], offsets[index + 1]))
+            model = getattr(sensors[index], "bias_model", None)
+            if model is not None and (np.any(model.drift_rate) or np.any(model.std_bias)):
+                changing.append(f"{name}[{index}]")
+
+        recorded = runs[0].satellites[self.satellite].sensor_biases
+        if recorded is not None:
+            if recorded.shape[1] != offsets[-1]:
+                warnings.warn(
+                    "sensor_biases does not match the saved sensors, showing estimates only",
+                    stacklevel=2,
+                )
+                return labels, ylabel, None
+            return labels, ylabel, recorded[:, columns]
+        if changing:
+            warnings.warn(
+                f"the true bias of {', '.join(changing)} changes during the run and was not "
+                "recorded, so it is not drawn; request ResultsFormat(sensor_biases=True)",
+                stacklevel=2,
+            )
+            return labels, ylabel, None
+        configured = [value for i, _, _ in layout for value in np.atleast_1d(sensors[i].bias)]
+        return labels, ylabel, np.tile(configured, (len(times), 1))
 
 
 class EstimatedInertiaPlot(_EstimatedWithTruthPlot):
@@ -516,7 +666,13 @@ class EstimatedResidualDipolePlot(_EstimatedWithTruthPlot):
 
 
 class EstimatedExternalTorquePlot(_EstimatedWithTruthPlot):
-    """Plot estimated external torque alongside the true external environmental torque."""
+    """Compare an unmodelled external torque estimate with the environmental sum.
+
+    Record ``environmental_torque``, or ``total_torque`` and ``AOCS_torque``.
+    Individual components are used only if they cover all configured disturbances.
+    If the filter predicts disturbances, the estimated remainder need not equal
+    the environmental sum, so the plot omits that comparison.
+    """
 
     def __init__(self, **kwargs):
         kwargs.setdefault("title", "Estimated External Torque")
@@ -525,26 +681,64 @@ class EstimatedExternalTorquePlot(_EstimatedWithTruthPlot):
         super().__init__("estimated_external_torque", **kwargs)
 
     def _truth_series(self, run, times, width):
+        from GenADCS.backends.shared.simulationresult.configuration import satellite_codec
+        from GenADCS.backends.shared.simulationresult.resultsformat import estimators_of
+
         sat = run.satellites[self.satellite]
-        # total_torque also holds the actuator torques, which the estimator
-        # takes from the commands and does not estimate.
-        if sat.environmental_torque is not None:
-            return np.asarray(sat.environmental_torque, dtype=float)
-        torque_parts = [
-            getattr(sat, name)
-            for name in ("gravity_gradient_torque", "aerodynamic_torque", "solar_radiation_torque", "magnetic_torque",
-                         "disturbance_torque", "body_fixed_torque")
-            if getattr(sat, name) is not None
-        ]
-        if torque_parts:
-            return sum(torque_parts)
-        # Without actuators total_torque is the environmental torque.
-        config = sat.satellite_config
-        if sat.total_torque is not None and not any(
-            config.get(name) for name in ("reaction_wheels", "magnetorquers", "thrusters")
-        ):
-            return np.asarray(sat.total_torque, dtype=float)
-        return None
+        try:
+            plant = satellite_codec.decode_satellite(sat.satellite_config, "Python")
+            filters = [
+                est
+                for est in estimators_of(plant, "estimator")
+                if getattr(est, "estimate_external_torque", False)
+            ]
+            if not filters:
+                raise ValueError("no saved external torque estimator")
+            if any(est.disturbance_torques or est.estimate_residual_dipole for est in filters):
+                raise ValueError(
+                    "the filter predicts disturbances, leaving only a residual to estimate"
+                )
+            if plant.adcs.thrusters:
+                raise ValueError(
+                    "unmodelled thruster torque may contribute to the estimated residual"
+                )
+
+            if sat.environmental_torque is not None:
+                return sat.environmental_torque
+            if sat.total_torque is not None:
+                if sat.AOCS_torque is not None:
+                    return sat.total_torque - sat.AOCS_torque
+                if not (plant.adcs.reaction_wheels or plant.adcs.magnetorquers):
+                    return sat.total_torque
+            return self._complete_components(run, sat)
+        except UNREADABLE_CONFIGURATION as exc:
+            warnings.warn(
+                f"cannot reconstruct true external torque ({exc}), showing estimates only",
+                stacklevel=2,
+            )
+            return None
+
+    def _complete_components(self, run, sat):
+        from GenADCS.backends.shared.simulationresult.record import ENVIRONMENT_TORQUE_FIELDS
+        from GenADCS.backends.shared.simulationresult.simulationresult import key_index
+
+        fields = {
+            "StaticGravityGradientModel": "gravity_gradient_torque",
+            "ProjectedAreaDragTorqueModel": "aerodynamic_torque",
+            "SentmanDragTorqueModel": "aerodynamic_torque",
+            "ProjectedAreaSRPTorqueModel": "solar_radiation_torque",
+            "StaticResidualDipoleModel": "magnetic_torque",
+            "ConstantTorqueModel": "disturbance_torque",
+        }
+        dynamics = run.configuration["dynamics"]
+        member = dynamics[0 if len(dynamics) == 1 else key_index(self.satellite)]
+        # A torque field already sums all instances of the same model.
+        required = {fields[entry["name"]] for entry in member["torques"]}
+        if any(entry["name"] == "BodyFixedForceModel" for entry in member["forces"]):
+            required.add("body_fixed_torque")
+        if not required or not required.issubset(sat.fields):
+            raise ValueError("record environmental_torque=True for the complete sum")
+        return sum(sat.fields[name] for name in ENVIRONMENT_TORQUE_FIELDS if name in required)
 
 
 class MeasurementInnovationPlot(Subplot):
@@ -553,21 +747,21 @@ class MeasurementInnovationPlot(Subplot):
             raise ValueError("option must be 'individual' or 'trace'")
         self.option = option
         kwargs.setdefault("title", "Measurement Innovation")
-        kwargs.setdefault("ylabel", "Innovation [rad]")
+        kwargs.setdefault("ylabel", "Innovation")
         kwargs.setdefault("labels", ("magnitude",) if option == "trace" else ("x", "y", "z"))
         super().__init__("measurement_innovation", **kwargs)
 
     def _series(self, run):
         times, values = super()._series(run)
         if self.option == "trace":
-            return times, np.linalg.norm(values, axis=1)[:, None]
+            return times, _measurement_summary(values[:, None, :], self.option)
         return times, values
 
 
 class MeasurementInnovationCovariancePlot(_EstimatedCovariancePlot):
     def __init__(self, *, option="individual", **kwargs):
         kwargs.setdefault("title", "Measurement Innovation Covariance")
-        kwargs.setdefault("ylabel", "Innovation standard deviation [rad]")
+        kwargs.setdefault("ylabel", "Innovation standard deviation")
         super().__init__("measurement_innovation_covariance", option=option, **kwargs)
 
 
@@ -600,13 +794,15 @@ class MeasurementResidualPlot(Subplot):
             raise ValueError("option must be 'individual' or 'trace'")
         self.option = option
         kwargs.setdefault("title", "Measurement Residual")
-        kwargs.setdefault("ylabel", "Residual [rad]")
+        kwargs.setdefault("ylabel", "Residual")
         kwargs.setdefault("labels", ("magnitude",) if option == "trace" else ("x", "y", "z"))
         super().__init__("measurement_residual", **kwargs)
 
     def _series(self, run):
         times, values = super()._series(run)
-        return (times, np.linalg.norm(values, axis=1, keepdims=True)) if self.option == "trace" else (times, values)
+        if self.option == "trace":
+            return times, _measurement_summary(values[:, None, :], self.option)
+        return times, values
 
 
 class KalmanGainPlot(Subplot):
@@ -614,6 +810,7 @@ class KalmanGainPlot(Subplot):
         if option not in ("individual", "trace", "eigenvalues"):
             raise ValueError("option must be 'individual', 'trace', or 'eigenvalues'")
         self.option = option
+        self._auto_rank_labels = option == "eigenvalues" and "labels" not in kwargs
         kwargs.setdefault("title", "Kalman Gain")
         kwargs.setdefault("ylabel", "Gain")
         kwargs.setdefault("labels", tuple(f"K{i}" for i in range(18)) if option == "individual" else
@@ -622,15 +819,8 @@ class KalmanGainPlot(Subplot):
 
     def _series(self, run):
         times, values = super()._series(run)
-        matrices = values.reshape((-1, 6, 3))
-        if self.option == "trace":
-            return times, np.linalg.norm(matrices, axis=(1, 2))[:, None]
-        if self.option == "eigenvalues":
-            # Rows that were not recorded are NaN; svd raises on them.
-            out = np.full((matrices.shape[0], 3), np.nan)
-            valid = np.all(np.isfinite(matrices), axis=(1, 2))
-            out[valid] = np.linalg.svd(matrices[valid], compute_uv=False)
-            return times, out
+        if self.option != "individual":
+            return times, _measurement_summary(values.reshape((-1, 6, 3)), self.option)
         return times, values
 
 
@@ -1472,16 +1662,23 @@ class CommandedMagneticDipolePlot(Subplot):
 def _extract_sm_metadata(sat_res):
     """Recover OBC/ADCS mode names, goal names, and OBC config from ``SatelliteResult``."""
     cfg = sat_res.satellite_config or {}
-    obc = None
-    adcs_sm = None
+    if cfg.get("adcs_state_machine") is None and cfg.get("obc") is None:
+        return None, None, (), (), ()
     try:
-        if cfg.get("adcs_state_machine") is not None:
-            adcs_sm = saved_part(cfg, "adcs_state_machine")
-        if cfg.get("obc") is not None:
-            obc = saved_part(cfg, "obc")
+        # Masks can name a device or refer to it by identity. Rebuild the
+        # mode tables and their devices from the same satellite snapshot.
+        sat = decode_satellite(cfg, "Python", partial=True, environment_catalogue=True)
     except UNREADABLE_CONFIGURATION:
-        pass
-
+        return None, None, (), (), ()
+    adcs = sat.adcs
+    obc = sat.obc
+    adcs_sm = adcs.state_machine
+    devices = {
+        "sensors": adcs.sensors,
+        "reaction_wheels": adcs.reaction_wheels,
+        "magnetorquers": adcs.magnetorquers,
+        "thrusters": adcs.thrusters,
+    }
     obc_names = ()
     adcs_names = ()
     goal_names = ()
@@ -1493,11 +1690,11 @@ def _extract_sm_metadata(sat_res):
         from GenADCS.backends.python.hardware.OBC_subsystem.runtime import prepare_obc
 
         gt = GoalTable()
-        adcs_rt = prepare_adcs_sm(adcs_sm, gt)
+        adcs_rt = prepare_adcs_sm(adcs_sm, gt, **devices)
         if adcs_rt.enabled:
             adcs_names = adcs_rt.mode_names
         if obc is not None and obc.state_machine is not None:
-            obc_rt = prepare_obc(obc, adcs_rt if adcs_rt.enabled else None, gt)
+            obc_rt = prepare_obc(obc, adcs_rt if adcs_rt.enabled else None, gt, **devices)
             obc_names = obc_rt.mode_names
         _, _, goal_names = gt.to_arrays()
     except UNREADABLE_CONFIGURATION:
@@ -1523,8 +1720,16 @@ def _matches_target(target: str, mode_name: str, obc) -> bool:
     return False
 
 
-def _obc_transition_reason(obc, prev_name: str, next_name: str, t_s: float) -> str:
-    """Determine a concise justification label for an OBC mode switch."""
+def _obc_transition_reason(
+    obc, prev_name: str, next_name: str, previous_s: float, t_s: float
+) -> str:
+    """Determine a concise justification label for an OBC mode switch.
+
+    ``previous_s`` is the time of the previous mode change (``-inf`` for the
+    first). A command only acts at the next OBC poll, which can be several
+    samples after it was scheduled, so any matching command since the previous
+    change can explain this one.
+    """
     if obc is None or obc.state_machine is None:
         return "Switch"
     sm = obc.state_machine
@@ -1536,52 +1741,70 @@ def _obc_transition_reason(obc, prev_name: str, next_name: str, t_s: float) -> s
         Telecommand,
     )
 
-    candidates = [
-        tr for tr in sm.transitions
-        if _matches_source(tr.source, prev_name) and _matches_target(tr.target, next_name, obc)
-    ]
-    candidates.sort(key=lambda tr: -tr.priority)
-    for tr in candidates:
+    # Mode history records the destination, not the winning trigger. Only
+    # name a cause if one explanation fits the interval since the last change.
+    reasons: set[str] = set()
+    # A transition on a monitor's trip and the FDIR safe mode both describe the
+    # same fault, so collect the monitors that could have tripped and label
+    # them once.
+    monitor_names = [mon.name for mon in obc.fdir.monitors] if obc.fdir is not None else []
+    fdir_monitors: set[str] = set()
+    fdir_named = False
+    fdir_any = False
+    for tr in sm.transitions:
+        if not _matches_source(tr.source, prev_name) or not _matches_target(
+            tr.target, next_name, obc
+        ):
+            continue
         trig = tr.trigger
         if isinstance(trig, Telecommand):
-            # Prefer Telecommand if a matching timeline event is near t_s, or if it's the only candidate.
-            timeline = list(sm.timeline) + list(obc.timeline)
-            if any(entry[1] == trig.command and abs(float(entry[0]) - t_s) <= max(1.0, 0.05 * max(1.0, t_s)) for entry in timeline) or len(candidates) == 1:
-                return f"TC: {trig.command}"
+            timeline = (*sm.timeline, *obc.timeline)
+            if any(entry[1] == trig.command and previous_s < entry[0] <= t_s for entry in timeline):
+                reasons.add(f"TC: {trig.command}")
         elif isinstance(trig, After):
-            return f"Auto: After({trig.duration:g}s)"
+            reasons.add(f"Auto: After({trig.duration:g}s)")
         elif isinstance(trig, Completion):
-            return "Auto: Completion"
+            reasons.add("Auto: Completion")
         elif isinstance(trig, InFOV):
-            return "Swath: ~InFOV" if trig.negate else "Swath: InFOV"
+            reasons.add("Swath: ~InFOV" if trig.negate else "Swath: InFOV")
         elif isinstance(trig, FDIRTriggered):
-            return f"FDIR: {trig.monitor}" if trig.monitor else "FDIR"
+            fdir_any = True
+            fdir_named |= bool(trig.monitor)
+            fdir_monitors.update([trig.monitor] if trig.monitor else monitor_names)
+        else:
+            reasons.add("Switch")
 
-    if candidates and isinstance(candidates[0].trigger, Telecommand):
-        return f"TC: {candidates[0].trigger.command}"
-
-    # Check Mode.auto_target.
     for m in sm.modes:
-        if m.name == prev_name and m.auto_target and _matches_target(m.auto_target, next_name, obc):
-            return "Auto: Completion"
+        if (
+            _matches_source(m.name, prev_name)
+            and m.auto_target
+            and _matches_target(m.auto_target, next_name, obc)
+        ):
+            reasons.add("Auto: Completion")
         for sub in m.submodes:
             if f"{m.name}.{sub.name}" == prev_name and sub.auto_target:
-                resolved = f"{m.name}.{sub.auto_target}" if "." not in sub.auto_target else sub.auto_target
-                if _matches_target(resolved, next_name, obc):
-                    return "Auto: Completion"
+                if _matches_target(automatic_target(m, sub.auto_target), next_name, obc):
+                    reasons.add("Auto: Completion")
 
-    # Check FDIR default/monitor target.
-    if obc.fdir is not None and obc.fdir.monitors:
-        if _matches_target(obc.fdir.safe_mode, next_name, obc):
-            return "FDIR"
+    if obc.fdir is not None:
         for mon in obc.fdir.monitors:
-            if mon.target_mode and _matches_target(mon.target_mode, next_name, obc):
-                return f"FDIR: {mon.name}"
-    return "Switch"
+            if _matches_target(mon.target_mode or obc.fdir.safe_mode, next_name, obc):
+                fdir_any = True
+                fdir_named |= bool(mon.target_mode)
+                fdir_monitors.add(mon.name)
+    if fdir_any:
+        named = fdir_named and len(fdir_monitors) == 1
+        reasons.add(f"FDIR: {next(iter(fdir_monitors))}" if named else "FDIR")
+    return reasons.pop() if len(reasons) == 1 else "Switch"
 
 
 class OBCModePlot(Subplot):
-    """Plot OBC modes and submodes as colored horizontal segments with transition justifications."""
+    """Plot OBC mode history with inferred transition labels.
+
+    The samples do not record which trigger won. A command label requires a
+    matching schedule entry since the previous mode change. Ambiguous changes and those
+    without a matching explanation are labelled "Switch".
+    """
 
     def __init__(self, *, satellite="sat_000", title="OBC Mode & Submode Timeline",
                  max_annotations: int = 20, **kwargs):
@@ -1649,7 +1872,8 @@ class OBCModePlot(Subplot):
             if seg_idx > 0:
                 prev_id = int(ids[starts[seg_idx - 1]])
                 prev_name = obc_names[prev_id] if 0 <= prev_id < n_modes else f"Mode {prev_id}"
-                reason = _obc_transition_reason(obc, prev_name, m_name, t0)
+                since = float(times[starts[seg_idx - 1]]) if seg_idx > 1 else -np.inf
+                reason = _obc_transition_reason(obc, prev_name, m_name, since, t0)
                 ax.plot([t0, t0], [prev_id, m_id], color="0.35", linestyle=":",
                         linewidth=1.1, zorder=2)
                 transitions.append((t0, prev_id, m_id, reason))

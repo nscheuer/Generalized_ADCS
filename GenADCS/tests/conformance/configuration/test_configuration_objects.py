@@ -10,6 +10,9 @@ from __future__ import annotations
 import importlib
 import inspect
 from dataclasses import fields
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
@@ -46,11 +49,19 @@ def _weather(api):
         STORM_START, [233.2, 223.4], [176.2, 177.1], [105.0, 271.0], estimated=[True, False])
 
 
-def _models(api) -> dict[str, list]:
+def _models(api: SimpleNamespace) -> dict[str, list[Any]]:
     env, gravity = api.env, api.gravity
     stars = env.StarCatalogue
+    edited = env.Earth()
+    edited.name = "Test Earth"
+    edited.gravitational_parameter *= 1.01
+    edited.reference_radius += 1000.0
     return {
-        "planetary_body": [env.Earth(), env.PlanetaryBody("Mars", 4.282837e13, 3396200.0)],
+        "planetary_body": [
+            env.Earth(),
+            edited,
+            env.PlanetaryBody("Mars", 4.282837e13, 3396200.0),
+        ],
         "atmosphere": [
             env.NRLMSISE00(), env.NRLMSISE00(f107=223.4, f107a=177.1, ap=0.0),
             env.NRLMSISE00(space_weather=_weather(api)), env.NRLMSISE00(space_weather=_weather(api), ap=7.0),
@@ -104,6 +115,44 @@ def test_storm_indices_are_not_replaced_by_the_defaults(api, tmp_path) -> None:
     assert tuple(rebuilt.indices(STORM_START + 1.0)) == (223.4, 177.1, 271.0)
     assert tuple(rebuilt.indices(STORM_START + 0.5)) == (233.2, 176.2, 105.0)
     np.testing.assert_array_equal(rebuilt.space_weather.estimated, [True, False])
+
+
+@pytest.mark.parametrize("edited", (False, True))
+def test_earth_replay(api: SimpleNamespace, tmp_path: Path, edited: bool) -> None:
+    from GenADCS.backends.shared.simulationresult import SimulationResult
+
+    from .conftest import assert_identical
+
+    earth = api.env.Earth()
+    if edited:
+        earth.gravitational_parameter *= 1.01
+        earth.reference_radius += 1000.0
+    env = api.env.Environment(planetary_body=earth, magnetic_field=api.env.IGRF14())
+    solver = api.solver.Solver(
+        orbital=api.solver.OrbitalSolver(api.propagation.KeplerianOrbitalPropagator(0.5)),
+        attitude=api.solver.AttitudeSolver(api.propagation.RK4AttitudePropagator(0.5)),
+        tf=3.0,
+        progress=False,
+    )
+    run = api.simulate(
+        satellite(api, sensors=False),
+        env,
+        api.config.DynamicsConfig(forces=[], torques=[]),
+        cartesian_state(api),
+        solver,
+        backend=api.backend,
+        resultsformat=api.ResultsFormat(satellite_position=True, satellite_velocity=True),
+    )
+    loaded = SimulationResult.load(run.save(tmp_path / "earth.h5"))
+    if not edited and api.name == "python":
+        # Existing files store an unmodified Earth with no constructor arguments.
+        assert loaded.configuration is not None
+        assert loaded.configuration["environment"]["planetary_body"]["config"] == {}
+    for result in (run, loaded):
+        body = result.to_inputs()["environment"].planetary_body
+        assert body.gravitational_parameter == earth.gravitational_parameter
+        assert body.reference_radius == earth.reference_radius
+        assert_identical(run, result.rerun())
 
 
 def test_whole_environment_round_trips(api, tmp_path) -> None:
@@ -216,14 +265,26 @@ def test_python_only_propagators_round_trip_and_are_refused_elsewhere(tmp_path) 
 
 
 @pytest.mark.parametrize("target", ("python", "cpp", "rust"))
-def test_initial_states_round_trip(api, target, tmp_path) -> None:
+def test_initial_states_round_trip(api: SimpleNamespace, target: str, tmp_path: Path) -> None:
     other = load_backend(target)
     env = environment(api)
     other_env = codecs.decode_environment(codecs.encode_environment(env), other.backend)
-    for state in (cartesian_state(api), keplerian_state(api)):
+    # Two 15 μs steps straddling a save advance the rounded JD by one tick.
+    dt = 15e-6
+    first = api.propagation.KeplerianOrbitalPropagator(dt)
+    stepped = first.step(cartesian_state(api), env, api.config.DynamicsConfig())
+    # The C++ Kepler wrapper returns a Python State. Restore the native
+    # representation before the test's same-backend field comparisons.
+    if not isinstance(stepped, api.state.State):
+        stepped = api.state.State.from_python(stepped)
+    for state in (cartesian_state(api), keplerian_state(api), stepped):
         block = through_hdf5(codecs.encode_state(state, env), tmp_path)
         rebuilt = codecs.decode_state(block, other_env, other.backend)
         assert rebuilt.orbit.julian_date == EPOCH_JD
+        if state is stepped:
+            second = other.propagation.KeplerianOrbitalPropagator(dt)
+            continued = second.step(rebuilt, other_env, other.config.DynamicsConfig())
+            assert continued.orbit.julian_date == EPOCH_JD + 2 * dt / 86400.0
         for name in ("position", "velocity"):
             ours = np.asarray(getattr(state.orbit, name), dtype=float)
             theirs = np.asarray(getattr(rebuilt.orbit, name), dtype=float)
@@ -284,10 +345,22 @@ def test_every_environment_field_is_saved() -> None:
 
 def test_every_simulate_argument_is_saved_or_blocks_replay(api) -> None:
     """Account for every argument, including models the v1 run codec cannot store."""
-    saved = {"satellite", "environment", "dynamics", "state", "solver", "backend", "resultsformat", "seed"}
+    saved = {
+        "satellite",
+        "environment",
+        "dynamics",
+        "state",
+        "solver",
+        "backend",
+        "resultsformat",
+        "seed",
+        "onboard_inputs",
+    }
     assert set(inspect.signature(api.simulate).parameters) == saved | {"model_satellite", "estimator_models"}
     assert set(inspect.signature(api.simulate_constellation).parameters) == (
-        saved - {"satellite", "state"} | {"satellites", "states", "model_satellites"})
+        saved - {"satellite", "state"}
+        | {"satellites", "states", "model_satellites", "estimator_models"}
+    )
     sat, env = satellite(api), environment(api)
     block = run.encode_run(env, api.config.DynamicsConfig(), cartesian_state(api),
                            api.solver.CoupledSolver(api.propagation.CoupledRK4Propagator(0.5), tf=1.0),
@@ -297,10 +370,18 @@ def test_every_simulate_argument_is_saved_or_blocks_replay(api) -> None:
 
 
 @pytest.mark.parametrize("argument", ["model_satellite", "estimator_models", "model_satellites"])
-def test_unstored_models_block_replay_without_consuming_overrides(api, argument) -> None:
+def test_unstored_models_block_replay_without_consuming_overrides(
+    api: SimpleNamespace, argument: str
+) -> None:
     """A model must not be silently replaced by the plant when a run is replayed."""
     fleet = argument == "model_satellites"
-    plant, model = satellite(api), satellite(api, sensors=False)
+    from GenADCS.backends.python.hardware.state_machine import StateMachine
+
+    class CustomModeTable(StateMachine):
+        pass
+
+    plant, model = satellite(api), satellite(api)
+    model.state_machine = CustomModeTable("science")
     overrides = iter([(object(), model)])
     inputs = {
         "satellites" if fleet else "satellite": [plant] if fleet else plant,

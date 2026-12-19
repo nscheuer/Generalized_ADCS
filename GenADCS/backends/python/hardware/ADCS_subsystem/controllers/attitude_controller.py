@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
 from numba import njit
@@ -21,7 +21,7 @@ from .allocator import (
     allocate_qp,
     desaturate_nullspace,
 )
-from .controller import CTRL_ATTITUDE, Controller, read_first_sensor_body
+from .controller import CTRL_ATTITUDE, Controller, ControllerOutput, read_first_sensor_body
 from .desaturation import (
     DESAT_HOGAN_SCHAUB,
     Desaturation,
@@ -39,7 +39,7 @@ from .feedback import (
 )
 from .feedforward import FF_PASSTHROUGH, Feedforward, Passthrough, passthrough_step
 
-if False:
+if TYPE_CHECKING:
     from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
         SensorConfig,
     )
@@ -75,7 +75,7 @@ def step(
     mtq_max_dipole: np.ndarray,
     wheel_commands: np.ndarray,
     dipole_commands: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+) -> ControllerOutput:
     """Execute the 4-stage AttitudeController in nopython mode.
 
     ``desat_target`` holds one desaturation momentum target per wheel.
@@ -92,20 +92,30 @@ def step(
 
     # 2. Feedback
     if fb_kind == FB_MRP_FEEDBACK_LINEARIZED:
-        tau_c = mrp_feedback_linearized_step(
-            q,
-            omega,
-            q_d,
-            w_d,
-            w_d_dot,
-            ff_torque,
-            wheel_momenta,
-            total_inertia,
-            bus_inertia,
-            wheel_axes,
-            kp,
-            kd,
-        )
+        if np.isnan(q_goal[0]):
+            # A rate target supplies no MRP trajectory. In particular, do
+            # not differentiate a desired attitude copied from the estimate.
+            q_d[:] = np.nan
+            angular_momentum = total_inertia @ omega
+            for i in range(wheel_axes.shape[0]):
+                angular_momentum += wheel_axes[i] * wheel_momenta[i]
+            acceleration = w_d_dot + kd @ (w_d - omega)
+            tau_c = np.cross(omega, angular_momentum) + bus_inertia @ acceleration + ff_torque
+        else:
+            tau_c = mrp_feedback_linearized_step(
+                q,
+                omega,
+                q_d,
+                w_d,
+                w_d_dot,
+                ff_torque,
+                wheel_momenta,
+                total_inertia,
+                bus_inertia,
+                wheel_axes,
+                kp,
+                kd,
+            )
     elif fb_kind == FB_QUATERNION_PD:
         tau_c = quaternion_pd_step(
             q,
@@ -131,7 +141,7 @@ def step(
             wheel_commands[i] = 0.0
         for i in range(dipole_commands.size):
             dipole_commands[i] = 0.0
-        return ff_torque, q_d, w_d, tau_c
+        return ControllerOutput(ff_torque, q_d, w_d, tau_c)
 
     # 3. Desaturation nullspace vector u_0 + optional magnetorquer momentum dump
     if desat_kind == DESAT_HOGAN_SCHAUB:
@@ -229,7 +239,7 @@ def step(
         for i in range(wheel_commands.size):
             wheel_commands[i] = u_rw[i]
 
-    return ff_torque, q_d, w_d, tau_c
+    return ControllerOutput(ff_torque, q_d, w_d, tau_c)
 
 
 @dataclass(slots=True)

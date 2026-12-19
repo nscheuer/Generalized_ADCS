@@ -1,6 +1,15 @@
 """Six-error-state multiplicative EKF. All operations are Numba nopython kernels."""
 
 import numpy as np
+from GenADCS.backends.shared._runtime_spec import (
+    SENSOR_WIDTHS,
+    SENSOR_AUTONOMOUS_STAR_TRACKER,
+    SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR,
+    SENSOR_FINE_SUN_SENSOR,
+    SENSOR_GYROSCOPE,
+    SENSOR_MAGNETOMETER,
+)
 from numba import njit
 
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
@@ -17,13 +26,16 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation imp
 )
 from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
     so3_left_jacobian,
+    so3_left_jacobian_inverse,
 )
 from GenADCS.backends.python.helpers.math.vector import skew
 
 from .base import AttitudeFilter
 from .direction_updates import update_one as update_direction
-from .process_model import discrete_noise, propagate
-from .innovation import attitude_nees, innovation_nis, innovation_solve
+from .process_model import acceleration_noise, error_transition, held_command_noise
+from .saturated_updates import linear_observation, mask_discarded, saturated
+from .innovation import attitude_nees, innovation_nis, innovation_solve, report_skipped_update
+from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
 
 
 class AttitudeMEKF(AttitudeFilter):
@@ -85,14 +97,19 @@ def predict_dynamics(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Propagate with the rigid-body process model.
 
-    The mean follows normalized RK4 of the estimator dynamics; ``Phi`` and
-    ``Qd`` come from Van Loan on the left-error Jacobian at the prior mean,
-    plus the held actuator-noise term.
+    The mean follows normalized RK4 of the estimator dynamics. ``Phi`` is
+    the exact derivative of that RK4 step in the left error
+    (``process_model.error_transition``). ``Qd`` is the Van Loan acceleration
+    noise at the prior mean plus the held actuator noise through the exact
+    command columns ``Gamma = d x+ / d u``.
     """
     if not np.isfinite(dt) or dt < 0.0:
         raise ValueError("dt must be finite and nonnegative")
-    phi, noise = discrete_noise(q, w, acceleration_psd, model, inputs, dt)
-    q_next, w_next = propagate(q, w, model, inputs, dt)
+    q_next, w_next, phi, gamma, _ = error_transition(
+        q, w, model, inputs, dt, np.zeros(8, dtype=np.int64), 0
+    )
+    noise = acceleration_noise(q, w, acceleration_psd, model, inputs, dt)
+    noise = noise + held_command_noise(gamma, model)
     result = phi @ p @ phi.T + noise
     return q_next, w_next, 0.5 * (result + result.T)
 
@@ -107,12 +124,27 @@ def correct(
     covariance: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Shared Joseph-form correction and multiplicative covariance reset."""
-    innovation = h @ p @ h.T + covariance
-    solved, ok = innovation_solve(innovation, h @ p)
+    hp = h @ p
+    innovation = hp @ h.T + covariance
+    solved, ok = innovation_solve(innovation, hp)
     if not ok:
         raise ValueError("innovation covariance is singular")
     gain = solved.T
     delta = gain @ residual
+    return _apply_correction(q, w, p, h, covariance, gain, delta)
+
+
+@njit(cache=True, nogil=True)
+def _apply_correction(
+    q: np.ndarray,
+    w: np.ndarray,
+    p: np.ndarray,
+    h: np.ndarray,
+    covariance: np.ndarray,
+    gain: np.ndarray,
+    delta: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Apply the gain and increment already computed for the measurement."""
     q_next = normalize_quaternion(
         multiply(rotation_vector_to_quaternion(delta[:3]), q)
     )
@@ -142,6 +174,27 @@ def correct_gyro(
 
 
 @njit(cache=True, nogil=True)
+def tracker_residual(
+    q: np.ndarray, measured_quaternion: np.ndarray, mounting_quaternion: np.ndarray
+) -> np.ndarray:
+    """Star-tracker residual ``Log(z (M q)*)``, a rotation vector in the sensor frame."""
+    predicted = multiply(mounting_quaternion, q)
+    return quaternion_to_rotation_vector(multiply(measured_quaternion, conjugate(predicted)))
+
+
+@njit(cache=True, nogil=True)
+def tracker_jacobian(residual: np.ndarray, mounting_quaternion: np.ndarray) -> np.ndarray:
+    """Star-tracker measurement matrix in the left attitude error, ``-d residual / d e``.
+
+    With ``q_true = Exp(e) q`` the residual ``r = Log(z (M q)*)`` becomes
+    ``Log(Exp(r) Exp(-R(M) e))``, so ``-dr/de = J_r(r)^-1 R(M) =
+    J_l(-r)^-1 R(M)``. At ``r = 0`` this is the mounting ``R(M)``; the
+    inverse Jacobian is the correction for a residual of finite size.
+    """
+    return so3_left_jacobian_inverse(-residual) @ quaternion_to_dcm(mounting_quaternion)
+
+
+@njit(cache=True, nogil=True)
 def correct_star_tracker(
     q: np.ndarray,
     w: np.ndarray,
@@ -151,11 +204,9 @@ def correct_star_tracker(
     covariance: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Update attitude from a scalar-first body-to-sensor mounted tracker."""
-    predicted = multiply(mounting_quaternion, q)
-    relative = multiply(measured_quaternion, conjugate(predicted))
-    residual = quaternion_to_rotation_vector(relative)
+    residual = tracker_residual(q, measured_quaternion, mounting_quaternion)
     h = np.zeros((3, 6))
-    h[:, :3] = quaternion_to_dcm(mounting_quaternion)
+    h[:, :3] = tracker_jacobian(residual, mounting_quaternion)
     return correct(q, w, p, residual, h, covariance)
 
 
@@ -176,15 +227,16 @@ def step(
     """Predict and consume valid attitude sensor readings at one sensor tick.
 
     Readings are applied one sensor at a time in sensor-list order.
-    References have four rows: the inertial magnetic, Sun and Earth vectors, then
-    the illumination in the first column (see ``attitude_references``).
+    References have three rows: the inertial magnetic field, the vector to the Sun
+    and the vector to the Earth centre. A fourth row, the illumination that
+    ``attitude_references`` appends, is accepted and not read.
     Accelerometer and GNSS readings are excluded; GNSS feeds the orbit
     estimators, whose estimate can supply the references.
     NaN readings, including occulted trackers, are skipped. Without a
     dynamics ``model`` (see ``process_model``) the prediction is constant rate.
     ``skipped`` (one entry per sensor) counts the readings whose update was not
     possible (``skipped_measurements`` in ``ResultsFormat``); without it each one
-    prints a warning.
+    raises a ``RuntimeWarning``.
     """
     if model is not None and model[0][0] == 1:
         q, w, p = predict_dynamics(q, w, p, acceleration_psd, dt, model, inputs)
@@ -208,17 +260,22 @@ def step(
         if not enabled[i]:
             continue
         kind = code[i]
-        if kind == 1 or kind == 3 or kind == 4 or kind == 5:
+        if (
+            kind == SENSOR_MAGNETOMETER
+            or kind == SENSOR_COARSE_SUN_SENSOR
+            or kind == SENSOR_FINE_SUN_SENSOR
+            or kind == SENSOR_FINE_EARTH_SENSOR
+        ):
             q, w, p = update_direction(
                 q, w, p, readings, sensor_config, references, False, i, skipped=skipped
             )
             continue
-        if kind != 0 and kind != 2:
+        if kind != SENSOR_GYROSCOPE and kind != SENSOR_AUTONOMOUS_STAR_TRACKER:
             continue
         offset = offsets[i]
-        width = 3 if kind == 0 else 4
+        width = SENSOR_WIDTHS[kind]
         value = readings[offset : offset + width]
-        if kind == 2 and value.size == 4 and not np.any(value):
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER and value.size == 4 and not np.any(value):
             continue
         if not np.all(np.isfinite(value)):
             continue
@@ -229,26 +286,32 @@ def step(
                 noise[row, column] = 0.0
                 for k in range(3):
                     noise[row, column] += chol[i, row, k] * chol[i, column, k]
-        if kind == 0:
-            try:
-                q, w, p = correct_gyro(
-                    q, w, p, value - bias[i, :3], quaternion_to_dcm(mounting_q), noise
+        if kind == SENSOR_GYROSCOPE:
+            mount = quaternion_to_dcm(mounting_q)
+            h = np.zeros((3, 6))
+            h[:, 3:] = mount
+            residual = value - bias[i, :3] - mount @ w
+            if saturated(kind, value, _scalars[i]):
+                residual, noise, keep = linear_observation(
+                    value, _scalars[i], residual, noise, h, p
                 )
-            except Exception:
+                if not np.any(keep):
+                    continue
+            try:
+                q, w, p = correct(q, w, p, residual, h, noise)
+            except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print("WARNING: MEKF gyro update skipped (innovation covariance is singular)")
+                    report_skipped_update(i)
         else:
             try:
                 q, w, p = correct_star_tracker(q, w, p, value, mounting_q, noise)
-            except Exception:
+            except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print(
-                        "WARNING: MEKF star tracker update skipped (innovation covariance is singular)"
-                    )
+                    report_skipped_update(i)
     return q, w, p
 
 
@@ -264,7 +327,7 @@ def step_with_diagnostics(
     flags: int,
     truth_q: np.ndarray,
     truth_w: np.ndarray,
-    diagnostics: np.ndarray | None,
+    diagnostics: np.ndarray,
     references: np.ndarray | None = None,
     model: tuple[np.ndarray, ...] | None = None,
     inputs: tuple[np.ndarray, ...] | None = None,
@@ -296,15 +359,20 @@ def step_with_diagnostics(
     ) = sensor_config
     for i in range(code.size):
         kind = code[i]
-        if enabled[i] and (kind == 1 or kind == 3 or kind == 4 or kind == 5):
+        if enabled[i] and (
+            kind == SENSOR_MAGNETOMETER
+            or kind == SENSOR_COARSE_SUN_SENSOR
+            or kind == SENSOR_FINE_SUN_SENSOR
+            or kind == SENSOR_FINE_EARTH_SENSOR
+        ):
             q, w, p = update_direction(
                 q, w, p, readings, sensor_config, references, False, i, flags, diagnostics, skipped
             )
             continue
-        if not enabled[i] or (kind != 0 and kind != 2):
+        if not enabled[i] or (kind != SENSOR_GYROSCOPE and kind != SENSOR_AUTONOMOUS_STAR_TRACKER):
             continue
-        value = readings[offsets[i] : offsets[i] + (3 if kind == 0 else 4)]
-        if kind == 2 and value.size == 4 and not np.any(value):
+        value = readings[offsets[i] : offsets[i] + SENSOR_WIDTHS[kind]]
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER and value.size == 4 and not np.any(value):
             continue
         if not np.all(np.isfinite(value)):
             continue
@@ -316,53 +384,55 @@ def step_with_diagnostics(
                 for k in range(3):
                     r[a, b] += chol[i, a, k] * chol[i, b, k]
         h = np.zeros((3, 6))
-        if kind == 0:
+        if kind == SENSOR_GYROSCOPE:
             h[:, 3:] = mount
             residual = value - bias[i, :3] - mount @ w
         else:
-            h[:, :3] = mount
-            predicted = multiply(mount_q, q)
-            residual = quaternion_to_rotation_vector(
-                multiply(value, conjugate(predicted))
-            )
+            residual = tracker_residual(q, value, mount_q)
+            h[:, :3] = tracker_jacobian(residual, mount_q)
+        keep = None
+        if saturated(kind, value, _scalars[i]):
+            residual, r, keep = linear_observation(value, _scalars[i], residual, r, h, p)
+            if not np.any(keep):
+                continue
         s = h @ p @ h.T + r
         solved, ok = innovation_solve(s, h @ p)
         if not ok:
             if skipped is not None:
                 skipped[i] += 1.0
             else:
-                print(
-                    "WARNING: MEKF measurement update skipped (innovation covariance is singular)"
-                )
+                report_skipped_update(i)
             continue
         gain = solved.T
         delta = gain @ residual
-        if flags & 16:
-            diagnostics[0:3] = residual
-        if flags & 32:
-            diagnostics[3:12] = s.ravel()
-        if flags & 64:
-            diagnostics[12] = innovation_nis(s, residual)
-        if flags & 256:
-            diagnostics[14:17] = residual - h @ delta
-        if flags & 512:
-            diagnostics[17:35] = gain.ravel()
+        if flags & log_fields.LOG_INNOVATION:
+            diagnostics[log_fields.INNOVATION] = residual
+        if flags & log_fields.LOG_INNOVATION_COV:
+            diagnostics[log_fields.INNOVATION_COV] = s.ravel()
+        if flags & log_fields.LOG_NIS:
+            diagnostics[log_fields.NIS] = innovation_nis(s, residual)
+        if flags & log_fields.LOG_RESIDUAL:
+            diagnostics[log_fields.RESIDUAL] = residual - h @ delta
+        if flags & log_fields.LOG_GAIN:
+            diagnostics[log_fields.GAIN] = gain.ravel()
+        if diagnostics is not None:
+            mask_discarded(diagnostics, flags, keep)
         try:
-            q, w, p = correct(q, w, p, residual, h, r)
-        except Exception:
+            q, w, p = _apply_correction(q, w, p, h, r, gain, delta)
+        except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
             if skipped is not None:
                 skipped[i] += 1.0
             else:
-                print("WARNING: MEKF correction failed (singular innovation); skipping measurement")
+                report_skipped_update(i)
             continue
-    if flags & 4:
-        diagnostics[35:44] = p[:3, :3].ravel()
-    if flags & 8:
-        diagnostics[44:53] = p[3:, 3:].ravel()
-    if flags & 128:
+    if flags & log_fields.LOG_ATTITUDE_COV:
+        diagnostics[log_fields.DIAG_ATTITUDE_COV] = p[:3, :3].ravel()
+    if flags & log_fields.LOG_RATE_COV:
+        diagnostics[log_fields.DIAG_RATE_COV] = p[3:, 3:].ravel()
+    if flags & log_fields.LOG_NEES:
         error_q = multiply(truth_q, conjugate(q))
         error = np.empty(6)
         error[:3] = quaternion_to_rotation_vector(error_q)
         error[3:] = truth_w - w
-        diagnostics[13] = attitude_nees(p, error)
+        diagnostics[log_fields.NEES] = attitude_nees(p, error)
     return q, w, p

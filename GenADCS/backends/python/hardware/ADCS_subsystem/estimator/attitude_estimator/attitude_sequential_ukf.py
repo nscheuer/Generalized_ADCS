@@ -1,6 +1,16 @@
 """Six-error-state unscented Kalman filter. All hot-loop operations are Numba nopython kernels."""
 
 import numpy as np
+from GenADCS.backends.shared._runtime_spec import (
+    SENSOR_WIDTHS,
+    SENSOR_RESIDUAL_WIDTHS,
+    SENSOR_AUTONOMOUS_STAR_TRACKER,
+    SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR,
+    SENSOR_FINE_SUN_SENSOR,
+    SENSOR_GYROSCOPE,
+    SENSOR_MAGNETOMETER,
+)
 from numba import njit
 
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
@@ -21,15 +31,20 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
 )
 
 from .base import AttitudeFilter
-from .innovation import attitude_nees, innovation_nis, innovation_solve
+from .innovation import attitude_nees, innovation_nis, innovation_solve, report_skipped_update
 from .direction_updates import (
     coarse_sun_censoring,
+    latent_field,
     ungated_latent_measurement as latent_measurement,
     ungated_measurement as direction_measurement,
     non_detection_sigma_terms,
 )
 from .process_model import discrete_noise, propagate
+from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
+from .saturated_updates import mask_discarded, saturated, sigma_observation, use_latent_field
 
+# Radians. Keep the sigma quaternion vector norm <= 0.95, away from the
+# half-turn where the rotation vector changes branch.
 _CHART_LIMIT_ANGLE = 2.0 * np.arcsin(0.95)
 
 
@@ -113,6 +128,8 @@ class AttitudeSequentialUKF(AttitudeFilter):
         inertia: np.ndarray | None = None,
         disturbance_torques: tuple[str, ...] = (),
         control_noise: np.ndarray | None = None,
+        saturation_policy: str = "discard",
+        saturation_inflation: float | None = None,
     ) -> None:
         super().__init__(
             quaternion,
@@ -124,6 +141,8 @@ class AttitudeSequentialUKF(AttitudeFilter):
             inertia=inertia,
             disturbance_torques=disturbance_torques,
             control_noise=control_noise,
+            saturation_policy=saturation_policy,
+            saturation_inflation=saturation_inflation,
         )
         alpha_f = float(alpha)
         beta_f = float(beta)
@@ -217,20 +236,31 @@ def _cholesky_psd(p: np.ndarray) -> np.ndarray:
                         raise ValueError("UKF covariance correlation must be finite")
                     c_mat[i, j] = val
                     c_mat[j, i] = val
+    # Gershgorin bounds the smallest correlation eigenvalue from below.
+    # Leave a wide margin above the 1e-12 repair threshold for roundoff.
+    well_conditioned = True
+    for i in range(n):
+        radius = 0.0
+        for j in range(n):
+            if i != j:
+                radius += abs(c_mat[i, j])
+        if radius >= 1.0 - 1.0e-8:
+            well_conditioned = False
+            break
     try:
-        vals, vecs = np.linalg.eigh(c_mat)
-        if vals[0] > 1.0e-12:
-            l_c = np.linalg.cholesky(c_mat)
-        else:
-            for i in range(n):
-                vals[i] = max(vals[i], 0.0)
-            reconstructed = (vecs * vals) @ vecs.T + 1.0e-12 * np.eye(n)
-            l_c = np.linalg.cholesky(0.5 * (reconstructed + reconstructed.T))
+        if not well_conditioned:
+            vals, vecs = np.linalg.eigh(c_mat)
+            if vals[0] <= 1.0e-12:
+                for i in range(n):
+                    vals[i] = max(vals[i], 0.0)
+                reconstructed = (vecs * vals) @ vecs.T + 1.0e-12 * np.eye(n)
+                c_mat = 0.5 * (reconstructed + reconstructed.T)
+        l_c = np.linalg.cholesky(c_mat)
         for i in range(n):
             for j in range(i + 1):
                 l_c[i, j] *= d[i]
         return l_c
-    except Exception:
+    except Exception:  # noqa: BLE001 - Numba allows only Exception; one ValueError
         raise ValueError("UKF covariance factorization failed after correlation repair")
 
 
@@ -357,7 +387,9 @@ def predict_dynamics(
     """Propagate sigma points through the rigid-body process model.
 
     The additive noise is the Van Loan ``Qd`` of the error-state Jacobian at
-    the prior mean plus the held actuator-noise term ``Gamma Q_u Gamma^T``.
+    the prior mean plus the held actuator-noise term ``Gamma Q_u Gamma^T``,
+    with ``Gamma`` the exact derivative of the prior mean's RK4 step with
+    respect to the held commands (``process_model.discrete_noise``).
     """
     if not np.isfinite(dt) or dt < 0.0:
         raise ValueError("dt must be finite and nonnegative")
@@ -372,7 +404,7 @@ def predict_dynamics(
     q_mean = quaternion_mean(q_prop, w_m)
     w_mean = w_m @ w_prop
     deviations = _state_deviations(q_prop, w_prop, q_mean, w_mean)
-    _, noise = discrete_noise(q, w, acceleration_psd, model, inputs, dt)
+    noise = discrete_noise(q, w, acceleration_psd, model, inputs, dt)
     p_pred = (deviations.T * w_c) @ deviations + noise
     return q_mean, w_mean, 0.5 * (p_pred + p_pred.T)
 
@@ -387,6 +419,7 @@ def _correct_unscented(
     w_c: np.ndarray,
     r: np.ndarray,
     residual: np.ndarray,
+    gyro_mount: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     p_zz = (dz_pts.T * w_c) @ dz_pts + r
     p_zz = 0.5 * (p_zz + p_zz.T)
@@ -400,7 +433,14 @@ def _correct_unscented(
         multiply(rotation_vector_to_quaternion(delta[:3]), q)
     )
     w_next = w + delta[3:]
-    p_raw = p - gain @ p_zz @ gain.T
+    if gyro_mount is not None:
+        # Joseph form for H = [0, mount]. Avoid subtracting nearly equal
+        # covariances when gyro noise is small compared to rate uncertainty.
+        a = np.eye(6)
+        a[:, 3:] -= gain @ gyro_mount
+        p_raw = a @ p @ a.T + gain @ r @ gain.T
+    else:
+        p_raw = p - gain @ p_zz @ gain.T
     # Exact reset: with q_true = Exp(e) q_hat and the estimate moved by
     # Exp(delta), the error about the new estimate is J_l(delta) (e - delta)
     # to first order in (e - delta), for any size of delta.
@@ -415,7 +455,7 @@ def _sensor_noise_matrix(
     kind: int, width: int, chol_i: np.ndarray, scalars_i: np.ndarray
 ) -> np.ndarray:
     r = np.zeros((width, width))
-    if kind == 3:
+    if kind == SENSOR_COARSE_SUN_SENSOR:
         r[0, 0] = scalars_i[2] ** 2
         return r
     for a in range(width):
@@ -574,22 +614,22 @@ def _record_measurement_diagnostics(
     post_residual: np.ndarray,
     gain: np.ndarray,
 ) -> None:
-    if flags & 16:
-        diagnostics[:3] = np.nan
-        diagnostics[:width] = residual
-    if flags & 32:
+    if flags & log_fields.LOG_INNOVATION:
+        diagnostics[log_fields.INNOVATION] = np.nan
+        diagnostics[log_fields.INNOVATION.start : log_fields.INNOVATION.start + width] = residual
+    if flags & log_fields.LOG_INNOVATION_COV:
         block = np.full((3, 3), np.nan)
         block[:width, :width] = innovation
-        diagnostics[3:12] = block.ravel()
-    if flags & 64:
-        diagnostics[12] = innovation_nis(innovation, residual)
-    if flags & 256:
-        diagnostics[14:17] = np.nan
-        diagnostics[14 : 14 + width] = post_residual
-    if flags & 512:
+        diagnostics[log_fields.INNOVATION_COV] = block.ravel()
+    if flags & log_fields.LOG_NIS:
+        diagnostics[log_fields.NIS] = innovation_nis(innovation, residual)
+    if flags & log_fields.LOG_RESIDUAL:
+        diagnostics[log_fields.RESIDUAL] = np.nan
+        diagnostics[log_fields.RESIDUAL.start : log_fields.RESIDUAL.start + width] = post_residual
+    if flags & log_fields.LOG_GAIN:
         block = np.full((6, 3), np.nan)
         block[:, :width] = gain
-        diagnostics[17:35] = block.ravel()
+        diagnostics[log_fields.GAIN] = block.ravel()
 
 
 @njit(cache=True, nogil=True)
@@ -627,7 +667,7 @@ def step(
 
     ``skipped`` (one entry per sensor) counts the readings whose update was not
     possible (``skipped_measurements`` in ``ResultsFormat``); without it each one
-    prints a warning.
+    raises a ``RuntimeWarning``.
     """
     if model is not None and model[0][0] == 1:
         q, w, p = predict_dynamics(
@@ -652,16 +692,23 @@ def step(
 
     for i in range(code.size):
         kind = code[i]
-        if not enabled[i] or kind not in (0, 1, 2, 3, 4, 5):
+        if not enabled[i] or kind not in (
+            SENSOR_GYROSCOPE,
+            SENSOR_MAGNETOMETER,
+            SENSOR_AUTONOMOUS_STAR_TRACKER,
+            SENSOR_COARSE_SUN_SENSOR,
+            SENSOR_FINE_SUN_SENSOR,
+            SENSOR_FINE_EARTH_SENSOR,
+        ):
             continue
-        obs_width = 4 if kind == 2 else (3 if kind in (0, 1) else (1 if kind == 3 else 2))
+        obs_width = SENSOR_WIDTHS[kind]
         observed = readings[offsets[i] : offsets[i] + obs_width]
-        if kind == 2 and observed.size == 4 and not np.any(observed):
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER and observed.size == 4 and not np.any(observed):
             continue
         if not np.all(np.isfinite(observed)):
             if (
                 no_reading_update
-                and (kind == 4 or kind == 5)
+                and (kind == SENSOR_FINE_SUN_SENSOR or kind == SENSOR_FINE_EARTH_SENSOR)
                 and references is not None
                 and np.all(np.isnan(observed))
             ):
@@ -688,37 +735,46 @@ def step(
         q_pts, w_pts, w_m, w_c = _sigma_points(q, w, p, alpha, beta, kappa)
         count = q_pts.shape[0]
         dx_pts = _state_deviations(q_pts, w_pts, q, w)
-        meas_width = 3 if kind in (0, 1, 2) else obs_width
+        meas_width = SENSOR_RESIDUAL_WIDTHS[kind]
         r = _sensor_noise_matrix(kind, meas_width, chol[i], scalars[i])
 
-        if kind == 0:
+        on_rail = saturated(kind, observed, scalars[i])
+        latent_magnetic = use_latent_field(kind, scalars[i])
+        keep = None
+        if kind == SENSOR_GYROSCOPE:
             mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
             mount = quaternion_to_dcm(mount_q)
-            z_pts = np.empty((count, 3))
-            for k in range(count):
-                z_pts[k] = mount @ w_pts[k] + bias[i, :3]
-            z_mean = w_m @ z_pts
-            dz_pts = z_pts - z_mean
+            # Rotate the rate deviations directly. A fixed bias shifts only
+            # the mean and subtraction after rotation loses small deviations.
+            z_mean = mount @ w_pts[0] + bias[i, :3]
+            dz_pts = dx_pts[:, 3:].copy() @ mount.T
             residual = observed - z_mean
+            effective = observed
+            if on_rail:
+                residual, r, keep = sigma_observation(
+                    observed, scalars[i], residual, r, dz_pts, w_c, mount
+                )
+                if not np.any(keep):
+                    continue
+                effective = z_mean + residual
             try:
                 q_next, w_next, p_next, gain, innovation, _ = _correct_unscented(
-                    q, w, p, dx_pts, dz_pts, w_c, r, residual
+                    q, w, p, dx_pts, dz_pts, w_c, r, residual, mount
                 )
-            except Exception:
+            except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print(
-                        "WARNING: sequential UKF gyro update skipped (innovation covariance is singular)"
-                    )
+                    report_skipped_update(i)
                 continue
             if diagnostics is not None:
-                post_res = observed - (mount @ w_next + bias[i, :3])
+                post_res = effective - (mount @ w_next + bias[i, :3])
                 _record_measurement_diagnostics(
                     diagnostics, flags, 3, residual, innovation, post_res, gain
                 )
+                mask_discarded(diagnostics, flags, keep)
             q, w, p = q_next, w_next, p_next
-        elif kind == 2:
+        elif kind == SENSOR_AUTONOMOUS_STAR_TRACKER:
             mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
             z_pts = np.empty((count, 4))
             for k in range(count):
@@ -737,13 +793,11 @@ def step(
                 q_next, w_next, p_next, gain, innovation, _ = _correct_unscented(
                     q, w, p, dx_pts, dz_pts, w_c, r, residual
                 )
-            except Exception:
+            except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print(
-                        "WARNING: sequential UKF star tracker update skipped (innovation covariance is singular)"
-                    )
+                    report_skipped_update(i)
                 continue
             if diagnostics is not None:
                 post_pred = normalize_quaternion(multiply(mount_q, q_next))
@@ -763,14 +817,18 @@ def step(
             z_pts = np.empty((count, meas_width))
             all_finite = True
             for k in range(count):
-                z_k = latent_measurement(q_pts[k], i, sensor_config, references)
+                if latent_magnetic:
+                    z_k = latent_field(q_pts[k], i, sensor_config, references, bias[i, :3])
+                else:
+                    z_k = latent_measurement(q_pts[k], i, sensor_config, references)
                 if not np.all(np.isfinite(z_k)):
                     all_finite = False
                     break
                 z_pts[k] = z_k
             if not all_finite:
                 continue
-            if kind == 4 or kind == 5:
+            effective = observed
+            if kind == SENSOR_FINE_SUN_SENSOR or kind == SENSOR_FINE_EARTH_SENSOR:
                 dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
                 r += extra
                 if fine_sensor_underweighting:
@@ -783,7 +841,7 @@ def step(
             else:
                 z_mean = w_m @ z_pts
                 dz_pts = z_pts - z_mean
-                if kind == 3:
+                if kind == SENSOR_COARSE_SUN_SENSOR:
                     # Moments of the clipped reading; no change far from the limits.
                     z_mean[0], slope, r[0, 0] = coarse_sun_censoring(
                         z_mean[0],
@@ -794,40 +852,49 @@ def step(
                     )
                     dz_pts *= slope
                 residual = observed - z_mean
+                if on_rail:
+                    residual, r, keep = sigma_observation(
+                        observed, scalars[i], residual, r, dz_pts, w_c
+                    )
+                    if not np.any(keep):
+                        continue
+                    effective = z_mean + residual
             try:
                 q_next, w_next, p_next, gain, innovation, _ = _correct_unscented(
                     q, w, p, dx_pts, dz_pts, w_c, r, residual
                 )
-            except Exception:
+            except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print(
-                        "WARNING: sequential UKF direction update skipped (innovation covariance is singular)"
-                    )
+                    report_skipped_update(i)
                 continue
             if diagnostics is not None:
-                post_pred = direction_measurement(q_next, i, sensor_config, references)
+                if latent_magnetic:
+                    post_pred = latent_field(q_next, i, sensor_config, references, bias[i, :3])
+                else:
+                    post_pred = direction_measurement(q_next, i, sensor_config, references)
                 if np.all(np.isfinite(post_pred)):
-                    post_res = observed - post_pred
-                    if kind == 4 or kind == 5:
+                    post_res = effective - post_pred
+                    if kind == SENSOR_FINE_SUN_SENSOR or kind == SENSOR_FINE_EARTH_SENSOR:
                         post_res = _wrap_angles(post_res)
                 else:
                     post_res = np.full(meas_width, np.nan)
                 _record_measurement_diagnostics(
                     diagnostics, flags, meas_width, residual, innovation, post_res, gain
                 )
+                mask_discarded(diagnostics, flags, keep)
             q, w, p = q_next, w_next, p_next
 
     if diagnostics is not None:
-        if flags & 4:
-            diagnostics[35:44] = p[:3, :3].ravel()
-        if flags & 8:
-            diagnostics[44:53] = p[3:, 3:].ravel()
-        if flags & 128 and truth_q is not None and truth_w is not None:
+        if flags & log_fields.LOG_ATTITUDE_COV:
+            diagnostics[log_fields.DIAG_ATTITUDE_COV] = p[:3, :3].ravel()
+        if flags & log_fields.LOG_RATE_COV:
+            diagnostics[log_fields.DIAG_RATE_COV] = p[3:, 3:].ravel()
+        if flags & log_fields.LOG_NEES and truth_q is not None and truth_w is not None:
             error = np.empty(6)
             error[:3] = quaternion_to_rotation_vector(multiply(truth_q, conjugate(q)))
             error[3:] = truth_w - w
-            diagnostics[13] = attitude_nees(p, error)
+            diagnostics[log_fields.NEES] = attitude_nees(p, error)
 
     return q, w, p

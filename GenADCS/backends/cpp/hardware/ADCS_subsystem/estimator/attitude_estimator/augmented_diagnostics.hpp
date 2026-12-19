@@ -67,14 +67,14 @@ struct AugmentedDiagnostics {
   }
 };
 
-inline Eigen::VectorXd
-augmented_postfit(const Sensor &sensor, const Eigen::VectorXd &observed,
-                  const Eigen::Vector4d &q, const Eigen::Vector3d &w,
-                  const Eigen::VectorXd &aug_state, Eigen::Index bias_offset) {
-  if (sensor.code == 0 || sensor.code == 2) {
+inline Eigen::VectorXd augmented_postfit(const Sensor &sensor, const Eigen::VectorXd &observed,
+                                         const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                                         const Eigen::VectorXd &aug_state, Eigen::Index bias_offset,
+                                         bool clipped) {
+  if (sensor.code == SENSOR_GYROSCOPE || sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER) {
     const Q mount =
         (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
-    if (sensor.code == 2) {
+    if (sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER) {
       const Q predicted = (mount * quat(q)).normalized();
       return logmap(quat(observed).normalized() * predicted.conjugate());
     }
@@ -89,11 +89,13 @@ augmented_postfit(const Sensor &sensor, const Eigen::VectorXd &observed,
   // Match the ungated sigma-point model even if the corrected mean is
   // outside the field of view.
   const Eigen::VectorXd expected =
-      direction_prediction_aug(sensor, q, bias, bias_offset >= 0);
+      direction_prediction_aug(sensor, q, bias, bias_offset >= 0, clipped);
   Eigen::VectorXd post(observed.size());
   for (Eigen::Index j = 0; j < observed.size(); ++j) {
     const double value = observed[j] - expected[j];
-    post[j] = sensor.code == 4 || sensor.code == 5 ? wrap_angle(value) : value;
+    post[j] = sensor.code == SENSOR_FINE_SUN_SENSOR || sensor.code == SENSOR_FINE_EARTH_SENSOR
+                  ? wrap_angle(value)
+                  : value;
   }
   return post;
 }
@@ -104,13 +106,17 @@ struct UnscentedMeasurement {
   Eigen::MatrixXd innovation;
 
   void record(const AugmentedDiagnostics &log, const Sensor &sensor,
-              const Eigen::VectorXd &observed, const Eigen::VectorXd &r,
-              const Eigen::Vector4d &q, const Eigen::Vector3d &w,
-              const Eigen::VectorXd &aug_state, Eigen::Index bias_offset,
-              bool square_root) const {
+              const Eigen::VectorXd &observed, const Eigen::VectorXd &r, const Eigen::Vector4d &q,
+              const Eigen::Vector3d &w, const Eigen::VectorXd &aug_state, Eigen::Index bias_offset,
+              bool square_root, const SaturationAdjustment &adjustment) const {
     Eigen::VectorXd post;
-    if (log.residual)
-      post = augmented_postfit(sensor, observed, q, w, aug_state, bias_offset);
+    if (log.residual) {
+      const bool saturated = saturated_vector(sensor, observed);
+      post =
+          augmented_postfit(sensor, observed, q, w, aug_state, bias_offset, !latent_field(sensor));
+      if (saturated)
+        post += adjustment.shift;
+    }
     double nis = std::numeric_limits<double>::quiet_NaN();
     if (log.nis) {
       if (square_root) {
@@ -132,6 +138,7 @@ struct UnscentedMeasurement {
       log.store(r, innovation * innovation.transpose(), gain, post, nis);
     else
       log.store(r, innovation, gain, post, nis);
+    adjustment.mask(log.row, log.innovation, log.covariance, log.residual);
   }
 };
 

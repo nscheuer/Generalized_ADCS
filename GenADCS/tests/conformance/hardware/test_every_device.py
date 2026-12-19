@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS import (
     DE421,
     IGRF14,
@@ -189,7 +190,13 @@ def _format() -> ResultsFormat:
 
 def _single(backend: str, satellite: Satellite, seed: int = SEED, solver: str = "rk4") -> Histories:
     result = simulate(
-        *_inputs(satellite, solver), backend=backend, resultsformat=_format(), seed=seed
+        *_inputs(satellite, solver),
+        backend=backend,
+        resultsformat=_format(),
+        seed=seed,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
     )
     return result.satellites["sat_000"].fields
 
@@ -211,6 +218,9 @@ def _fleet(backend: str) -> SimulationResult:
         backend=backend,
         resultsformat=_format(),
         seed=SEED,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
     )
 
 
@@ -224,13 +234,24 @@ def _trials(backend: str) -> list[Histories]:
         resultsformat=_format(),
         seed=SEED,
         max_workers=1,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
     )
     return [result[run].satellites["sat_000"].fields for run in range(2)]
 
 
 @cache
 def _rerun(backend: str) -> Histories:
-    result = simulate(*_inputs(_satellite()), backend=backend, resultsformat=_format(), seed=SEED)
+    result = simulate(
+        *_inputs(_satellite()),
+        backend=backend,
+        resultsformat=_format(),
+        seed=SEED,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
+    )
     with TemporaryDirectory() as folder:
         loaded = SimulationResult.load(result.save(Path(folder) / "run.h5"))
     return loaded.rerun().satellites["sat_000"].fields
@@ -281,6 +302,61 @@ def test_monte_carlo_trials_match_single_runs(device: str, backend: str) -> None
         )
 
 
+@cache
+def _model_runs(backend: str) -> tuple[Histories, Histories]:
+    """Use the same mismatched hardware as an onboard model and then as the plant."""
+    model = _satellite()
+    tilt = np.array([1.0, 0.01, -0.02, 0.04])
+    sensors = list(model.adcs.sensors)
+    for index, sensor in enumerate(sensors):
+        if isinstance(sensor, GNSS):
+            # GNSS has no mounting. Change its uncertainty instead.
+            sensors[index] = GNSS(100.0 * np.eye(6), np.zeros(6))
+        else:
+            sensor.misalignment = tilt / np.linalg.norm(tilt)
+    model.adcs.sensors = sensors
+    for device in (*model.adcs.reaction_wheels, *model.adcs.magnetorquers):
+        x, y, z = device.orientation
+        device.orientation = (-x, -y, -z)
+        if isinstance(device, ReactionWheel):
+            device.max_torque = 1e-5
+        else:
+            device.max_dipole = 1e-3
+    model.adcs.thrusters[0].thrust = 2 * THRUST
+    result = simulate(
+        *_inputs(_satellite()),
+        model_satellite=model,
+        backend=backend,
+        resultsformat=_format(),
+        seed=SEED,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
+    )
+    return result.satellites["sat_000"].fields, _single(backend, model)
+
+
+@every_backend
+@every_device
+def test_model_satellite_keeps_the_physical_devices(device: str, backend: str) -> None:
+    """At the first tick the two plants have identical states and noise draws."""
+    field = OUTPUT[device]
+    modeled, swapped = _model_runs(backend)
+    actual = _plain(backend)[field][0]
+    alternate = swapped[field][0]
+    assert np.isfinite(alternate).all()
+    assert not np.array_equal(actual, alternate)
+    if device in SENSORS or device == "Thruster":
+        # Calibration cannot alter a raw reading or the thrust of a scheduled burn.
+        np.testing.assert_array_equal(modeled[field][0], actual)
+    else:
+        # Both controllers use the same smaller limits. Reversing only the
+        # physical axes reverses the torque from the same device commands.
+        assert np.any(alternate)
+        assert not np.array_equal(modeled[field][0], actual)
+        np.testing.assert_allclose(modeled[field][0], -alternate, rtol=1e-10, atol=1e-15)
+
+
 @every_backend
 @every_device
 def test_a_saved_run_repeats_the_device(device: str, backend: str) -> None:
@@ -291,20 +367,25 @@ def test_a_saved_run_repeats_the_device(device: str, backend: str) -> None:
 @pytest.mark.parametrize("solver", ("dop853", "split"))
 @every_device
 def test_every_solver_drives_the_device(device: str, solver: str, backend: str) -> None:
-    """The first tick comes before any integration, so it must not depend on the solver."""
+    """Compare first samples with the same forces applied to the orbit."""
     other, fixed = _other_solver(backend, solver)[OUTPUT[device]], _plain(backend)[OUTPUT[device]]
     assert other.shape == fixed.shape
+    if solver == "split" and device == "Accelerometer":
+        # The Kepler orbit ignores thrust. Match its specific force and keep
+        # the same sensor noise draw in the coupled reference.
+        fixed = _single(backend, _satellite(off_device="Thruster"))[OUTPUT[device]]
     np.testing.assert_allclose(other[0], fixed[0], rtol=1e-9, atol=1e-15)
 
 
 @every_backend
 @pytest.mark.parametrize("solver", tuple(SOLVERS))
-def test_the_accelerometer_senses_the_thruster(solver: str, backend: str) -> None:
-    """Also with the split solver, which leaves the thrust out of the orbit only."""
+def test_accelerometer_senses_only_applied_thrust(solver: str, backend: str) -> None:
+    """A paired run cancels sensor noise and isolates the applied thrust."""
     firing = _single(backend, _satellite(), solver=solver)["accelerometer_reading"]
     silent = _single(backend, _satellite(off_device="Thruster"), solver=solver)
-    thrust = firing[0] - silent["accelerometer_reading"][0]
-    np.testing.assert_allclose(thrust, [0.0, THRUST / MASS, 0.0], rtol=1e-9, atol=1e-13)
+    difference = firing[0] - silent["accelerometer_reading"][0]
+    expected = 0.0 if solver == "split" else THRUST / MASS
+    np.testing.assert_allclose(difference, [0.0, expected, 0.0], rtol=1e-9, atol=1e-13)
 
 
 @every_backend

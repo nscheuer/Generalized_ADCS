@@ -70,6 +70,47 @@ def so3_left_jacobian(vector: np.ndarray) -> np.ndarray:
 
 
 @njit(cache=True, nogil=True)
+def so3_left_jacobian_inverse(vector: np.ndarray) -> np.ndarray:
+    r"""Inverse of :func:`so3_left_jacobian`: ``I - [v x] / 2 + c [v x]^2``.
+
+    ``c = 1 / t^2 - (1 + cos t) / (2 t sin t)`` with ``t = |v|``. It is the
+    derivative of ``Log`` under a left perturbation:
+    ``Log(Exp(d) Exp(v)) = v + J_l(v)^-1 d`` to first order. The right
+    form is ``J_r(v)^-1 = J_l(-v)^-1``. Below 1e-2 rad the series
+    ``1/12 + t^2/720 + t^4/30240`` is used (next term under 1e-18); the
+    closed form cancels there. Singular at ``t = 2 pi``; finite up to pi,
+    which is as far as a rotation vector from ``Log`` goes.
+    """
+    angle = np.sqrt(np.dot(vector, vector))
+    cross = skew(vector)
+    if angle < 1e-2:
+        square = angle * angle
+        c = 1.0 / 12.0 + square / 720.0 + square * square / 30240.0
+    else:
+        c = 1.0 / angle**2 - (1.0 + np.cos(angle)) / (2.0 * angle * np.sin(angle))
+    return np.eye(3) - 0.5 * cross + c * (cross @ cross)
+
+
+@njit(cache=True, nogil=True)
+def quaternion_error_jacobian(q: np.ndarray) -> np.ndarray:
+    r"""Left rotation vector of a change in the four raw components of ``q``.
+
+    The 3x4 matrix ``2 [-v | w I + [v x]] / |q|`` of the unit quaternion
+    ``(w, v) = q / |q|``: a change ``dq`` normalises to ``Exp(e) * q / |q|``
+    with ``e`` this matrix times ``dq``, to first order. It annihilates
+    ``q``, so it includes the normalisation. A seven-state Jacobian in the
+    raw components is the left-error Jacobian times this matrix.
+    """
+    norm = np.sqrt(np.dot(q, q))
+    w = q[0] / norm
+    v = q[1:4] / norm
+    result = np.empty((3, 4))
+    result[:, 0] = -2.0 * v / norm
+    result[:, 1:] = 2.0 * (w * np.eye(3) + skew(v)) / norm
+    return result
+
+
+@njit(cache=True, nogil=True)
 def attitude_vector_jacobian_angle(vector: np.ndarray, delta_angle: np.ndarray) -> np.ndarray:
     rotated = quaternion_to_dcm(rotation_vector_to_quaternion(delta_angle)) @ vector
     return -skew(rotated) @ so3_left_jacobian(delta_angle)
@@ -95,15 +136,28 @@ def small_rotation_noise_quaternion(covariance: np.ndarray, seed: int = 0, tick:
 
 
 @njit(cache=True, nogil=True)
+def outside_coarse_cone(cosine: float, half_angle: float) -> bool:
+    """A zero angle in an unconfigured filter slot means no extra baffle."""
+    return 0.0 < half_angle < 0.5 * np.pi and cosine < np.cos(half_angle)
+
+
+@njit(cache=True, nogil=True)
 def coarse_sun_measurement(
-    sun_inertial: np.ndarray, attitude: np.ndarray, orientation: np.ndarray, misalignment: np.ndarray, normal: np.ndarray, sensitivity: float
+    sun_inertial: np.ndarray,
+    attitude: np.ndarray,
+    orientation: np.ndarray,
+    misalignment: np.ndarray,
+    normal: np.ndarray,
+    sensitivity: float,
+    half_angle: float = 0.5 * np.pi,
 ) -> float:
     sun_norm = np.sqrt(np.dot(sun_inertial, sun_inertial))
     if sun_norm <= 0.0:
         return 0.0
     sun_body = sun_in_body(sun_inertial, attitude)
     normal_body = mounting_dcm(orientation, misalignment).T @ normal
-    return sensitivity * max(0.0, np.dot(normal_body, sun_body) / sun_norm)
+    cosine = np.dot(normal_body, sun_body) / sun_norm
+    return 0.0 if outside_coarse_cone(cosine, half_angle) else sensitivity * max(0.0, cosine)
 
 
 @njit(cache=True, nogil=True)
@@ -137,6 +191,7 @@ def coarse_sun_attitude_jacobian(
     sensitivity: float,
     parameter: np.ndarray,
     kind: int,
+    half_angle: float = 0.5 * np.pi,
 ) -> np.ndarray:
     """Scalar sun-angle Jacobian; kind: 0 quaternion, 1 MRP, 2 angle vector."""
     sun_norm = np.sqrt(np.dot(sun_inertial, sun_inertial))
@@ -164,6 +219,11 @@ def coarse_sun_attitude_jacobian(
     else:
         sun = quaternion_to_dcm(rotation_vector_to_quaternion(parameter)) @ sun_body
         right = -skew(sun) @ so3_left_jacobian(parameter)
+    # The direct response is flat behind the sensor. At grazing incidence
+    # retain the one-sided slope from the illuminated side.
+    cosine = np.dot(normal_body, sun)
+    if cosine < 0.0 or outside_coarse_cone(cosine, half_angle):
+        return np.zeros(3)
     return sensitivity * normal_body @ right
 
 

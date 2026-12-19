@@ -54,14 +54,12 @@ void check_list_order_first_tick() {
       AttitudeMEKF::step({kListOrderQ0, kListOrderW0, p0},
                          Eigen::Matrix3d::Identity() * 1e-6, 0.1,
                          list_order_readings(), list_order_sensors());
-  const Eigen::Vector4d q(0.9537733885593509, 0.14681964920061444,
-                          -0.09712381102807098, 0.24357191795444239);
-  const Eigen::Vector3d w(0.020020532167276114, -0.02995319537412414,
-                          0.05008175236837428);
+  const Eigen::Vector4d q(0.953773408946533, 0.14681956304177982, -0.0971238630766874,
+                          0.24357186930306907);
+  const Eigen::Vector3d w(0.020020532168558994, -0.029953195371176015, 0.050081752374022404);
   Eigen::Matrix<double, 6, 1> p_diag;
-  p_diag << 2.1109162445422693e-06, 1.0145536881124518e-06,
-      3.897561440027142e-06, 9.901078240346767e-07, 2.216935292532653e-06,
-      3.829884101670028e-06;
+  p_diag << 2.1009355668503086e-06, 1.0200820492787865e-06, 3.883220785193178e-06,
+      9.9010782403378e-07, 2.2169352925347747e-06, 3.829884101645115e-06;
   CHECK((state.quaternion - q).cwiseAbs().maxCoeff() < 1e-8);
   CHECK((state.rate - w).cwiseAbs().maxCoeff() < 1e-10);
   CHECK(((state.covariance.diagonal() - p_diag).array() / p_diag.array())
@@ -110,8 +108,8 @@ int main() {
     rejected = true;
   }
   CHECK(rejected);
-  AttitudeMEKF estimator(state.quaternion, state.rate, state.covariance,
-                         Eigen::Matrix3d::Zero());
+  AttitudeMEKF estimator(state.quaternion, state.rate, state.covariance, Eigen::Matrix3d::Zero(),
+                         {"estimated_covariance"});
   Eigen::VectorXd times(3);
   times << 0, 0.5, 1;
   Eigen::MatrixXd truth = Eigen::MatrixXd::Zero(3, 7);
@@ -119,11 +117,19 @@ int main() {
   Eigen::MatrixXd samples = Eigen::MatrixXd::Zero(3, 3);
   samples(0, 0) = 1;
   samples.row(2).setConstant(std::numeric_limits<double>::quiet_NaN());
+  // Standalone sampling uses its explicit fields. The constructor selection
+  // is for simulate(). With unit gyro noise and prior variance, Pww = I/2.
+  const auto full =
+      AttitudeMEKF::sample(estimator, times, truth, samples, {sensor}, 1, {"estimated_covariance"});
+  CHECK(full.size() == 1);
+  CHECK(full.at("estimated_covariance").cols() == 36);
+  CHECK(std::abs(full.at("estimated_covariance")(0, 3 * 6 + 3) - 0.5) < 1e-12);
   auto result = AttitudeMEKF::sample(
       estimator, times, truth, samples, {sensor}, 1,
       {"estimated_rate", "measurement_innovation_covariance",
        "normalized_innovation_squared", "measurement_residual", "kalman_gain",
        "normalized_estimation_error_squared"});
+  CHECK(result.count("estimated_covariance") == 0);
   CHECK(std::abs(result.at("estimated_rate")(0, 0) - 0.5) < 1e-12);
   CHECK(std::abs(result.at("measurement_innovation_covariance")(0, 0) - 2) <
         1e-12);

@@ -4,6 +4,11 @@ use numpy::ToPyArray;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::f64::consts::PI;
+
+#[allow(dead_code)]
+#[path = "../../earth_constants.rs"]
+mod earth_constants;
+
 pub type V = [f64; 3];
 pub type M = Matrix3<f64>;
 /// Nominal mean angular velocity of the Earth, rad/s: the WGS 84 and GRS80
@@ -12,7 +17,7 @@ pub type M = Matrix3<f64>;
 /// inertial frame (omega x r). The other WGS 84 rate, 7.2921158553e-5 rad/s
 /// (TR8350.2 eq. 3-10), is measured in a frame that precesses with the
 /// equinox and is not used for that.
-pub const EARTH_ROTATION_RATE_RAD_S: f64 = 7.292115e-5;
+pub const EARTH_ROTATION_RATE_RAD_S: f64 = crate::earth_constants::EARTH_ROTATION_RATE_RAD_S;
 
 include!("common.rs");
 include!("common_py.rs");
@@ -42,6 +47,7 @@ fn _frames(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
         transform_covariance,
         gcrf_to_lvlh_matrix,
         gcrf_to_ecef_matrix,
+        gcrf_to_ecef_matrix_rate,
         ecef_to_gcrf_matrix,
         gcrf_to_teme_matrix,
         teme_to_gcrf_matrix,

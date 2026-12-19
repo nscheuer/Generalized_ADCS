@@ -158,7 +158,7 @@ class SimulationResult:
     N: int
     backend: str
     satellites: dict[str, SatelliteResult]
-    configuration: dict | None = None
+    configuration: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         self.epoch_jd = float(self.epoch_jd)
@@ -179,9 +179,14 @@ class SimulationResult:
     @property
     def rerunnable(self) -> bool:
         """Whether :meth:`rerun` can make the call again from what this result holds."""
-        return isinstance(self.configuration, dict) and bool(self.configuration.get("rerunnable", False))
+        from .configuration import run
 
-    def to_inputs(self, backend: str | None = None) -> dict:
+        try:
+            return bool(run.check(self.configuration).get("rerunnable", False))
+        except ValueError:
+            return False
+
+    def to_inputs(self, backend: str | None = None) -> dict[str, Any]:
         """Rebuild the keyword arguments of the call that made this result.
 
         The dictionary holds ``satellite``, ``environment``, ``dynamics``,
@@ -191,8 +196,13 @@ class SimulationResult:
         built the originals. ``backend`` asks for another backend's classes
         and solver instead; the numbers of such a run can differ.
 
+        The ``onboard_inputs`` argument preserves the original state sources.
+        Pass a different ``OnboardInputs(...)`` to select new sources. Replay
+        requires run configuration version 4. Older schema-5 files still
+        provide their recorded samples.
+
         Raises ``NotStoredError`` when the result does not hold the whole
-        configuration, with the reason, and ``ValueError`` when it holds none.
+        configuration, with the reason, and ``ValueError`` for a missing or unsupported version.
         """
         from .configuration import run
 

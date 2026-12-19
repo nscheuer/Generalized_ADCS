@@ -1,4 +1,4 @@
-"""Noise draws on the low-level Rust sensor bindings."""
+"""Noise draws on low-level measurement kernels and standalone Rust sensors."""
 
 from importlib import import_module
 from typing import Any
@@ -16,6 +16,13 @@ DQ /= np.linalg.norm(DQ)
 
 @pytest.fixture(scope="module")
 def kernels() -> Any:
+    return import_module("GenADCS.backends.rust.hardware.ADCS_subsystem._subsystem")
+
+
+@pytest.fixture(params=["python", "rust"])
+def measurement_kernels(request: pytest.FixtureRequest) -> Any:
+    if request.param == "python":
+        return import_module("GenADCS.backends.python.hardware.ADCS_subsystem.sensors.kernels")
     return import_module("GenADCS.backends.rust.hardware.ADCS_subsystem._subsystem")
 
 
@@ -49,9 +56,17 @@ def kernels() -> Any:
     ],
 )
 def test_noise_draw_required_only_for_noisy_measurements(
-    kernels: Any, name: str, sensor: str, args: tuple, draw: Any, clean: Any, noisy: Any
+    measurement_kernels: Any,
+    name: str,
+    sensor: str,
+    args: tuple[Any, ...],
+    draw: Any,
+    clean: Any,
+    noisy: Any,
 ) -> None:
-    measure = getattr(kernels, name)
+    measure = getattr(measurement_kernels, name)
+    if name == "scalar_sun_measurement" and measurement_kernels.__name__.endswith(".kernels"):
+        draw = np.array([draw])
     for kwargs in ({}, {"noise_draw": None}):
         with pytest.raises(ValueError, match=f"{sensor} requires noise_draw"):
             measure(*args, with_noise=True, **kwargs)
@@ -60,8 +75,8 @@ def test_noise_draw_required_only_for_noisy_measurements(
     np.testing.assert_allclose(measure(*args, True, draw), noisy)
 
 
-def test_rotation_noise_always_requires_a_draw(kernels: Any) -> None:
-    rotation = kernels.small_rotation_noise_quaternion_from_cholesky
+def test_rotation_noise_always_requires_a_draw(measurement_kernels: Any) -> None:
+    rotation = measurement_kernels.small_rotation_noise_quaternion_from_cholesky
     with pytest.raises(ValueError, match="AutonomousStarTracker.*noise_draw"):
         rotation(np.eye(3))
     np.testing.assert_allclose(rotation(np.eye(3), DRAW), DQ)

@@ -1,6 +1,9 @@
 """Prescribed body attitude from orbit or Sun geometry."""
 
+from __future__ import annotations
+
 import math
+from typing import TYPE_CHECKING
 
 import numpy as np
 from numba import njit
@@ -10,12 +13,23 @@ from GenADCS.backends.python.environment.ephemeris.ephemeris_model import (
 )
 from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import dcm_to_quaternion
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
+from GenADCS.backends.shared import _runtime_spec as layout
+
+if TYPE_CHECKING:
+    from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
+        RuntimeParameters,
+    )
+
+if TYPE_CHECKING:
+    from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
+        RuntimeParameters,
+    )
 
 _MODES = {"nadir": 0, "nadir-pointing": 0, "along-track": 1, "sun": 2, "sun-pointing": 2}
 
 
 @njit(cache=True, nogil=True)
-def _unit_and_rate(vector, derivative):
+def _unit_and_rate(vector: np.ndarray, derivative: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     length = np.linalg.norm(vector)
     if length == 0.0:
         raise ValueError("reference direction is undefined")
@@ -24,13 +38,30 @@ def _unit_and_rate(vector, derivative):
 
 
 @njit(cache=True, nogil=True)
-def set_reference_attitude(y, epoch_jd, mode, runtime):
+def set_reference_attitude(
+    y: np.ndarray, epoch_jd: float, mode: int, runtime: RuntimeParameters
+) -> None:
     """Set body-from-inertial quaternion and body rate from moving frame axes."""
-    position = y[7:10]
-    velocity = y[10:13]
+    position = y[layout.POSITION]
+    velocity = y[layout.VELOCITY]
     radius = np.linalg.norm(position)
     acceleration = -runtime.mu * position / radius**3
-    radial, radial_dot = _unit_and_rate(position, velocity)
+    set_reference_with_rates(y, epoch_jd, mode, runtime, velocity, acceleration)
+
+
+@njit(cache=True, nogil=True)
+def set_reference_with_rates(
+    y: np.ndarray,
+    epoch_jd: float,
+    mode: int,
+    runtime: RuntimeParameters,
+    position_rate: np.ndarray,
+    acceleration: np.ndarray,
+) -> None:
+    """Differentiate the frame using the selected orbit's position and velocity rates."""
+    position = y[layout.POSITION]
+    velocity = y[layout.VELOCITY]
+    radial, radial_dot = _unit_and_rate(position, position_rate)
     tangent_raw = velocity - np.dot(velocity, radial) * radial
     tangent_dot_raw = (
         acceleration
@@ -53,7 +84,7 @@ def set_reference_attitude(y, epoch_jd, mode, runtime):
         )
         sun *= 1000.0
         sun_velocity *= 1000.0
-        z, z_dot = _unit_and_rate(sun - position, sun_velocity - velocity)
+        z, z_dot = _unit_and_rate(sun - position, sun_velocity - position_rate)
         reference, reference_dot = tangent, tangent_dot
         projection = reference - np.dot(reference, z) * z
         if np.linalg.norm(projection) < 1e-10:
@@ -75,14 +106,19 @@ def set_reference_attitude(y, epoch_jd, mode, runtime):
     matrix[1, :] = body_y
     matrix[2, :] = z
     q = dcm_to_quaternion(matrix)
-    y[:4] = q
-    y[4] = np.dot(body_y_dot, z)
-    y[5] = np.dot(z_dot, body_x)
-    y[6] = np.dot(body_x_dot, body_y)
+    y[layout.QUATERNION] = q
+    rate = y[layout.RATES]
+    rate[0] = np.dot(body_y_dot, z)
+    rate[1] = np.dot(z_dot, body_x)
+    rate[2] = np.dot(body_x_dot, body_y)
 
 
 class ReferenceAttitudePropagator:
-    r"""Prescribed nadir, along-track, or Sun pointing for a Keplerian orbit.
+    r"""Prescribed nadir, along-track, or Sun pointing for a Keplerian or SGP4 orbit.
+
+    With SGP4, body rates use the same record at offsets of ±0.2 s, including
+    at the first and last sample. Both evaluations must be valid. Keplerian
+    references use the analytic two-body derivative.
 
     :param dt: Reference evaluation step size in seconds.
     :type dt: float

@@ -1,13 +1,21 @@
 #pragma once
+#include "../../../../helpers/math/rotations/attitude_math.hpp"
+#include "../../sensors/kernels.hpp"
 #include "attitude_mekf.hpp"
-#include "innovation.hpp"
 #include "censored_measurement.hpp"
+#include "innovation.hpp"
+#include "saturation.hpp"
 #include <Eigen/Geometry>
 #include <algorithm>
 #include <cmath>
 #include <limits>
 
 namespace omni::hardware::estimator {
+inline double coarse_projection(const Sensor &sensor, const Eigen::Vector3d &direction) {
+  const double cosine = sensor.normal.dot(direction.normalized());
+  return sensors::kernels::outside_coarse_cone(cosine, sensor.fov[0]) ? 0.0 : cosine;
+}
+
 // All attitude sigma points can coincide even while rates or biases vary.
 // In this case the attitude error is exactly zero. Multiplying the common
 // quaternion by its conjugate can otherwise create a false cross-covariance.
@@ -52,7 +60,7 @@ struct MagneticProjection {
 inline std::optional<MagneticProjection>
 magnetic_projection(const Sensor &sensor, const Eigen::VectorXd &expected,
                     const Eigen::VectorXd &observed) {
-  if (sensor.code != 1 || expected.cwiseAbs().maxCoeff() >= sensor.saturation ||
+  if (sensor.code != SENSOR_MAGNETOMETER || expected.cwiseAbs().maxCoeff() >= sensor.saturation ||
       observed.cwiseAbs().maxCoeff() >= sensor.saturation)
     return std::nullopt;
   const Eigen::Vector3d field = expected - sensor.bias;
@@ -185,23 +193,22 @@ inline Eigen::VectorXd direction_prediction(const Sensor &sensor,
   const Eigen::Vector3d direction = mount.toRotationMatrix() *
                                     attitude.normalized().toRotationMatrix() *
                                     sensor.reference;
-  if (sensor.code == 1) {
+  if (sensor.code == SENSOR_MAGNETOMETER) {
+    if (!clipped)
+      return direction + sensor.bias;
     return (direction + sensor.bias)
         .cwiseMax(-sensor.saturation)
         .cwiseMin(sensor.saturation);
   }
-  if (sensor.code == 3) {
+  if (sensor.code == SENSOR_COARSE_SUN_SENSOR) {
     // The cosine law needs the Sun direction, not the vector in metres.
     Eigen::VectorXd result(1);
     if (!clipped) {
-      result[0] = sensor.sensitivity * sensor.normal.dot(direction.normalized()) +
-                  sensor.bias[0];
+      result[0] = sensor.sensitivity * coarse_projection(sensor, direction) + sensor.bias[0];
       return result;
     }
     result[0] = std::clamp(
-        sensor.sensitivity *
-                std::max(0.0, sensor.normal.dot(direction.normalized())) +
-            sensor.bias[0],
+        sensor.sensitivity * std::max(0.0, coarse_projection(sensor, direction)) + sensor.bias[0],
         0.0, sensor.saturation);
     return result;
   }
@@ -218,6 +225,86 @@ inline Eigen::VectorXd direction_prediction(const Sensor &sensor,
   result << angle_x + sensor.bias[0], angle_y + sensor.bias[1];
   return result;
 }
+// Jacobian of direction_prediction(sensor, q, clipped) in the left attitude
+// error: the derivative at Exp(e) q with respect to e at zero, one row per
+// reading. expected is that prediction at q: a row that a saturation or clip
+// holds constant is zero. With full, the columns are instead the four raw
+// quaternion components, through the normalisation.
+//
+// The reference turns into the sensor frame as M R(q) v, which moves by
+// -M [R(q) v x] e. The magnetometer reads it directly; the coarse Sun sensor
+// reads sensitivity * normal . M R(q) v / |v| (the cosine law, held at zero
+// behind the sensor when clipped); the fine sensors read the two atan2
+// angles, whose gradients are (z, 0, -x) / (x^2 + z^2) and
+// (0, z, -y) / (y^2 + z^2).
+inline Eigen::MatrixXd direction_attitude_jacobian(const Sensor &sensor, const Eigen::Vector4d &q,
+                                                   const Eigen::VectorXd &expected, bool clipped,
+                                                   bool full) {
+  const Eigen::Matrix3d mount =
+      (Eigen::Quaterniond(sensor.misalignment[0], sensor.misalignment[1], sensor.misalignment[2],
+                          sensor.misalignment[3]) *
+       Eigen::Quaterniond(sensor.orientation[0], sensor.orientation[1], sensor.orientation[2],
+                          sensor.orientation[3]))
+          .normalized()
+          .toRotationMatrix();
+  const Eigen::Vector3d body =
+      omni::math::quat(q).normalized().toRotationMatrix() * sensor.reference;
+  const Eigen::Matrix3d rotated = -mount * omni::math::skew(body);
+  Eigen::MatrixXd h;
+  if (sensor.code == SENSOR_MAGNETOMETER) {
+    h = rotated;
+    for (Eigen::Index row = 0; row < 3; ++row)
+      if (clipped && !(std::abs(expected[row]) < sensor.saturation))
+        h.row(row).setZero();
+  } else if (sensor.code == SENSOR_COARSE_SUN_SENSOR) {
+    h = Eigen::MatrixXd::Zero(1, 3);
+    const double norm = sensor.reference.norm();
+    const double cosine = norm > 0.0 ? sensor.normal.dot(mount * body) / norm : 0.0;
+    const bool accepted = !sensors::kernels::outside_coarse_cone(cosine, sensor.fov[0]);
+    const bool lit = cosine > 0.0;
+    // A blocked signal still needs the four-column lift for the additive EKF.
+    if (norm > 0.0 && accepted &&
+        (!clipped || (lit && expected[0] > 0.0 && expected[0] < sensor.saturation)))
+      h.row(0) = sensor.sensitivity * (sensor.normal.transpose() * rotated) / norm;
+  } else {
+    const Eigen::Vector3d s = mount * body;
+    const double xden = s[0] * s[0] + s[2] * s[2];
+    const double yden = s[1] * s[1] + s[2] * s[2];
+    Eigen::Matrix<double, 2, 3> angles = Eigen::Matrix<double, 2, 3>::Zero();
+    angles(0, 0) = s[2] / xden;
+    angles(0, 2) = -s[0] / xden;
+    angles(1, 1) = s[2] / yden;
+    angles(1, 2) = -s[1] / yden;
+    h = angles * rotated;
+  }
+  if (full)
+    return h * omni::math::quaternion_error_jacobian(q);
+  return h;
+}
+
+// Derivative of the clipped prediction of a direction sensor in its bias: the
+// diagonal, as reading k depends only on bias k. expected is the clipped
+// prediction with the bias estimate. The bias adds before the clamp, so the
+// derivative is one inside the limits and zero where the clamp holds the
+// reading: a magnetometer axis with |expected| >= saturation, a coarse Sun
+// reading at zero or at saturation (behind the sensor the reading is the bias,
+// clamped). The fine sensors add their bias without a clamp.
+inline Eigen::VectorXd direction_bias_jacobian(const Sensor &sensor,
+                                               const Eigen::VectorXd &expected) {
+  if (sensor.code == SENSOR_MAGNETOMETER) {
+    Eigen::VectorXd h = Eigen::VectorXd::Ones(3);
+    for (Eigen::Index row = 0; row < 3; ++row)
+      if (!(std::abs(expected[row]) < sensor.saturation))
+        h[row] = 0.0;
+    return h;
+  }
+  if (sensor.code == SENSOR_COARSE_SUN_SENSOR) {
+    const bool inside = expected[0] > 0.0 && expected[0] < sensor.saturation;
+    return Eigen::VectorXd::Constant(1, inside ? 1.0 : 0.0);
+  }
+  return Eigen::VectorXd::Ones(2);
+}
+
 // Angle by which the target of a fine Sun or fine Earth sensor is outside its
 // field of view; direction is the target in the sensor frame.
 //
@@ -243,9 +330,10 @@ inline double outside_fov_angle(const Sensor &sensor,
 // condition under which the Sun sensors are sampled. The Earth sensor has no
 // such condition: it is silent only when the Earth is out of view.
 inline bool non_detection_valid(const Sensor &sensor, bool sun_lit) {
-  if ((sensor.code != 4 && sensor.code != 5) || !sensor.enabled)
+  if ((sensor.code != SENSOR_FINE_SUN_SENSOR && sensor.code != SENSOR_FINE_EARTH_SENSOR) ||
+      !sensor.enabled)
     return false;
-  if (sensor.code == 4 && !sun_lit)
+  if (sensor.code == SENSOR_FINE_SUN_SENSOR && !sun_lit)
     return false;
   if (!sensor.reference.allFinite() || !(sensor.reference.squaredNorm() > 0.0))
     return false;
@@ -307,47 +395,27 @@ inline Eigen::MatrixXd direction_factor(Eigen::MatrixXd p) {
   return l;
 }
 
-inline DirectionCorrection correct_direction(const State &prior,
-                                             const Sensor &sensor,
+inline DirectionCorrection correct_direction(const State &prior, const Sensor &sensor,
                                              const Eigen::VectorXd &observed,
-                                             bool compute_nis = false) {
+                                             bool compute_nis = false,
+                                             SaturationAdjustment *adjustment = nullptr) {
   const bool full = prior.covariance.rows() == 7;
   const int n = full ? 7 : 6;
   const Eigen::Index width = observed.size();
   // The coarse Sun sensor is linearised before its clip; see below.
-  const bool clipped = sensor.code != 3;
-  const double epsilon = 1e-7;
-  Eigen::MatrixXd h = Eigen::MatrixXd::Zero(width, n);
-  for (int j = 0; j < (full ? 4 : 3); ++j) {
-    Eigen::Vector4d plus = prior.quaternion, minus = prior.quaternion;
-    if (full) {
-      plus[j] += epsilon;
-      minus[j] -= epsilon;
-      plus.normalize();
-      minus.normalize();
-    } else {
-      Eigen::Vector3d d = Eigen::Vector3d::Zero();
-      d[j] = epsilon;
-      const Eigen::Quaterniond qp(Eigen::AngleAxisd(d.norm(), d.normalized()));
-      const Eigen::Quaterniond qm(Eigen::AngleAxisd(d.norm(), -d.normalized()));
-      auto q = Eigen::Quaterniond(prior.quaternion[0], prior.quaternion[1],
-                                  prior.quaternion[2], prior.quaternion[3]);
-      auto p = (qp * q).normalized(), m = (qm * q).normalized();
-      plus = {p.w(), p.x(), p.y(), p.z()};
-      minus = {m.w(), m.x(), m.y(), m.z()};
-    }
-    h.col(j) = (direction_prediction(sensor, plus, clipped) -
-                direction_prediction(sensor, minus, clipped)) /
-               (2 * epsilon);
-  }
-  if (!h.allFinite())
-    throw std::invalid_argument("direction Jacobian is non-finite");
+  const bool saturated = saturated_vector(sensor, observed);
+  const bool clipped = sensor.code != SENSOR_COARSE_SUN_SENSOR && !latent_field(sensor);
   Eigen::VectorXd expected =
       direction_prediction(sensor, prior.quaternion, clipped);
   if (!expected.allFinite() || !observed.allFinite())
     throw std::invalid_argument("direction prediction or observation is non-finite");
+  Eigen::MatrixXd h = Eigen::MatrixXd::Zero(width, n);
+  h.leftCols(full ? 4 : 3) =
+      direction_attitude_jacobian(sensor, prior.quaternion, expected, clipped, full);
+  if (!h.allFinite())
+    throw std::invalid_argument("direction Jacobian is non-finite");
   double coarse_sun_noise = sensor.noise_std * sensor.noise_std;
-  if (sensor.code == 3) {
+  if (sensor.code == SENSOR_COARSE_SUN_SENSOR) {
     // A clipped reading is not a point on the cosine law: use the moments of
     // the clipped reading. Far from the limits this changes nothing.
     const CensoredTerms terms = coarse_sun_censoring(
@@ -358,14 +426,21 @@ inline DirectionCorrection correct_direction(const State &prior,
     coarse_sun_noise = terms.noise;
   }
   Eigen::VectorXd residual = observed - expected;
-  if (sensor.code == 4 || sensor.code == 5)
+  if (sensor.code == SENSOR_FINE_SUN_SENSOR || sensor.code == SENSOR_FINE_EARTH_SENSOR)
     for (Eigen::Index i = 0; i < width; ++i)
       residual[i] = std::remainder(residual[i], 2 * 3.14159265358979323846);
   Eigen::MatrixXd r =
       sensor.noise_cholesky.topLeftCorner(width, width) *
       sensor.noise_cholesky.topLeftCorner(width, width).transpose();
-  if (sensor.code == 3)
+  if (sensor.code == SENSOR_COARSE_SUN_SENSOR)
     r(0, 0) = coarse_sun_noise;
+  if (saturated) {
+    const auto result = condition_linear(sensor, observed, prior.covariance, h, residual, r);
+    if (adjustment)
+      *adjustment = result;
+    if (!result.any())
+      return {prior, {}, {}, {}, {}, std::numeric_limits<double>::quiet_NaN()};
+  }
   const Eigen::MatrixXd s = h * prior.covariance * h.transpose() + r;
   Eigen::MatrixXd gain;
   double nis = std::numeric_limits<double>::quiet_NaN();
@@ -396,7 +471,7 @@ inline DirectionCorrection correct_direction(const State &prior,
   Eigen::MatrixXd p;
   const Eigen::Index cols = full ? 4 : 3;
   // Below sqrt(eps) the direct product can lose half its significant digits.
-  if (sensor.code == 3 &&
+  if (sensor.code == SENSOR_COARSE_SUN_SENSOR &&
       coarse_sun_noise < std::sqrt(std::numeric_limits<double>::epsilon()) * h.squaredNorm() *
                              prior.covariance.diagonal().head(cols).maxCoeff()) {
     const Eigen::MatrixXd al = a * direction_factor(prior.covariance);

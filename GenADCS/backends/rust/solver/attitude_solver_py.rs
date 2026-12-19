@@ -3,6 +3,9 @@ use pyo3::prelude::*;
 
 use super::attitude_solver::AttitudeSolverConfig;
 
+/// Wrapper around an attitude propagator for split-mode simulation.
+///
+/// Create the solver from an attitude propagator; its dt is the step in seconds.
 #[pyclass(name = "AttitudeSolver")]
 pub struct PyAttitudeSolver {
     propagator: PyObject,

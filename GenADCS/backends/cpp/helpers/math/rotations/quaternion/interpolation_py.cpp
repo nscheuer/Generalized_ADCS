@@ -24,5 +24,7 @@ namespace math = omni::math;
 namespace rotations = omni::rotations;
 
 void bind_rotations_quaternion_interpolation(py::module_ &module) {
-  module.def("slerp", &rotations::slerp);
+  module.def("slerp", &rotations::slerp, py::arg("q0"), py::arg("q1"), py::arg("fraction"),
+             "Interpolate along the shorter arc between two scalar-first Hamilton quaternions. "
+             "Fraction 0 gives the first rotation and 1 the second. Returns a unit quaternion.");
 }

@@ -20,46 +20,39 @@ fn covariance_values(py: Python<'_>, x: &PyAny) -> PyResult<Vec<Vec<f64>>> {
         .extract()
 }
 
+/// Gaussian noise with a covariance, an optional mean and optional bounds on the sample. apply
+/// returns value + clip(mean + L z, lower, upper), where L is the Cholesky factor of the covariance
+/// and z a standard normal vector.
+///
+/// Create the model. covariance is a square positive-definite matrix, or None for a model that
+/// cannot sample. mean is a scalar or one value per axis and defaults to zero. bounds is a (lower,
+/// upper) pair that clips the noise sample, each a scalar or one value per axis; None means no
+/// clipping.
 #[pyclass(name = "Noise")]
 pub struct Noise {
     inner: NativeNoise,
-    pub(crate) own_stream: OwnStream,
 }
 
-/// Seed and draw count of one noise object. Without a seed, objects of one
-/// class share a counter and the numbers depend on the order of all calls.
-#[derive(Default)]
-pub(crate) struct OwnStream(Option<(u64, u64)>);
+/// The error of `apply` on a parameter object that has no sampler, worded as in Python.
+pub(crate) fn no_standalone_sampling(name: &str) -> PyErr {
+    PyNotImplementedError::new_err(format!(
+        "{name}.apply() has no Gaussian covariance. Use Noise(covariance=...) for direct sampling."
+    ))
+}
 
-impl OwnStream {
-    pub(crate) fn seed(&self) -> Option<u64> {
-        self.0.map(|(seed, _)| seed)
+/// Read a seed in `[0, 2**64)`, rejecting booleans, floats and `None` as
+/// Python and C++ do.
+pub(crate) fn parse_seed(value: &PyAny) -> PyResult<u64> {
+    const MESSAGE: &str = "seed must be an integer in [0, 2**64)";
+    if value.is_instance_of::<pyo3::types::PyBool>()
+        || !(value.is_instance_of::<pyo3::types::PyInt>()
+            || value.is_instance(value.py().import("numpy")?.getattr("integer")?)?)
+    {
+        return Err(PyValueError::new_err(MESSAGE));
     }
-    pub(crate) fn set_seed(&mut self, seed: Option<&PyAny>) -> PyResult<()> {
-        const MESSAGE: &str = "seed must be an integer in [0, 2**64)";
-        let Some(value) = seed else {
-            self.0 = None;
-            return Ok(());
-        };
-        if value.is_instance_of::<pyo3::types::PyBool>()
-            || !(value.is_instance_of::<pyo3::types::PyInt>()
-                || value.is_instance(value.py().import("numpy")?.getattr("integer")?)?)
-        {
-            return Err(PyValueError::new_err(MESSAGE));
-        }
-        let seed = value
-            .extract::<u64>()
-            .map_err(|_| PyValueError::new_err(MESSAGE))?;
-        self.0 = Some((seed, 0));
-        Ok(())
-    }
-    /// The next standard normals, the same as Python for the same seed.
-    pub(crate) fn next(&mut self, count: usize) -> Option<Vec<f64>> {
-        let (seed, tick) = self.0.as_mut()?;
-        let draw = philox_native::philox::standard_normals(*seed, *tick, 0x4000_0000, count);
-        *tick += 1;
-        Some(draw)
-    }
+    value
+        .extract::<u64>()
+        .map_err(|_| PyValueError::new_err(MESSAGE))
 }
 #[pymethods]
 impl Noise {
@@ -91,17 +84,17 @@ impl Noise {
             inner: NativeNoise::new(c)
                 .and_then(|n| n.with_mean_and_bounds(m, b))
                 .map_err(PyValueError::new_err)?,
-            own_stream: OwnStream::default(),
         })
     }
-    /// Give this object its own repeatable draws. Setting the seed restarts them.
+    /// The seed of this object's draws, zero by default. Setting it restarts them.
     #[getter]
-    fn seed(&self) -> Option<u64> {
-        self.own_stream.seed()
+    fn seed(&self) -> u64 {
+        self.inner.seed
     }
     #[setter]
-    fn set_seed(&mut self, seed: Option<&PyAny>) -> PyResult<()> {
-        self.own_stream.set_seed(seed)
+    fn set_seed(&mut self, seed: &PyAny) -> PyResult<()> {
+        self.inner.set_seed(parse_seed(seed)?);
+        Ok(())
     }
     #[getter]
     fn mean(&self, py: Python<'_>) -> PyResult<PyObject> {
@@ -137,6 +130,9 @@ impl Noise {
             None => Ok(py.None()),
         }
     }
+    /// Return value plus one noise sample. value is a vector whose length matches the covariance.
+    /// rng is an optional NumPy generator for the standard normal draw; None uses the seeded
+    /// sequence of the model. dt is not used. Raises NotImplementedError when no covariance is set.
     #[pyo3(signature=(value,dt,rng=None))]
     fn apply(
         &mut self,
@@ -155,8 +151,6 @@ impl Noise {
         })?;
         let output = if let Some(rng) = rng {
             let draw: Vec<f64> = rng.call_method1("standard_normal", (v.len(),))?.extract()?;
-            self.inner.apply_with_draw(&v, &draw)
-        } else if let Some(draw) = self.own_stream.next(v.len()) {
             self.inner.apply_with_draw(&v, &draw)
         } else {
             self.inner.apply(&v, dt)

@@ -13,6 +13,7 @@ approach is at ``t = 0``.
 
 from importlib import import_module
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
@@ -20,6 +21,7 @@ import pytest
 from GenADCS.backends.shared.plotting.plot import _extract_sm_metadata
 from GenADCS.backends.shared.simulationresult import SatelliteResult
 from GenADCS.backends.shared.simulationresult.satellite_configuration import from_satellite
+from GenADCS.tests.conformance._numerical_rate import time_derivative
 
 from . import _fmc_geometry as geo
 
@@ -63,7 +65,7 @@ def _in_pass(dcm, t):
     return geo.rotation_angle(dcm, _nadir_dcm(t)) > 1e-6
 
 
-def _window_edges(goal):
+def _window_edges(goal: Any) -> list[float]:
     """Times [s] at which the goal enters and leaves its pass, to 1 ms."""
     edges = []
     for sign in (-1.0, 1.0):
@@ -307,8 +309,44 @@ def test_large_level_approaches_staring_at_the_target(
         assert geo.rotation_angle(dcm, geo.pointing_dcm(position, velocity, to_target)) < 5e-6
         stare_dcm, stare_rate = _reference(stare, t)
         assert geo.rotation_angle(dcm, stare_dcm) < 5e-6
-        # CoordinateGoal differentiates over +/-1 s, good to about 1e-6 rad/s here.
-        np.testing.assert_allclose(rate, stare_rate, atol=5e-6)
+        # The footprint still moves at v_ground / n, which turns the line of
+        # sight at about 7 km/s / 1e6 / 500 km = 1.4e-8 rad/s.
+        rate_gap: np.ndarray = rate - stare_rate
+        assert np.abs(rate_gap).max() < 5e-8
+
+
+def _check_rate_against_differences(goal: Any, t: float) -> None:
+    """Compare the goal rate with differences of its attitude along the orbit."""
+    geometry: Any = geo  # the closed-form geometry module is not annotated
+
+    def attitude(offset: float, epoch_jd: float) -> np.ndarray:
+        position, velocity = geometry.circular_orbit(t + offset)
+        state = geometry.spacecraft_state(position, velocity)
+        q = np.asarray(goal.reference(state, epoch_jd, RUNTIME)[0], dtype=float)
+        return np.asarray(geometry.dcm_of_quaternion(q), dtype=float)
+
+    def at(offset: float) -> np.ndarray:
+        return attitude(offset, geo.EPOCH_JD + (t + offset) / 86400.0)
+
+    epoch_jd = geo.EPOCH_JD + t / 86400.0
+    position, velocity = geometry.circular_orbit(t)
+    state = geometry.spacecraft_state(position, velocity)
+    rate = np.asarray(goal.reference(state, epoch_jd, RUNTIME)[1], dtype=float)
+    dcm = at(0.0)
+    # Steps from 2**-17 day (0.66 s, inside the 1 s margin to the window edges)
+    # keep every sampled Julian date exact.
+    dcm_dot, _ = time_derivative(attitude, epoch_jd, log2_base_step_days=-17, num_steps=6)
+    richardson = geometry.body_rate_from_dcms(dcm - dcm_dot, dcm, dcm + dcm_dot, 1.0)
+    # Rates reach 0.014 rad/s. The reference is limited by the rounding of the
+    # Earth-rotation angle (about 6e-12 rad, magnified about 13 times by the
+    # line-of-sight geometry) over steps below a second: about 1e-8 rad/s by
+    # its own error estimate, 6.5e-9 rad/s seen.
+    np.testing.assert_allclose(rate, richardson, rtol=0.0, atol=2e-8)
+    # The +-0.25 s difference the goal used before issue #882 is off by its
+    # truncation error, up to 1e-7 rad/s at level 20.
+    step = 0.25
+    finite_difference = geometry.body_rate_from_dcms(at(-step), dcm, at(step), step)
+    np.testing.assert_allclose(rate, finite_difference, atol=2e-7 + EPOCH_NOISE_RAD / step)
 
 
 @pytest.mark.parametrize("level", (2.0, 5.0, 20.0))
@@ -318,17 +356,8 @@ def test_rate_is_the_derivative_of_the_attitude(
     lat, lon, _ = _on_track_target(earth_orientation)
     goal = goals_api.CoordinateFMCGoal(lat, lon, 0.0, level, constrain_roll=True)
     start, end = _window_edges(goal)
-    step = 0.25
     for t in list(np.linspace(start + 1.0, end - 1.0, 15)) + [start - 30.0, end + 30.0]:
-        dcm, rate = _reference(goal, t)
-        finite_difference = geo.body_rate_from_dcms(
-            _reference(goal, t - step)[0], dcm, _reference(goal, t + step)[0], step
-        )
-        # Rates reach 0.014 rad/s. The difference over +/-0.25 s is good to about
-        # 5e-8 rad/s, plus the epoch noise.
-        np.testing.assert_allclose(
-            rate, finite_difference, atol=5e-8 + EPOCH_NOISE_RAD / step
-        )
+        _check_rate_against_differences(goal, float(t))
 
     # Near nadir the footprint lags the sub-point at v_ground (1 - 1/n), seen
     # from height h: the pitch rate exceeds the nadir rate by v_ground (1 - 1/n) / h.
@@ -416,6 +445,58 @@ def test_line_of_sight_never_leaves_the_earth(
     # Level 5 reaches the 1 deg elevation limit, about half a degree inside the limb.
     if level == 5.0:
         assert limb_deg - 0.6 < largest < limb_deg - 0.4
+
+
+@pytest.mark.parametrize("fixed_roll", [True, False])
+@pytest.mark.parametrize(
+    ("radius", "phase_deg", "limit_deg", "tracking"),
+    [
+        (26_560_000.0, 65.0, 45.0, True),
+        (26_560_000.0, -72.0, 45.0, True),
+        (26_560_000.0, 72.0, 45.0, True),
+        (26_560_000.0, 75.9, 45.0, True),
+        (26_560_000.0, 72.0, 10.0, False),
+        (26_560_000.0, 80.0, 45.0, False),
+        (41_000_000.0, 72.0, 45.0, True),
+        (42_200_000.0, 11.0, 45.0, True),
+        (42_200_000.0, -75.0, 45.0, True),
+        ((geo.MU / geo.EARTH_RATE**2) ** (1.0 / 3.0), 11.0, 45.0, False),
+        (43_000_000.0, 72.0, 45.0, True),
+    ],
+)
+def test_long_equatorial_pass(
+    goals_api: Any,
+    earth_orientation: np.ndarray,
+    fixed_roll: bool,
+    radius: float,
+    phase_deg: float,
+    limit_deg: float,
+    tracking: bool,
+) -> None:
+    """Check the analytic boresight and its rate on both sides of synchronous altitude."""
+    motion = np.sqrt(geo.MU / radius**3)
+    phase = np.deg2rad(phase_deg)
+    pole = earth_orientation[:, 2]
+    position = earth_orientation @ (radius * np.array([np.cos(phase), np.sin(phase), 0.0]))
+    velocity = motion * np.cross(pole, position)
+    goal = goals_api.CoordinateFMCGoal(
+        0.0, 0.0, fmc_level=5.0, max_off_nadir_deg=limit_deg, constrain_roll=fixed_roll
+    )
+    geometry: Any = geo  # the closed-form geometry module is not annotated
+    q, rate = goal.reference(geometry.spacecraft_state(position, velocity), geo.EPOCH_JD, RUNTIME)
+    frame = np.asarray(geometry.dcm_of_quaternion(q), dtype=float)
+
+    # The target is at longitude zero. During tracking the footprint's
+    # longitude and Earth-relative angular speed are both divided by five.
+    divisor = 5.0 if tracking else 1.0
+    angle = phase / divisor
+    aim = earth_orientation @ (geo.WGS84_A * np.array([np.cos(angle), np.sin(angle), 0.0]))
+    aim_rate = geo.EARTH_RATE + (motion - geo.EARTH_RATE) / divisor
+    ray = aim - position
+    ray_rate = aim_rate * np.cross(pole, aim) - velocity
+    omega = np.cross(ray, ray_rate) / (ray @ ray)
+    np.testing.assert_allclose(frame[2], ray / np.linalg.norm(ray), rtol=0.0, atol=1e-10)
+    np.testing.assert_allclose(rate, frame @ omega, rtol=0.0, atol=1e-12)
 
 
 def test_target_on_the_far_side_gives_nadir_pointing(

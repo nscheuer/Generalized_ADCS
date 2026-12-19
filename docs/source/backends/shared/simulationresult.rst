@@ -3,7 +3,7 @@ Simulation results
 
 Pass a ``ResultsFormat`` to ``simulate()`` to select arrays on any backend.
 For example, this records the default attitude, body rate and wheel momenta
-plus position and velocity at every fourth solver step.
+plus position and velocity at intervals of ``4 * dt`` seconds.
 
 .. code-block:: python
 
@@ -29,6 +29,10 @@ The first row is at zero. With ``dt=0.25``, ``N=4`` and ``tf=2.5``, the
 returned times are 0, 1 and 2 seconds. Only full recording intervals count.
 The recording clock is independent of the sensor and controller clock
 set by ``ADCSSubsystem.N``.
+
+With coupled DOP853, a row inside an accepted step uses dense output.
+Changing the output stride leaves the integration schedule unchanged. See
+:ref:`dop853-recording` for step limits and a convergence check.
 
 * ``sat.fields`` maps each recorded name to a two-dimensional array with
   one row per time. A scalar has one column. For example, use
@@ -121,36 +125,11 @@ Forces are inertial vectors in newtons. Torques are body-frame vectors
 in N m. The diagnostics evaluate the selected models at each recorded
 state. A missing force or torque model contributes zero.
 
-.. list-table::
-   :header-rows: 1
-   :widths: 38 62
-
-   * - Field
-     - Contribution
-   * - ``gravity_force``
-     - Central, two-body gravity.
-   * - ``J2_force``, ``J3_force``, ``J4_force``, ``J5_force``, ``J6_force``
-     - Separate zonal gravity contributions for each degree.
-   * - ``lunisolar_force``
-     - Third-body perturbation from the Moon and Sun.
-   * - ``aerodynamic_force``, ``aerodynamic_torque``
-     - Drag and its moment about the centre of mass.
-   * - ``solar_radiation_force``, ``solar_radiation_torque``
-     - Solar radiation pressure and its moment about the centre of mass.
-   * - ``gravity_gradient_torque``, ``magnetic_torque``
-     - Gravity-gradient torque and the torque of the residual magnetic dipole.
-   * - ``body_fixed_force``, ``body_fixed_torque``
-     - Sum of body-fixed forces rotated to inertial axes, and their
-       moment about the centre of mass in body axes.
-   * - ``disturbance_torque``
-     - Sum of constant torque models, including their sampled noise.
-   * - ``total_force``, ``total_torque``
-     - Sums of the force and torque contributions in this table, including
-       central gravity in the force sum. Both exclude actuators.
-
-For example, a firing thruster can change the propagated velocity without
-appearing in ``total_force``. In that case dividing this field by mass
-omits the thruster acceleration. The controller fields below report commands.
+The totals include the actuators. For example, a firing thruster on the
+coupled solver contributes to ``total_force`` and, if it acts off-centre,
+to ``total_torque``. A controller command can exceed the torque the
+hardware delivers. See `Force and torque fields`_ for the component sums
+and the split solver's treatment of thrust.
 
 Sensor readings
 ---------------
@@ -183,6 +162,21 @@ For example, the second gyroscope occupies columns ``3:6``.
      - The same two angles for the direction to Earth's centre.
    * - ``gnss_clean``, ``gnss_reading``
      - Six inertial components, position (m) followed by velocity (m/s).
+   * - ``wheel_speed_reading``
+     - Signed encoder speed relative to the wheel housing (rad/s), one
+       column per wheel in installation order. NaN between ADCS samples
+       and for missing or disabled encoders. Compare with the physical
+       momentum in ``satellite_wheel_momenta``. Encoder offsets are
+       included in the readings and excluded from ``sensor_biases``.
+   * - ``sensor_biases``
+     - True bias of every sensor at the last ADCS tick, in
+       ``satellite.adcs.sensors`` order and in the units of each bias
+       argument. It follows ``LinearDrift`` and ``RandomWalkBias`` and
+       leaves out scale-factor errors. A star tracker applies no bias, so
+       its columns are zero. The columns are the number of bias
+       components: 3 for a gyroscope, magnetometer, star tracker or
+       accelerometer, 1 for a coarse Sun sensor, 2 for a fine Sun or Earth
+       sensor and 6 for GNSS.
 
 Estimates and filter diagnostics
 --------------------------------
@@ -211,8 +205,11 @@ processed. Unsupported diagnostics and unused columns can contain ``NaN``.
        append the enabled states. For a mode with an n × n covariance,
        reshape the first n² entries. Extra columns are padded with ``NaN``.
    * - ``estimated_sensor_biases``
-     - Estimated bias components of selected sensors in sensor-list order,
-       in the units of each reading.
+     - Estimated bias components in sensor-list order and in the units of
+       each reading. At least one augmented filter must have a sensor
+       with an estimated bias in its own hardware model. In a constellation,
+       every member needs an augmented filter. A member without estimated
+       biases then records zero columns.
    * - ``estimated_inertia``
      - Six body inertia entries ``[Jxx, Jyy, Jzz, Jxy, Jxz, Jyz]`` (kg m²).
    * - ``estimated_residual_dipole``, ``estimated_external_torque``
@@ -241,8 +238,9 @@ processed. Unsupported diagnostics and unused columns can contain ``NaN``.
        finite readings that the attitude filter could not use because the
        innovation covariance was singular or the prediction was not finite.
        The count includes ticks between saved rows and continues when the
-       estimator changes. NaN without a valid estimator update. One warning
-       is printed at the first skip, whether or not this field is recorded.
+       estimator changes. NaN without a valid estimator update. One
+       ``RuntimeWarning`` is raised at the first skip, whether or not this
+       field is recorded.
 
 Modes and commands
 ------------------
@@ -267,6 +265,11 @@ Modes and commands
      - Signed body torque command per wheel (N m) and dipole command per
        magnetorquer (A m²) along the mounted axes. Commands are held
        between ADCS ticks. Saturation can limit the actual effect.
+
+When neither a controller nor an ADCS or OBC state machine is configured,
+requested goal, feedforward and reference fields contain ``NaN``. Wheel and
+magnetic commands are zero, with one column per installed device. Thrusters
+retain their configured enable flags.
 
 API reference
 -------------
@@ -454,7 +457,8 @@ Notes:
   wheel can deliver only 10 µN m, a 20 µN m request contributes at most
   10 µN m to ``reaction_wheel_torque``, ``AOCS_torque`` and ``total_torque``.
 * ``thruster_enabled`` records the flags held over the same step, one
-  column per thruster (1 firing, 0 off).
+  column per thruster (1 enabled, 0 disabled). An enabled thruster can
+  produce zero thrust if its bias cancels its nominal thrust.
 * With the split solver and ``ignore_thruster_force=True`` the thruster force
   does not act on the orbit, and ``thruster_force`` is zero. ``thruster_torque``
   still acts.

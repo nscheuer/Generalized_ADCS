@@ -1,6 +1,7 @@
 #ifndef ADCS_OMNI_HARDWARE_OBC_SUBSYSTEM_RUNTIME_HPP
 #define ADCS_OMNI_HARDWARE_OBC_SUBSYSTEM_RUNTIME_HPP
 
+#include "condition_codes.hpp"
 #include "helpers/math/frames/conversions.hpp"
 #include "obc_subsystem.hpp"
 
@@ -20,42 +21,10 @@
 
 namespace omni::hardware::obc {
 
-inline constexpr int FDIR_ANGULAR_RATE = 1;
-inline constexpr int FDIR_WHEEL_SAT = 2;
-inline constexpr int FDIR_ACE = 3;
-inline constexpr int FDIR_COV = 4;
 inline constexpr double OMEGA_EARTH = omni::frames::kEarthRotationRateRadPerS;
-inline constexpr double R_EARTH_M = 6378137.0;
-inline constexpr std::size_t ESTIMATOR_FAILED_SLOT = 5;
-inline constexpr std::size_t OBC_WORK_BASE = 6;
-
-inline constexpr int COND_AND = 1;
-inline constexpr int COND_OR = 2;
-inline constexpr int COND_NOT = 3;
-inline constexpr int COND_RATE_BELOW = 4;
-inline constexpr int COND_RATE_ABOVE = 5;
-inline constexpr int COND_ACE_BELOW = 6;
-inline constexpr int COND_ACE_ABOVE = 7;
-inline constexpr int COND_WHEEL_ABOVE = 8;
-inline constexpr int COND_WHEEL_BELOW = 9;
-inline constexpr int COND_COV_ABOVE = 10;
-inline constexpr int COND_COV_BELOW = 11;
-inline constexpr int COND_IN_ECLIPSE = 12;
-inline constexpr int COND_IN_FOV = 13;
-inline constexpr int COND_AFTER = 14;
-inline constexpr int COND_HOLD_FOR = 15;
-inline constexpr int COND_MISSION_TIME_AFTER = 16;
-inline constexpr int COND_GS_ELEV_ABOVE = 17;
-inline constexpr int COND_SUN_ANGLE_BELOW = 18;
-inline constexpr int COND_SUN_ANGLE_ABOVE = 19;
-inline constexpr int COND_ALT_BELOW = 20;
-inline constexpr int COND_ALT_ABOVE = 21;
-inline constexpr int COND_WHEEL_SAT_BELOW = 22;
-inline constexpr int COND_WHEEL_SAT_ABOVE = 23;
-inline constexpr int COND_RATE_ERR_BELOW = 24;
-inline constexpr int COND_RATE_ERR_ABOVE = 25;
-inline constexpr int COND_EST_VALID = 26;
-inline constexpr int COND_EST_FAILED = 27;
+// UNAVAILABLE_SLOT holds the signed, one-based index of the first unresolved
+// decision on this tick. Monitors are negative. Conditions then direct InFOV
+// transitions are positive. The work slots come from condition_codes.hpp.
 
 class GoalTable {
 public:
@@ -125,8 +94,7 @@ struct OBCRuntime {
   std::vector<std::vector<std::int8_t>> state_rw_mask;
   std::vector<std::vector<std::int8_t>> state_mtq_mask;
   std::vector<std::vector<std::int8_t>> state_thruster_mask;
-  // Top-level mode index per OBC state; an ACE debounce timer resets when the
-  // top-level mode changes:
+  // Top-level mode index per OBC state.
   std::vector<int> state_root;
   std::vector<std::vector<std::int8_t>> tc_trans_sensor_mask;
   std::vector<std::vector<std::int8_t>> tc_trans_rw_mask;
@@ -174,6 +142,7 @@ struct OBCRuntime {
   std::vector<bool> cond_fov_negate;
   std::vector<Eigen::Vector3d> cond_sun_boresights;
   std::vector<double> cond_sun_cos;
+  double reference_radius_m = R_EARTH_M;
   std::vector<double> rw_max_momentum;
   int n_hold_timers = 0;
   // hold_src_mask[i * n_states + s] != 0 when HoldFor timer i belongs to a
@@ -219,6 +188,13 @@ inline void merge_adcs_command(int &pending_mode, int &pending_goal, int mode,
   }
 }
 
+// Direct measurements whose first sampling opportunity follows this OBC tick.
+struct PendingReadings {
+  bool wheels = false;
+  bool gyro = false;
+  bool rate_error = false; // Gyro pending, but the reference rate is available.
+};
+
 std::tuple<int, int, int, int, int>
 step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
               double epoch_jd, double dt_obc, const OBCRuntime &obc,
@@ -229,8 +205,9 @@ step_obc_core(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,
               double rate_err = std::numeric_limits<double>::quiet_NaN(),
               double sun_x = std::numeric_limits<double>::quiet_NaN(),
               double sun_y = std::numeric_limits<double>::quiet_NaN(),
-              double sun_z = std::numeric_limits<double>::quiet_NaN(),
-              bool est_valid = true);
+              double sun_z = std::numeric_limits<double>::quiet_NaN(), bool est_valid = true,
+              std::optional<double> rate_magnitude = std::nullopt, PendingReadings pending = {},
+              const std::function<void(int, int)> &on_telecommand = {});
 
 std::tuple<int, int, int>
 step_obc(const Eigen::Ref<const Eigen::VectorXd> &y, double elapsed_s,

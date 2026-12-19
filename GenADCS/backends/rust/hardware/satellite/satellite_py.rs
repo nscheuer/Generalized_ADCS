@@ -1,5 +1,10 @@
 use super::*;
 
+/// Top-level satellite hardware configuration with geometry, ADCS subsystem, mode state machine and
+/// optional on-board computer.
+///
+/// Create a satellite from a SatelliteGeometry. adcs defaults to an ADCSSubsystem without arguments
+/// and state_machine to a StateMachine without arguments. obc is optional.
 #[pyclass(name = "Satellite")]
 pub(super) struct PySatellite {
     inner: NativeSatellite<PyObject, PyObject, PyObject>,

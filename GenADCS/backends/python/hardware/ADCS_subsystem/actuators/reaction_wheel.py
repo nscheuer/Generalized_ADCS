@@ -1,16 +1,15 @@
-from dataclasses import dataclass
 import math
+from dataclasses import dataclass
 
 import numpy as np
+
+from GenADCS.backends.shared import actuator_records
+from GenADCS.backends.shared.wheel_speed import WheelSpeedSensor, owned_speed_sensor
 
 
 def reaction_wheel_axis(orientation: tuple[float, float, float]) -> np.ndarray:
     """Return the unit spin axis in body frame for a wheel ``orientation``."""
-    x, y, z = (float(value) for value in np.asarray(orientation, dtype=np.float64).reshape(3))
-    norm = math.sqrt(x * x + y * y + z * z)
-    if not math.isfinite(norm) or norm <= 0.0:
-        raise ValueError("reaction wheel orientation must be a nonzero finite vector")
-    return np.array([x / norm, y / norm, z / norm], dtype=np.float64)
+    return actuator_records.reaction_wheel_axis(orientation)
 
 
 def max_torque_limits(wheels) -> np.ndarray:
@@ -26,7 +25,8 @@ class ReactionWheel:
     Simulation setup normalizes it. ``rotational_inertia`` is the rotor
     inertia about that axis in kg m². ``max_torque`` limits the commanded
     body torque in N m, and ``max_momentum`` limits the magnitude of the
-    stored rotor momentum in N m s.
+    stored rotor momentum in N m s. The optional ``speed_sensor`` measures
+    the rotor speed relative to its housing independently of motor commands.
 
     The configuration stores ``misalignment``, but propagation uses only
     ``orientation``. To simulate a tilted wheel, set its actual spin axis
@@ -43,6 +43,12 @@ class ReactionWheel:
     bias: float = 0.0
     enabled: bool = True
     name: str | None = None
+    speed_sensor: WheelSpeedSensor | None = None
+
+    def __setattr__(self, name: str, value: object) -> None:
+        if name == "speed_sensor":
+            value = owned_speed_sensor(value)
+        object.__setattr__(self, name, value)
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.rotational_inertia) or self.rotational_inertia <= 0.0:

@@ -1,4 +1,5 @@
 #include "attitude_determination.hpp"
+#include "../../sensor_layout.hpp"
 
 #include <Eigen/Dense>
 #include <Eigen/Geometry>
@@ -125,12 +126,13 @@ struct CssRow {
   double info;
   double gate;
   bool use;
+  double bound;
 };
 
 // Ridge least-squares Sun direction over the used rows; see the Python
 // ``_css_solve``.
-bool css_solve(const std::vector<CssRow> &rows, Eigen::Vector3d &sun_out,
-               Eigen::Vector3d &unit_out, double &sigma_out) {
+bool css_solve(const std::vector<CssRow> &rows, Eigen::Vector3d &sun_out, Eigen::Vector3d &unit_out,
+               double &sigma_out, Eigen::Matrix3d &noise_covariance) {
   Eigen::Matrix3d information = Eigen::Matrix3d::Zero();
   Eigen::Vector3d right = Eigen::Vector3d::Zero();
   double gate = 0.0;
@@ -143,16 +145,23 @@ bool css_solve(const std::vector<CssRow> &rows, Eigen::Vector3d &sun_out,
     gate = std::max(gate, row.gate);
   }
   const double ridge = CSS_RIDGE * information.trace();
-  Eigen::Matrix3d inverse;
-  if (!inverse3(information + ridge * Eigen::Matrix3d::Identity(), inverse)) {
+  if (!std::isfinite(ridge) || ridge <= 0.0)
     return false;
-  }
-  const Eigen::Vector3d sun = inverse * right;
+  const Eigen::LLT<Eigen::Matrix3d> factor(information + ridge * Eigen::Matrix3d::Identity());
+  if (factor.info() != Eigen::Success)
+    return false;
+  const Eigen::Vector3d sun = factor.solve(right);
   const double length = sun.norm();
-  if (!std::isfinite(length) || length <= 0.0) {
+  if (!std::isfinite(length) || length <= 0.0)
     return false;
+  // Propagate each independent face through the same factorization.
+  noise_covariance.setZero();
+  for (const auto &row : rows) {
+    if (row.use) {
+      const Eigen::Vector3d response = factor.solve(std::sqrt(row.info) * row.axis);
+      noise_covariance += response * response.transpose();
+    }
   }
-  const Eigen::Matrix3d noise_covariance = inverse * information * inverse;
   const Eigen::Vector3d unit = sun / length;
   const double length_sigma =
       std::sqrt(std::max(unit.dot(noise_covariance * unit), 0.0));
@@ -164,11 +173,75 @@ bool css_solve(const std::vector<CssRow> &rows, Eigen::Vector3d &sun_out,
   }
   const double unseen = gate * gate + shortfall * (2.0 - shortfall);
   const Eigen::Matrix3d covariance =
-      noise_covariance + unseen * ridge * inverse;
+      noise_covariance + unseen * factor.solve(ridge * Eigen::Matrix3d::Identity());
   sun_out = sun;
   unit_out = unit;
   sigma_out = std::max(angular_sigma(sun, covariance), SIGMA_FLOOR);
   return true;
+}
+
+// A clipped reading only sets a lower bound. Two independent clean axes
+// can leave two points on the unit sphere. Accept a unique feasible one,
+// propagating noise through the selected branch of the sphere.
+bool css_check_bounds(const std::vector<CssRow> &rows, const Eigen::Vector3d &sun,
+                      Eigen::Vector3d &unit, double &sigma, const Eigen::Matrix3d &noise) {
+  const Eigen::Vector3d *first = nullptr;
+  Eigen::Vector3d perpendicular = Eigen::Vector3d::Zero();
+  double span = 0.0;
+  for (const auto &row : rows) {
+    if (!row.use)
+      continue;
+    if (!first) {
+      first = &row.axis;
+      continue;
+    }
+    const Eigen::Vector3d cross = first->cross(row.axis);
+    const double length = cross.norm();
+    if (length > span) {
+      span = length;
+      perpendicular = cross / length;
+    }
+  }
+  const auto allowed = [&](const Eigen::Vector3d &candidate, double margin) {
+    return std::all_of(rows.begin(), rows.end(), [&](const CssRow &row) {
+      return row.bound <= 0.0 || row.axis.dot(candidate) - row.bound >= -margin;
+    });
+  };
+  const bool planar =
+      span >= PARALLEL_SINE && std::all_of(rows.begin(), rows.end(), [&](const CssRow &row) {
+        return !row.use || std::abs(row.axis.dot(perpendicular)) <= PARALLEL_SINE;
+      });
+  if (planar) {
+    const Eigen::Vector3d in_plane = sun - sun.dot(perpendicular) * perpendicular;
+    const double missing2 = 1.0 - in_plane.squaredNorm();
+    // Enclose the clean three-sigma ellipse in a disk. At the rim
+    // the two signs meet and the sphere derivative is singular.
+    const double planar_trace =
+        std::max(0.0, noise.trace() - perpendicular.dot(noise * perpendicular));
+    const double radius = CSS_LIT_SIGMAS * std::sqrt(planar_trace);
+    const double outer = in_plane.norm() + radius;
+    if (outer >= 1.0 || missing2 <= CSS_LIT_SIGMAS * CSS_RIDGE)
+      return false;
+    const double h = std::sqrt(missing2);
+    const Eigen::Vector3d offset = h * perpendicular;
+    const Eigen::Vector3d plus = in_plane + offset, minus = in_plane - offset;
+    // The largest change of height is at the outer edge. The
+    // resulting displacement bounds the change along any unit axis.
+    const double margin = std::hypot(radius, h - std::sqrt(1.0 - outer * outer));
+    if (allowed(plus, 0.0) && !allowed(minus, margin))
+      unit = plus;
+    else if (allowed(minus, 0.0) && !allowed(plus, margin))
+      unit = minus;
+    else
+      return false;
+    // For height h above the clean plane, dh = -p.dp/h.
+    const double trace = planar_trace + in_plane.dot(noise * in_plane) / missing2;
+    sigma = std::max(SIGMA_FLOOR, std::sqrt(0.5 * std::max(0.0, trace)));
+    return true;
+  } else if (span < PARALLEL_SINE && sun.squaredNorm() < 1.0 - CSS_LIT_SIGMAS * CSS_RIDGE) {
+    return false;
+  }
+  return allowed(unit, 0.0);
 }
 
 // One body-frame Sun direction from all lit coarse Sun sensors; see the
@@ -180,8 +253,9 @@ bool coarse_sun_direction(const Eigen::VectorXd &readings,
                           const Eigen::VectorXd &weights,
                           Eigen::Vector3d &unit_out, double &sigma_out) {
   std::vector<CssRow> rows;
+  bool clipped = false;
   for (const auto &s : sensors) {
-    if (!s.enabled || s.code != 3) {
+    if (!s.enabled || s.code != SENSOR_COARSE_SUN_SENSOR) {
       continue;
     }
     if (s.offset >= readings.size()) {
@@ -203,28 +277,32 @@ bool coarse_sun_direction(const Eigen::VectorXd &readings,
     }
     const double scale = s.sensitivity * panel_norm;
     const double sigma = std::max(s.noise_std / scale, SIGMA_FLOOR);
+    const bool at_limit = s.saturation > 0.0 && value >= s.saturation;
+    const double bound =
+        at_limit ? (s.saturation - s.bias[0] - CSS_LIT_SIGMAS * s.noise_std) / scale : 0.0;
+    clipped = clipped || at_limit;
     rows.push_back({panel / panel_norm, std::min(signal / scale, 1.0),
                     sensor_weight(weights, s) / (sigma * sigma),
-                    CSS_LIT_SIGMAS * s.noise_std / scale, true});
+                    CSS_LIT_SIGMAS * s.noise_std / scale, !at_limit, bound});
   }
   if (rows.empty()) {
     return false;
   }
   Eigen::Vector3d sun;
-  if (!css_solve(rows, sun, unit_out, sigma_out)) {
+  Eigen::Matrix3d noise;
+  if (!css_solve(rows, sun, unit_out, sigma_out, noise)) {
     return false;
   }
   bool dropped = false;
   for (auto &row : rows) {
-    if (row.axis.dot(sun) <= 0.0) {
+    if (row.use && row.axis.dot(sun) <= 0.0) {
       row.use = false;
       dropped = true;
     }
   }
-  if (dropped) {
-    return css_solve(rows, sun, unit_out, sigma_out);
-  }
-  return true;
+  if (dropped && !css_solve(rows, sun, unit_out, sigma_out, noise))
+    return false;
+  return !clipped || css_check_bounds(rows, sun, unit_out, sigma_out, noise);
 }
 
 // Body directions, reference directions and angular sigmas of one tick; see
@@ -239,20 +317,12 @@ determination_observations(const Eigen::VectorXd &readings,
                            Eigen::Vector3d &rate) {
   std::vector<Observation> out;
   out.reserve(sensors.size() + 1);
-  has_rate = false;
+  has_rate = determination_rate(readings, sensors, rate);
   for (const auto &s : sensors) {
     if (!s.enabled) {
       continue;
     }
-    if (s.code == 0) {
-      if (s.offset + 3 <= readings.size()) {
-        const Eigen::Vector3d value = readings.segment<3>(s.offset) - s.bias;
-        if (value.allFinite()) {
-          rate = rotate_back(s.orientation, s.misalignment, value);
-          has_rate = true;
-        }
-      }
-    } else if (s.code == 1) {
+    if (s.code == SENSOR_MAGNETOMETER) {
       if (s.offset + 3 > readings.size()) {
         continue;
       }
@@ -272,7 +342,7 @@ determination_observations(const Eigen::VectorXd &readings,
       out.push_back({rotate_back(s.orientation, s.misalignment, value / length),
                      mag_ref / ref_length,
                      sigma / std::sqrt(sensor_weight(weights, s))});
-    } else if (s.code == 4 || s.code == 5) {
+    } else if (s.code == SENSOR_FINE_SUN_SENSOR || s.code == SENSOR_FINE_EARTH_SENSOR) {
       if (s.offset + 2 > readings.size()) {
         continue;
       }
@@ -284,7 +354,7 @@ determination_observations(const Eigen::VectorXd &readings,
       if (std::abs(a0) >= HALF_PI || std::abs(a1) >= HALF_PI) {
         continue;
       }
-      const Eigen::Vector3d &ref = (s.code == 4) ? sun_ref : earth_ref;
+      const Eigen::Vector3d &ref = (s.code == SENSOR_FINE_SUN_SENSOR) ? sun_ref : earth_ref;
       const double ref_length = ref.norm();
       if (!(ref_length > 0.0)) {
         continue;
@@ -328,7 +398,32 @@ determination_observations(const Eigen::VectorXd &readings,
   return out;
 }
 
+// A full-scale component is a bound, even when calibration would bring
+// that component below the limit. Use the same gyro for rate and noise.
+const Sensor *determination_gyro(const Eigen::VectorXd &readings,
+                                 const std::vector<Sensor> &sensors) {
+  for (auto it = sensors.rbegin(); it != sensors.rend(); ++it) {
+    if (!it->enabled || it->code != SENSOR_GYROSCOPE || it->offset + 3 > readings.size())
+      continue;
+    const auto raw = readings.segment<3>(it->offset);
+    if (it->saturation > 0.0 && raw.cwiseAbs().maxCoeff() >= it->saturation)
+      continue;
+    if ((raw - it->bias).allFinite())
+      return &*it;
+  }
+  return nullptr;
+}
+
 } // namespace
+
+bool determination_rate(const Eigen::VectorXd &readings, const std::vector<Sensor> &sensors,
+                        Eigen::Vector3d &rate) {
+  const auto *s = determination_gyro(readings, sensors);
+  if (!s)
+    return false;
+  rate = rotate_back(s->orientation, s->misalignment, readings.segment<3>(s->offset) - s->bias);
+  return true;
+}
 
 namespace {
 
@@ -650,7 +745,7 @@ void step_determination(int kind, Eigen::Vector4d &q, Eigen::Vector3d &w,
   }
   Eigen::Vector4d q_new;
   Eigen::Matrix3d p_att;
-  if (kind == 9) {
+  if (kind == EST_QUEST) {
     std::vector<Eigen::Vector3d> bodies;
     std::vector<double> sigmas;
     for (const auto &o : obs) {
@@ -739,27 +834,18 @@ Eigen::Matrix3d body_turn(const Eigen::Vector3d &rotation) {
          ((1.0 - std::cos(angle)) / angle2) * (k * k);
 }
 
-// Body-frame noise covariance of the gyroscope that sets the rate (the last
-// enabled one with a finite reading); zeros without one.
+// Body-frame noise covariance of the gyroscope that sets the rate.
 Eigen::Matrix3d gyro_noise(const Eigen::VectorXd &readings,
                            const std::vector<Sensor> &sensors) {
-  Eigen::Matrix3d covariance = Eigen::Matrix3d::Zero();
-  for (const auto &s : sensors) {
-    if (!s.enabled || s.code != 0 || s.offset + 3 > readings.size()) {
-      continue;
-    }
-    const Eigen::Vector3d value = readings.segment<3>(s.offset) - s.bias;
-    if (!value.allFinite()) {
-      continue;
-    }
-    Eigen::Matrix3d factor;
-    for (int k = 0; k < 3; ++k) {
-      const Eigen::Vector3d column = s.noise_cholesky.block<3, 1>(0, k);
-      factor.col(k) = rotate_back(s.orientation, s.misalignment, column);
-    }
-    covariance = factor * factor.transpose();
+  const auto *s = determination_gyro(readings, sensors);
+  if (!s)
+    return Eigen::Matrix3d::Zero();
+  Eigen::Matrix3d factor;
+  for (int k = 0; k < 3; ++k) {
+    const Eigen::Vector3d column = s->noise_cholesky.block<3, 1>(0, k);
+    factor.col(k) = rotate_back(s->orientation, s->misalignment, column);
   }
-  return covariance;
+  return factor * factor.transpose();
 }
 
 // Each direction's projector has trace two. Normalize by the total weight

@@ -24,16 +24,30 @@ namespace math = omni::math;
 namespace rotations = omni::rotations;
 
 void bind_rotations__parameter_base(py::module_ &module) {
-  py::class_<rotations::RotationParameter>(module, "_RotationParameter")
+  py::class_<rotations::RotationParameter>(module, "_RotationParameter",
+                                           "Base class of the three-component rotation parameters "
+                                           "(Rodrigues and modified Rodrigues parameters).")
       .def_property_readonly("components",
                              &rotations::RotationParameter::components)
       .def_property_readonly("hamilton_components",
                              &rotations::RotationParameter::hamilton_components)
       .def_property_readonly("norm", &rotations::RotationParameter::norm)
-      .def("as_vector", &rotations::RotationParameter::as_vector)
-      .def("to_quaternion", &rotations::RotationParameter::to_quaternion)
-      .def("to_dcm", &rotations::RotationParameter::to_dcm)
-      .def("rotate", &rotations::RotationParameter::rotate)
-      .def("inertial_to_body", &rotations::RotationParameter::inertial_to_body)
-      .def("body_to_inertial", &rotations::RotationParameter::body_to_inertial);
+      .def("as_vector", &rotations::RotationParameter::as_vector,
+           "Return the three parameters as an array.")
+      .def("to_quaternion", &rotations::RotationParameter::to_quaternion,
+           "Return the rotation as a Quaternion object.")
+      .def(
+          "to_dcm",
+          [](const rotations::RotationParameter &self) { return self.to_quaternion().to_dcm(); },
+          "Return the 3 x 3 direction cosine matrix R as an array. For an attitude, v_body = R "
+          "v_gcrf.")
+      .def("rotate", &rotations::RotationParameter::rotate, py::arg("vector_i"),
+           "Rotate a 3-vector by this rotation and return R v. For an attitude this maps GCRF "
+           "coordinates into body axes.")
+      .def("inertial_to_body", &rotations::RotationParameter::inertial_to_body, py::arg("vector_i"),
+           "Map a 3-vector from inertial (GCRF) coordinates into body axes, v_body = R "
+           "v_inertial. Same as rotate.")
+      .def("body_to_inertial", &rotations::RotationParameter::body_to_inertial, py::arg("vector_b"),
+           "Map a 3-vector from body axes into inertial (GCRF) coordinates with the inverse "
+           "rotation.");
 }

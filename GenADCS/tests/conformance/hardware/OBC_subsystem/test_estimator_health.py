@@ -17,6 +17,7 @@ from GenADCS import (
     Environment,
     KeplerianOrbitalPropagator,
     OrbitalSolver,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     RK4AttitudePropagator,
@@ -42,7 +43,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem import (
     AugmentedAttitudeSRUKF,
     AugmentedAttitudeUKF,
 )
-from GenADCS.backends.python.hardware.ADCS_subsystem.goals import AngularRateGoal
+from GenADCS.backends.python.hardware.ADCS_subsystem.goals import AngularRateGoal, QuaternionGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
     AutonomousStarTracker,
     FineEarthSensor,
@@ -55,6 +56,7 @@ from GenADCS.backends.python.hardware.OBC_subsystem import (
     EstimatorValid,
     HoldFor,
     Mode,
+    RateBelow,
     OBCSubsystem,
     StateMachine,
     Transition,
@@ -117,11 +119,17 @@ def _run(
     estimator: AttitudeQUEST | AttitudeTRIAD | None,
     obc: OBCSubsystem,
     path: str = "rk4",
+    *,
+    rate_only: bool = False,
+    inputs: OnboardInputs | None = None,
 ):
     q = IDENTITY
     zero = np.zeros(3)
-    goal = AngularRateGoal([0.0, 0.0, 0.2])
-    controller = AttitudeController(feedback=QuaternionPD(kp=0.01, kd=0.01))
+    # Require an attitude fix for acquisition tests. With kp=0 the expected
+    # torque still follows directly from the rate error about the wheel axis.
+    rate = [0.0, 0.0, 0.2]
+    goal = AngularRateGoal(rate) if rate_only else QuaternionGoal(q, rate=rate)
+    controller = AttitudeController(feedback=QuaternionPD(kp=0.0, kd=0.01))
     adcs = ADCSSubsystem(
         N=2,
         reaction_wheels=[ReactionWheel((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 0.001, 0.01, 0.5)],
@@ -162,6 +170,12 @@ def _run(
         state,
         _solver(path),
         backend=backend,
+        onboard_inputs=inputs
+        or (
+            OnboardInputs(angular_rate="ideal", wheel_momentum="ideal")
+            if estimator is None
+            else OnboardInputs(orbit="ideal", wheel_momentum="ideal", on_missing="inhibit")
+        ),
         seed=3,
         resultsformat=ResultsFormat(
             N=1,
@@ -229,13 +243,32 @@ def test_estimator_health_and_wheel_commands(
 
 
 @pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
-def test_no_estimator_is_valid_for_truth_feedback(backend: str) -> None:
+@pytest.mark.parametrize("path", ["rk4", "dop853", "split"])
+@pytest.mark.parametrize("policy", ["zero", "hold"])
+def test_gyro_supports_rate_only_control_before_first_attitude_fix(
+    backend: str, path: str, policy: str
+) -> None:
+    sat = _run(backend, AttitudeQUEST(), _obc(policy), path, rate_only=True)
+    # The first gyro reading is available while QUEST waits for a second vector.
+    # Each second of wheel torque reduces rate error by Kd / effective inertia.
+    torque = sat.fields["commanded_wheel_torque"][::2, 0]
+    expected = 0.002 * (1 - 0.01 / (0.1 - 0.001)) ** np.arange(4)
+    np.testing.assert_array_equal(sat.fields["obc_mode"][:4, 0], 0)
+    np.testing.assert_allclose(torque[:4], expected, rtol=0, atol=1e-11)
+    # A subsequent estimator fault still obeys the configured recovery policy.
+    np.testing.assert_allclose(torque[4:6], expected[-1] if policy == "hold" else 0.0, atol=1e-11)
+    np.testing.assert_array_equal(torque[6:8], 0.0)
+    assert torque[8] > 0.0
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+def test_ideal_rate_feedback_does_not_supply_an_estimator_solution(backend: str) -> None:
     machine = StateMachine(
         initial="start",
         modes=[Mode("start"), Mode("run")],
-        transitions=[Transition("start", "run", EstimatorValid() & ~EstimatorFailed())],
+        transitions=[Transition("start", "run", ~EstimatorValid() & ~EstimatorFailed())],
     )
-    sat = _run(backend, None, OBCSubsystem(N=4, state_machine=machine))
+    sat = _run(backend, None, OBCSubsystem(N=4, state_machine=machine), rate_only=True)
     np.testing.assert_array_equal(sat.fields["obc_mode"][:, 0], 1)
     np.testing.assert_allclose(
         sat.fields["commanded_wheel_torque"][0, 0], 0.002, atol=1e-12, rtol=0
@@ -326,8 +359,12 @@ def test_unrepresentable_covariance_without_controller(
         )
     machine = StateMachine(
         initial="normal",
-        modes=[Mode("normal"), Mode("fault")],
-        transitions=[Transition("normal", "fault", EstimatorFailed())],
+        modes=[Mode("normal"), Mode("fault"), Mode("false_recovery")],
+        transitions=[
+            Transition("normal", "fault", EstimatorFailed()),
+            # A failed filter cannot use the true zero rate to leave recovery.
+            Transition("fault", "false_recovery", RateBelow(0.1)),
+        ],
     )
     obc = OBCSubsystem(
         state_machine=machine,
@@ -348,6 +385,7 @@ def test_unrepresentable_covariance_without_controller(
             state,
             CoupledSolver(CoupledRK4Propagator(dt=100.0), tf=300.0, progress=False),
             backend=backend,
+            onboard_inputs=OnboardInputs(on_missing="inhibit"),
             seed=3,
             resultsformat=ResultsFormat(
                 N=1, obc_mode=True, estimated_attitude=True, estimated_covariance=True
@@ -451,7 +489,6 @@ def test_augmented_failure_between_two_measurements(
 def test_srukf_fault_precedes_wheel_command(backend: str, adaptive: bool, policy: str) -> None:
     """A finite prior can overflow at tick one. Never send that result to a wheel."""
     from GenADCS.backends.python.hardware.ADCS_subsystem import AttitudeSequentialSRUKF
-    from GenADCS.backends.python.hardware.ADCS_subsystem.goals import QuaternionGoal
 
     zero = np.zeros(3)
     # Force a numerical fault, independent of the controller's small initial rate error.
@@ -496,6 +533,7 @@ def test_srukf_fault_precedes_wheel_command(backend: str, adaptive: bool, policy
             state,
             CoupledSolver(propagator, tf=1.0 if policy == "raise" else 2.0, progress=False),
             backend=backend,
+            onboard_inputs=OnboardInputs(wheel_momentum="ideal"),
             seed=3151,
             resultsformat=ResultsFormat(
                 estimated_covariance=True,
@@ -520,3 +558,34 @@ def test_srukf_fault_precedes_wheel_command(backend: str, adaptive: bool, policy
         assert np.isfinite(torque).all() and np.any(torque[0] != 0.0)
         np.testing.assert_array_equal(torque[1], torque[0] if policy == "hold" else 0.0)
         np.testing.assert_array_equal(torque[2], 0.0)
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+@pytest.mark.parametrize("path", ["rk4", "dop853", "split"])
+@pytest.mark.parametrize("policy", ["zero", "hold"])
+@pytest.mark.parametrize("estimator", [AttitudeQUEST, AttitudeTRIAD])
+@pytest.mark.parametrize("rate_only", [False, True])
+def test_unused_determination_loss_preserves_ideal_control(
+    backend: str,
+    path: str,
+    policy: str,
+    estimator: type[AttitudeQUEST] | type[AttitudeTRIAD],
+    rate_only: bool,
+) -> None:
+    inputs = OnboardInputs(
+        attitude="estimated" if rate_only else "ideal",
+        angular_rate="ideal",
+        orbit="ideal",
+        wheel_momentum="ideal",
+    )
+    sat = _run(backend, estimator(), _obc(policy), path, rate_only=rate_only, inputs=inputs)
+    # The monitor still sees the lost solution and advances to recovery.
+    t = sat.times_s
+    np.testing.assert_array_equal(
+        sat.fields["obc_mode"][:, 0], np.searchsorted([2.0, 4.0, 8.0, 10.0], t, side="right")
+    )
+    # A one-second command reduces the rate error by kd / (J - Jr).
+    # Neither zero nor the last pre-loss torque matches the next command.
+    torque = sat.fields["commanded_wheel_torque"][::2, 0]
+    expected = 0.002 * (1 - 0.01 / (0.1 - 0.001)) ** np.arange(len(torque))
+    np.testing.assert_allclose(torque, expected, rtol=0, atol=1e-11)

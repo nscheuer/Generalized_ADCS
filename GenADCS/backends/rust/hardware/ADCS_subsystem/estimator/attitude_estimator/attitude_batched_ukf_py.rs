@@ -3,8 +3,9 @@ use pyo3::prelude::*;
 use pyo3::pyclass_init::PyClassInitializer;
 
 use super::attitude_batched_ukf::{self, AttitudeBatchedUKF};
-use super::attitude_mekf_py::parse_sensor_config;
+use super::attitude_mekf_py::{parse_sensor_config, warn_skipped};
 use super::base::{AttitudeEstimator, Mat3, Mat6};
+use super::base_py::quaternion;
 use super::base_py::PyAttitudeEstimator;
 use super::handoff::EstimateHandoff;
 use super::handoff_py;
@@ -69,6 +70,19 @@ fn parse_psd(py: Python<'_>, acceleration_psd: &PyAny) -> PyResult<Mat3> {
     }
 }
 
+/// Multiplicative unscented Kalman filter for attitude and body rate that stacks the gyroscope,
+/// magnetometer, star tracker and coarse Sun sensor readings into one update and then applies each
+/// fine Sun or fine Earth reading on its own.
+///
+/// Create the filter. quaternion is the scalar-first Hamilton quaternion (w, x, y, z) from GCRF to
+/// body axes, rate the body angular velocity in body axes (rad/s), covariance the 6 x 6 covariance
+/// of the body-frame attitude error (rad^2) and the rate error ((rad/s)^2), and acceleration_psd
+/// the white angular-acceleration spectral density in rad^2/s^3 (a scalar or a 3 x 3 matrix).
+/// alpha, beta and kappa are the parameters of the scaled unscented transform. record names the
+/// diagnostic fields to record. propagation, inertia, disturbance_torques and control_noise set the
+/// process model as in AttitudeEstimator.
+///
+#[doc = super::base_py::saturation_help!()]
 #[pyclass(name = "AttitudeBatchedUKF", extends = PyAttitudeEstimator)]
 pub struct PyAttitudeBatchedUKF {
     pub(crate) inner: AttitudeBatchedUKF,
@@ -113,7 +127,7 @@ impl PyAttitudeBatchedUKF {
     const COVARIANCE_SIZE: usize = AttitudeBatchedUKF::COVARIANCE_SIZE;
 
     #[new]
-    #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, alpha=1.0, beta=2.0, kappa=0.0, record=None, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None))]
+    #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, alpha=1.0, beta=2.0, kappa=0.0, record=None, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None, saturation_policy="discard", saturation_inflation=None))]
     fn new(
         py: Python<'_>,
         quaternion: &PyAny,
@@ -128,14 +142,19 @@ impl PyAttitudeBatchedUKF {
         inertia: Option<&PyAny>,
         disturbance_torques: Option<&PyAny>,
         control_noise: Option<&PyAny>,
+        saturation_policy: &str,
+        saturation_inflation: Option<f64>,
     ) -> PyResult<(Self, PyAttitudeEstimator)> {
-        let options = super::base_py::propagation_options(
+        let mut options = super::base_py::propagation_options(
             py,
             propagation,
             inertia,
             disturbance_torques,
             control_noise,
         )?;
+        options.saturation =
+            super::process_model::SaturationSettings::new(saturation_policy, saturation_inflation)
+                .map_err(PyValueError::new_err)?;
         let q = vector(py, quaternion, "quaternion")?;
         let w = vector(py, rate, "rate")?;
         let p = matrix::<6, 6>(py, covariance, "covariance")?;
@@ -173,6 +192,11 @@ impl PyAttitudeBatchedUKF {
     }
 }
 
+/// Propagate a UKF state over dt seconds through its sigma points at constant body rate and return
+/// (q, w, p). q is the scalar-first quaternion from GCRF to body axes, w the body rate in body axes
+/// (rad/s), p the 6 x 6 covariance of the body-frame attitude error (rad^2) and the rate error, and
+/// acceleration_psd the 3 x 3 white angular-acceleration spectral density in rad^2/s^3. alpha, beta
+/// and kappa are the parameters of the scaled unscented transform.
 #[pyfunction]
 #[pyo3(signature=(q, w, p, acceleration_psd, dt, alpha=1.0, beta=2.0, kappa=0.0))]
 fn batched_ukf_predict(
@@ -187,7 +211,7 @@ fn batched_ukf_predict(
     kappa: f64,
 ) -> PyResult<PyObject> {
     let state = attitude_batched_ukf::predict(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix::<6, 6>(py, p, "covariance")?,
         parse_psd(py, acceleration_psd)?,
@@ -200,6 +224,13 @@ fn batched_ukf_predict(
     tuple3(py, state.0, state.1, state.2)
 }
 
+/// Predict a UKF state over dt seconds at constant body rate, apply the valid gyroscope,
+/// magnetometer, star tracker and coarse Sun sensor readings as one stacked update, then each fine
+/// Sun or fine Earth reading on its own, and return (q, w, p). readings is the flat reading vector,
+/// sensor_config the sensor configuration arrays of the Python backend and references an array of
+/// shape (3, 3) whose rows are the inertial magnetic field (tesla), the vector to the Sun and the
+/// vector to the Earth centre. A fourth row, as attitude_references of the Python backend returns,
+/// is accepted and not read.
 #[pyfunction]
 #[pyo3(signature=(q, w, p, acceleration_psd, dt, readings, sensor_config, references=None, alpha=1.0, beta=2.0, kappa=0.0))]
 fn batched_ukf_step(
@@ -221,19 +252,21 @@ fn batched_ukf_step(
         .call_method1("asarray", (readings, "float64"))?
         .call_method0("ravel")?
         .extract()?;
+    let config = parse_sensor_config(py, sensor_config, references)?;
     let state = attitude_batched_ukf::step(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix::<6, 6>(py, p, "covariance")?,
         parse_psd(py, acceleration_psd)?,
         dt,
         &reading,
-        &parse_sensor_config(py, sensor_config, references)?,
+        &config,
         alpha,
         beta,
         kappa,
     )
     .map_err(PyValueError::new_err)?;
+    warn_skipped(py, &config)?;
     tuple3(py, state.0, state.1, state.2)
 }
 

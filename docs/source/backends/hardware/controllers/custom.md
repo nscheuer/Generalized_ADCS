@@ -49,7 +49,7 @@ active mode's controller. Without a state machine it uses `adcs.controller`.
 
 | Active controller | What runs on that tick |
 |---|---|
-| `BDot`, `BCross`, `Lovera`, `Wisniewski`, `MagSpin` or `AttitudeController` | The existing compiled implementation runs directly. |
+| `BDot`, `BCross`, `Lovera`, `Wisniewski`, `WisniewskiPD`, `MagSpin` or `AttitudeController` | The existing compiled implementation runs directly. |
 | `CustomController(fn)` | Numba compiles the law. Use a Numba-compatible function or an existing `@njit` function. Decorate any user-defined helpers with `@njit`. Incompatible code raises a compilation error. |
 | `CustomController.from_python(fn)` | A compiled wrapper uses [Numba's object mode](https://numba.readthedocs.io/en/stable/user/withobjmode.html) to call ordinary Python once. The simulator waits for the callback, then resumes compiled command limiting and propagation. Exceptions stop the run. |
 
@@ -70,9 +70,9 @@ Treat `inputs` as read-only. The simulator supplies these fields on each tick.
 | Field | Meaning |
 |---|---|
 | `time_s`, `dt` | Elapsed simulation time and ADCS period, both in seconds |
-| `attitude`, `rate` | Scalar-first body-from-inertial quaternion and body rate in rad/s. The controller receives the estimate when an estimator is configured and the simulated state otherwise. |
+| `attitude`, `rate` | Scalar-first body-from-inertial quaternion and body rate in rad/s. Each uses its selected source in `OnboardInputs`. Both default to estimates. Choose `"ideal"` separately for any signal that should use the simulated state. |
 | `goal_attitude`, `goal_rate` | Active quaternion and rate targets. Unset targets contain NaNs. |
-| `wheel_momenta` | Stored momentum per wheel in N·m·s |
+| `wheel_momenta` | Selected onboard momentum per wheel in N·m·s |
 | `readings`, `sensor_offsets` | Packed sensor readings and their starting indices in configured sensor order. For a three-axis sensor at index `i`, use `j = inputs.sensor_offsets[i]` and `inputs.readings[j:j+3]`. |
 | `wheel_axes`, `mtq_axes` | One body-frame unit vector per actuator, stored by row |
 | `wheel_max_torque`, `mtq_max_dipole` | Effective limits in N·m and A·m², zero for disabled actuators |
@@ -98,6 +98,13 @@ The saved configuration keeps parameters, state size, modes, goals and
 hardware masks. Such a result is marked as not rerunnable: `result.rerun()`
 raises with the reason, and a run of the rebuilt satellite stops before
 integration if a law is missing.
+
+A custom controller receives the selected attitude and rate. Configure
+an estimator or explicitly supply these ideal inputs. For a spacecraft
+with wheels the callback also receives wheel momentum, so it needs
+`wheel_momentum="measured"` with [encoders](../actuators.md) or
+`wheel_momentum="ideal"` in `OnboardInputs`. This also applies to a
+callback that ignores some fields.
 
 Write commands into the zeroed `wheel_torque` (N·m) and `magnetic_dipole`
 (A·m²) arrays in configured actuator order and return `None`. A positive wheel

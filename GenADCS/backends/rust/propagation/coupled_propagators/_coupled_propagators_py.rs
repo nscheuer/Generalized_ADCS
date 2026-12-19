@@ -52,6 +52,7 @@ fn output(py: Python<'_>, times: Vec<f64>, states: Vec<Vec<f64>>) -> PyResult<Py
     Ok((times.into_pyarray(py), array.into_pyarray(py)).into_py(py))
 }
 
+/// Advance the coupled state by dt seconds from UTC Julian date jd.
 #[pyfunction]
 pub(super) fn rk4_step(
     py: Python<'_>,
@@ -68,6 +69,7 @@ pub(super) fn rk4_step(
     Ok(py_array(py, &result))
 }
 
+/// Try a step of h seconds from UTC Julian date jd. Return state, derivative and error norm.
 #[pyfunction]
 pub(super) fn dop853_attempt(
     py: Python<'_>,
@@ -91,6 +93,7 @@ pub(super) fn dop853_attempt(
     Ok((py_array(py, &next), py_array(py, &next_derivative), error))
 }
 
+/// Integrate by fixed RK4 steps of dt seconds from UTC Julian date jd to elapsed time tf (s).
 #[pyfunction]
 #[pyo3(signature=(y,jd,dt,tf,runtime,progress=false,progress_chunk_steps=500,record_every=1))]
 pub(super) fn integrate_rk4(
@@ -127,6 +130,7 @@ pub(super) fn integrate_rk4(
     output(py, times, states)
 }
 
+/// Integrate with adaptive steps from UTC Julian date jd. All durations are in seconds.
 #[pyfunction]
 #[pyo3(signature=(y,jd,dt,tf,runtime,rtol,atol,max_step,min_step,progress=false,progress_chunk_steps=500,record_every=0))]
 pub(super) fn integrate_dop853(
@@ -179,8 +183,9 @@ fn gcd(mut a: usize, mut b: usize) -> usize {
     a
 }
 
+/// Run coupled orbit and attitude propagation from UTC Julian date for tf seconds.
 #[pyfunction]
-#[pyo3(signature=(y,jd,dt,tf,record_every,sensor_every,runtime,sensors,environment,seed=0,estimator=None,nees=false,adaptive=false,rtol=1e-9,atol=None,max_step=0.0,min_step=1e-6,progress=false,progress_chunk_steps=500,adcs=None,obc=None,ctrl_log_flags=0,mu=3.986004415e14,model_runtime=None,model_adcs=None,estimator_models=None))]
+#[pyo3(signature=(y,jd,dt,tf,record_every,sensor_every,runtime,sensors,environment,seed=0,estimator=None,nees=false,adaptive=false,rtol=1e-9,atol=None,max_step=0.0,min_step=1e-6,progress=false,progress_chunk_steps=500,adcs=None,obc=None,ctrl_log_flags=0,mu=crate::earth_constants::EARTH_MU_M3_S2,model_runtime=None,model_adcs=None,estimator_models=None))]
 pub(super) fn simulate_coupled(
     py: Python<'_>,
     y: &PyAny,
@@ -300,11 +305,8 @@ pub(super) fn simulate_coupled(
         // RK4 already observes every step. Adaptive propagation still has to
         // stop at ADCS and OBC ticks even when no output row is due.
         let traj = if adaptive {
-            let stop_every = if record_every == 0 {
-                0
-            } else {
-                gcd(gcd(record_every, sensor_every), obc_every)
-            };
+            // Dense output handles recording, independently of the flight clocks.
+            let stop_every = gcd(sensor_every, obc_every);
             integrate_dop853_scheduled(
                 y,
                 jd,
@@ -345,7 +347,7 @@ pub(super) fn simulate_coupled(
         states.into_iter().flatten().collect(),
     )
     .map_err(|error| PyValueError::new_err(error.to_string()))?;
-    let samples_dict = sampler_to_pydict(py, &sampler)?;
+    let samples_dict = sampler_to_pydict(py, sampler)?;
     if let Some(ctx) = ctrl_ctx.as_ref() {
         attach_control_logs_to_pydict(py, samples_dict.as_ref(py), ctx)?;
     }
@@ -365,8 +367,9 @@ struct ConstellationMember {
     obc_every: usize,
 }
 
+/// Propagate multiple coupled states from the UTC epoch for tf seconds.
 #[pyfunction]
-#[pyo3(signature=(ys,jd,dt,tf,record_every,sensor_everys,runtimes,sensorss,environment,seeds,estimators,nees=false,progress=false,progress_chunk_steps=500,adcss=None,obcs=None,ctrl_log_flags=0,mu=3.986004415e14,model_runtimes=None,model_adcss=None,threads=1))]
+#[pyo3(signature=(ys,jd,dt,tf,record_every,sensor_everys,runtimes,sensorss,environment,seeds,estimators,nees=false,progress=false,progress_chunk_steps=500,adcss=None,obcs=None,ctrl_log_flags=0,mu=crate::earth_constants::EARTH_MU_M3_S2,model_runtimes=None,model_adcss=None,threads=1))]
 pub(super) fn simulate_constellation_coupled(
     py: Python<'_>,
     ys: Vec<&PyAny>,
@@ -509,6 +512,7 @@ pub(super) fn simulate_constellation_coupled(
             let obc_every = obc_everys[s];
             let sensor_interval = dt * sensor_every as f64;
             let obc_interval = dt * obc_every as f64;
+            rt_vec[s].body_disturbances.refresh(0);
             let on_obc = obc_every > 0;
             let on_sensor = sensor_every > 0;
             if let Some(ctx) = ctrl_ctxs[s].as_mut() {
@@ -578,9 +582,11 @@ pub(super) fn simulate_constellation_coupled(
             // The tf remainder step ends off the dt grid.
             let completed = (step < full).then_some(step + 1);
 
-            m.runtime.body_disturbances.refresh(step as u64);
             rk4_into(&mut m.state, jd_step, h, &m.runtime, &mut m.workspace)?;
             check_integration_state(&m.state, m.runtime.radius, t)?;
+            if let Some(n) = completed {
+                m.runtime.body_disturbances.refresh(n as u64);
+            }
             let on_obc = tick_index(completed, m.obc_every).is_some();
             let sensor_tick = tick_index(completed, m.sensor_every);
             let on_sensor = sensor_tick.is_some();
@@ -653,15 +659,15 @@ pub(super) fn simulate_constellation_coupled(
 
     let (times, members) = result.map_err(integration_error)?;
     let out = pyo3::types::PyList::empty(py);
-    for member in &members {
-        let states = &member.recorded;
+    for member in members {
+        let states = member.recorded;
         let width = states.first().map_or(0, Vec::len);
         let array = Array2::from_shape_vec(
             (states.len(), width),
-            states.iter().flat_map(|v| v.iter().copied()).collect(),
+            states.into_iter().flatten().collect(),
         )
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
-        let samples_dict = sampler_to_pydict(py, &member.sampler)?;
+        let samples_dict = sampler_to_pydict(py, member.sampler)?;
         if let Some(ctx) = member.control.as_ref() {
             attach_control_logs_to_pydict(py, samples_dict.as_ref(py), ctx)?;
         }

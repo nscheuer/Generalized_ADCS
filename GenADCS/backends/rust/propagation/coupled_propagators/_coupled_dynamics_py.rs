@@ -1,4 +1,5 @@
 use super::{derivative_vec, project_wheel_momentum, BodyDisturbances, Runtime};
+use crate::runtime_codes::{ATMOSPHERE_SMAD, MAGNETIC_CHAOS8, MAGNETIC_IGRF14, MAGNETIC_WMM};
 use numpy::ToPyArray;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -118,7 +119,7 @@ impl Runtime {
         let atmosphere = match value.getattr("atmosphere_kind") {
             Err(_) => atmosphere_native::NativeAtmosphere::Nrlmsise,
             Ok(kind) => match kind.extract::<i32>()? {
-                2 => atmosphere_native::NativeAtmosphere::Smad(
+                ATMOSPHERE_SMAD => atmosphere_native::NativeAtmosphere::Smad(
                     atmosphere_native::SmadTable::from_tables(
                         numbers(py, value.getattr("atmosphere_altitude_km")?)?,
                         numbers(py, value.getattr("atmosphere_density")?)?,
@@ -181,22 +182,23 @@ impl Runtime {
         let mtq_axes = rows3(py, value.getattr("mtq_axes")?)?;
         let mtq_max_dipole = numbers(py, value.getattr("mtq_max_dipole")?)?;
         let dipole_commands = numbers(py, value.getattr("dipole_commands")?)?;
-        let magnetic = if residual_dipole || !dipole_commands.is_empty() {
-            let kind: i32 = value.getattr("magnetic_kind")?.extract()?;
-            Some(match kind {
-                1 => {
-                    magnetic_native::NativeMagneticField::igrf14().map_err(PyValueError::new_err)?
-                }
-                2 => magnetic_native::NativeMagneticField::chaos8(
-                    value.getattr("magnetic_include_static")?.extract()?,
-                )
-                .map_err(PyValueError::new_err)?,
-                3 => magnetic_native::NativeMagneticField::wmm().map_err(PyValueError::new_err)?,
-                _ => return Err(PyValueError::new_err("unsupported magnetic model")),
-            })
-        } else {
-            None
-        };
+        let magnetic =
+            if residual_dipole || !dipole_commands.is_empty() {
+                let kind: i32 = value.getattr("magnetic_kind")?.extract()?;
+                Some(match kind {
+                    MAGNETIC_IGRF14 => magnetic_native::NativeMagneticField::igrf14()
+                        .map_err(PyValueError::new_err)?,
+                    MAGNETIC_CHAOS8 => magnetic_native::NativeMagneticField::chaos8(
+                        value.getattr("magnetic_include_static")?.extract()?,
+                    )
+                    .map_err(PyValueError::new_err)?,
+                    MAGNETIC_WMM => magnetic_native::NativeMagneticField::wmm()
+                        .map_err(PyValueError::new_err)?,
+                    _ => return Err(PyValueError::new_err("unsupported magnetic model")),
+                })
+            } else {
+                None
+            };
 
         let wheel_axes = rows3(py, value.getattr("wheel_axes")?)?;
         let wheel_inertias = numbers(py, value.getattr("wheel_inertias")?)?;
@@ -304,6 +306,7 @@ impl Runtime {
     }
 }
 
+/// Return coupled state rates per second at UTC Julian date jd.
 #[pyfunction]
 pub(super) fn derivative(
     py: Python<'_>,
@@ -317,6 +320,7 @@ pub(super) fn derivative(
     Ok(py_array(py, &result))
 }
 
+/// Enforce wheel momentum limits (N m s) and adjust the body rate (rad/s).
 #[pyfunction]
 pub(super) fn project(py: Python<'_>, y: &PyAny, runtime: &PyAny) -> PyResult<PyObject> {
     let mut y = numbers(py, y)?;

@@ -1,23 +1,18 @@
-#include "uncoupled.hpp"
-#include "../helpers/math/time/time_grid.hpp"
-#include "attitude_propagators/simulation_sampling.hpp"
-#include "control_loop.hpp"
-#include "coupled_propagators/runtime_python.hpp"
-#include "orbital_propagators/tle.hpp"
-#include "../hardware/ADCS_subsystem/controllers/attitude_controller.hpp"
-#include "../hardware/ADCS_subsystem/controllers/bcross.hpp"
-#include "../hardware/ADCS_subsystem/controllers/bdot.hpp"
-#include "../hardware/ADCS_subsystem/controllers/lovera.hpp"
-#include "../hardware/ADCS_subsystem/controllers/magspin.hpp"
-#include "../hardware/ADCS_subsystem/controllers/wisniewski.hpp"
-#include "../hardware/ADCS_subsystem/controllers/desaturation/hoganschaubdesaturation.hpp"
-#include "../hardware/ADCS_subsystem/controllers/feedback/mrpfeedbacklinearization.hpp"
-#include "../hardware/ADCS_subsystem/controllers/feedback/quaternionpd.hpp"
-#include "../hardware/ADCS_subsystem/controllers/feedforward/passthrough.hpp"
 #include "../hardware/ADCS_subsystem/controllers/allocator/l2allocator.hpp"
 #include "../hardware/ADCS_subsystem/controllers/allocator/linftyallocator.hpp"
 #include "../hardware/ADCS_subsystem/controllers/allocator/lpallocator.hpp"
 #include "../hardware/ADCS_subsystem/controllers/allocator/qpallocator.hpp"
+#include "../hardware/ADCS_subsystem/controllers/attitude_controller.hpp"
+#include "../hardware/ADCS_subsystem/controllers/bcross.hpp"
+#include "../hardware/ADCS_subsystem/controllers/bdot.hpp"
+#include "../hardware/ADCS_subsystem/controllers/desaturation/hoganschaubdesaturation.hpp"
+#include "../hardware/ADCS_subsystem/controllers/feedback/mrpfeedbacklinearization.hpp"
+#include "../hardware/ADCS_subsystem/controllers/feedback/quaternionpd.hpp"
+#include "../hardware/ADCS_subsystem/controllers/feedforward/passthrough.hpp"
+#include "../hardware/ADCS_subsystem/controllers/lovera.hpp"
+#include "../hardware/ADCS_subsystem/controllers/magspin.hpp"
+#include "../hardware/ADCS_subsystem/controllers/wisniewski.hpp"
+#include "../hardware/ADCS_subsystem/controllers/wisniewski_pd.hpp"
 #include "../hardware/ADCS_subsystem/goals/along_track_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/angular_rate_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/anti_bfield_goal.hpp"
@@ -34,6 +29,12 @@
 #include "../hardware/ADCS_subsystem/goals/vector_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/velocity_goal.hpp"
 #include "../hardware/ADCS_subsystem/goals/zenith_goal.hpp"
+#include "../helpers/math/time/time_grid.hpp"
+#include "attitude_propagators/simulation_sampling.hpp"
+#include "control_loop.hpp"
+#include "coupled_propagators/runtime_python.hpp"
+#include "orbital_propagators/tle.hpp"
+#include "uncoupled.hpp"
 
 #include <pybind11/eigen.h>
 #include <pybind11/numpy.h>
@@ -191,14 +192,14 @@ goal_field_model(const std::vector<int> &goal_kinds,
   if (runtime.wmm) {
     return std::shared_ptr<Model>(std::shared_ptr<Model>(), runtime.wmm.get());
   }
-  if (runtime.magnetic_kind == 1) {
+  if (runtime.magnetic_kind == hardware::MAGNETIC_IGRF14) {
     return std::make_shared<omni::environment::IGRF14>();
   }
-  if (runtime.magnetic_kind == 2) {
+  if (runtime.magnetic_kind == hardware::MAGNETIC_CHAOS8) {
     return std::make_shared<omni::environment::CHAOS8>(
         runtime.magnetic_include_static);
   }
-  if (runtime.magnetic_kind == 3) {
+  if (runtime.magnetic_kind == hardware::MAGNETIC_WMM) {
     return std::make_shared<omni::environment::WMM>();
   }
   throw py::value_error("BFieldGoal, AntiBFieldGoal and PerpBFieldGoal require "
@@ -224,9 +225,13 @@ extract_controller(const py::handle &input) {
         obj.attr("kp").cast<Eigen::Matrix3d>(), obj.attr("kd").cast<Eigen::Matrix3d>(),
         obj.attr("epsilon").cast<double>(), obj.attr("gyro_compensation").cast<bool>());
   if (tname == "Wisniewski")
-    return std::make_shared<c::Wisniewski>(obj.attr("kp").cast<Eigen::Matrix3d>(),
-                                           obj.attr("kd").cast<Eigen::Matrix3d>(),
+    return std::make_shared<c::Wisniewski>(obj.attr("lambda_s").cast<Eigen::Matrix3d>(),
+                                           obj.attr("lambda_q").cast<Eigen::Matrix3d>(),
                                            obj.attr("gyro_compensation").cast<bool>());
+  if (tname == "WisniewskiPD")
+    return std::make_shared<c::WisniewskiPD>(obj.attr("kp").cast<Eigen::Matrix3d>(),
+                                             obj.attr("kd").cast<Eigen::Matrix3d>(),
+                                             obj.attr("gyro_compensation").cast<bool>());
   if (tname == "MagSpin") {
     std::optional<double> max_dip;
     if (!obj.attr("max_dipole").is_none()) {
@@ -402,6 +407,7 @@ model_from_python(const py::object &model_runtime, const py::object &model_adcs)
   model.wheel_axes = model_runtime.attr("wheel_axes").cast<Eigen::MatrixXd>();
   model.wheel_inertias =
       model_runtime.attr("wheel_inertias").cast<Eigen::VectorXd>();
+  model.wheel_max_momentum = model_runtime.attr("wheel_max_momentum").cast<Eigen::VectorXd>();
   std::vector<double> max_torque;
   for (py::handle rw : model_adcs.attr("reaction_wheels"))
     max_torque.push_back(rw.attr("max_torque").cast<double>());
@@ -410,6 +416,17 @@ model_from_python(const py::object &model_runtime, const py::object &model_adcs)
   model.mtq_axes = model_runtime.attr("mtq_axes").cast<Eigen::MatrixXd>();
   model.mtq_max_dipole =
       model_runtime.attr("mtq_max_dipole").cast<Eigen::VectorXd>();
+  model.normals = model_runtime.attr("normals").cast<Eigen::MatrixXd>();
+  model.arms = model_runtime.attr("arms").cast<Eigen::MatrixXd>();
+  model.areas = model_runtime.attr("areas").cast<Eigen::VectorXd>();
+  model.drag_coefficients = model_runtime.attr("drag_coefficients").cast<Eigen::VectorXd>();
+  model.optical_coefficients = model_runtime.attr("optical_coefficients").cast<Eigen::MatrixXd>();
+  const auto dipole = py::getattr(model_runtime, "model_residual_dipole", py::none());
+  if (!dipole.is_none())
+    model.residual_dipole.emplace(dipole.cast<Eigen::Vector3d>());
+  model.thruster_axes = model_runtime.attr("thruster_axes").cast<Eigen::MatrixXd>();
+  model.thruster_arms = model_runtime.attr("thruster_arms").cast<Eigen::MatrixXd>();
+  model.thruster_thrust = model_runtime.attr("thruster_thrust").cast<Eigen::VectorXd>();
   return model;
 }
 
@@ -556,6 +573,10 @@ std::shared_ptr<hardware::obc::Trigger> extract_obc_trigger(const py::handle &ob
     for (py::handle sub : obj.attr("triggers"))
       items.push_back(extract_obc_trigger(sub, masks));
     return std::make_shared<hardware::obc::Or>(std::move(items));
+  }
+  if (tname == "Unavailable") {
+    return std::make_shared<hardware::obc::Unavailable>(
+        extract_obc_trigger(obj.attr("trigger"), masks));
   }
   if (tname == "Not") {
     return std::make_shared<hardware::obc::Not>(extract_obc_trigger(obj.attr("trigger"), masks));
@@ -720,6 +741,7 @@ void check_model_devices(const omni::propagation::ModelSatellite *model,
   if (model && (model->wheel_axes.rows() != runtime.wheel_axes.rows() ||
                 model->wheel_inertias.size() != runtime.wheel_axes.rows() ||
                 model->wheel_max_torque.size() != runtime.wheel_axes.rows() ||
+                model->wheel_max_momentum.size() != runtime.wheel_axes.rows() ||
                 model->mtq_axes.rows() != runtime.mtq_axes.rows() ||
                 model->mtq_max_dipole.size() != runtime.mtq_axes.rows()))
     throw py::value_error("model satellite must list the same actuators as the satellite");
@@ -740,10 +762,10 @@ std::vector<std::string> set_sensor_enabled(const std::vector<hardware::Sensor> 
           using T = std::decay_t<decltype(dev)>;
           en = dev.enabled;
           if constexpr (std::is_same_v<T, hardware::sensors::Gyroscope>) {
-            code = 0;
+            code = hardware::SENSOR_GYROSCOPE;
             tname = "Gyroscope";
           } else if constexpr (std::is_same_v<T, hardware::sensors::Magnetometer>) {
-            code = 1;
+            code = hardware::SENSOR_MAGNETOMETER;
             tname = "Magnetometer";
           } else if constexpr (std::is_same_v<T, hardware::sensors::AutonomousStarTracker>) {
             tname = "AutonomousStarTracker";
@@ -767,7 +789,7 @@ std::vector<std::string> set_sensor_enabled(const std::vector<hardware::Sensor> 
         sensors[i]);
     ctx.sensor_enabled.push_back(en);
     sensor_names.push_back(tname);
-    if (code == 0 || code == 1) {
+    if (code == hardware::SENSOR_GYROSCOPE || code == hardware::SENSOR_MAGNETOMETER) {
       // offset will be matched below
     }
   }
@@ -792,22 +814,22 @@ void set_sensor_config(const std::vector<hardware::Sensor> &sensors,
           int code = -1;
           int width = 0;
           if constexpr (std::is_same_v<T, hardware::sensors::Gyroscope>) {
-            code = 0;
-            width = 3;
+            code = hardware::SENSOR_GYROSCOPE;
+            width = hardware::sensor_width(code);
           } else if constexpr (std::is_same_v<T, hardware::sensors::Magnetometer>) {
-            code = 1;
-            width = 3;
+            code = hardware::SENSOR_MAGNETOMETER;
+            width = hardware::sensor_width(code);
           } else if constexpr (std::is_same_v<T, hardware::sensors::AutonomousStarTracker>) {
-            width = 4;
+            width = hardware::sensor_width(hardware::SENSOR_AUTONOMOUS_STAR_TRACKER);
           } else if constexpr (std::is_same_v<T, hardware::sensors::CoarseSunSensor>) {
-            width = 1;
+            width = hardware::sensor_width(hardware::SENSOR_COARSE_SUN_SENSOR);
           } else if constexpr (std::is_same_v<T, hardware::sensors::FineSunSensor>) {
-            width = 2;
+            width = hardware::sensor_width(hardware::SENSOR_FINE_SUN_SENSOR);
           } else if constexpr (std::is_same_v<T, hardware::sensors::FineEarthSensor>) {
-            width = 2;
+            width = hardware::sensor_width(hardware::SENSOR_FINE_EARTH_SENSOR);
           }
           if (width > 0) {
-            if (code == 0 || code == 1) {
+            if (code == hardware::SENSOR_GYROSCOPE || code == hardware::SENSOR_MAGNETOMETER) {
               auto &entry = ctx.ctrl_sensor_config[sensor_i];
               entry.code = code;
               entry.enabled = ctx.sensor_enabled[sensor_i];
@@ -827,15 +849,16 @@ void set_sensor_config(const std::vector<hardware::Sensor> &sensors,
 }
 
 // Set the enable flags and limits of the wheels, magnetorquers and thrusters.
-// Returns the maximum momentum of each wheel.
+// Return the capacity assumed by the OBC. Physical saturation stays in runtime.
 std::vector<double> set_actuators(const py::object &adcs, const omni::propagation::Runtime &runtime,
                                   const omni::propagation::ModelSatellite *model,
                                   omni::propagation::ControlLoopContext &ctx) {
+  const auto &capacity = model ? model->wheel_max_momentum : runtime.wheel_max_momentum;
   std::vector<double> rw_max_momentum;
+  for (Eigen::Index i = 0; i < capacity.size(); ++i)
+    rw_max_momentum.push_back(capacity[i]);
   std::vector<double> rw_max_t;
   for (py::handle rw : adcs.attr("reaction_wheels")) {
-    rw_max_momentum.push_back(
-        py::hasattr(rw, "max_momentum") ? rw.attr("max_momentum").cast<double>() : 0.0);
     rw_max_t.push_back(rw.attr("max_torque").cast<double>());
     ctx.rw_enabled.push_back(py::hasattr(rw, "enabled") ? rw.attr("enabled").cast<bool>() : true);
   }
@@ -952,12 +975,14 @@ void set_controllers(const py::object &adcs_ctrl_obj, const std::vector<std::str
     assumed.mtq_axes = runtime.mtq_axes;
     assumed.mtq_max_dipole = runtime.mtq_max_dipole;
   }
+  if (!runtime.wheel_speed_sensors.empty())
+    ctx.wheel_inertias = assumed.wheel_inertias;
   ctx.ctrl_rt = hardware::controllers::prepare_controllers(
       {}, sensor_names, assumed.mtq_axes, assumed.mtq_max_dipole, &ctrl_table,
       &assumed.wheel_axes, &ctx.base_wheel_max, &assumed.inertia,
       &assumed.inertia);
   hardware::controllers::validate_desaturation_targets(
-      ctx.ctrl_rt, runtime.wheel_max_momentum);
+      ctx.ctrl_rt, model ? model->wheel_max_momentum : runtime.wheel_max_momentum);
   // bus_inertia = inertia - sum(J_w * a_w a_w^T) for AttitudeController.
   ctx.ctrl_rt.bus_inertia = assumed.bus_inertia();
   ctx.ctrl_work = hardware::controllers::init_controller_work();
@@ -987,6 +1012,29 @@ void set_goal_runtime(double mu, omni::propagation::Runtime &runtime,
   ctx.goal_runtime.magnetic = goal_field_model(ctx.adcs_sm_rt.goal_kinds, runtime);
 }
 
+// Decode the shared wheel-speed configuration once, before releasing the GIL.
+void set_wheel_sensors(const py::handle &prepared, omni::propagation::Runtime &runtime) {
+  const auto source = py::getattr(prepared, "wheel_speed_config", py::none());
+  if (source.is_none()) {
+    const auto policy = py::getattr(prepared, "onboard_inputs", py::none());
+    if (!policy.is_none() &&
+        py::getattr(policy, "wheel_momentum", py::none()).equal(py::str("measured")) &&
+        runtime.wheel_inertias.size())
+      throw py::value_error("measured wheel momentum requires wheel speed sensors");
+    return;
+  }
+  const auto rows = source.cast<Eigen::MatrixXd>();
+  if (rows.cols() != 10 || rows.rows() != runtime.wheel_inertias.size())
+    throw py::value_error("expected one wheel speed sensor per reaction wheel");
+  for (Eigen::Index i = 0; i < rows.rows(); ++i) {
+    const auto config = rows.row(i);
+    if (config[0] != runtime.wheel_inertias[i])
+      throw py::value_error("wheel speed sensor does not match its rotor inertia");
+    runtime.wheel_speed_sensors.push_back({config[1] != 0.0, config[2], config[3], config[4],
+                                           config[5], config[6], config[7], config[8], config[9]});
+  }
+}
+
 // Build everything the control loop needs from the Python ADCS and OBC objects.
 // The context stays inactive when there is nothing to control with.
 omni::propagation::ControlLoopContext build_control_context(
@@ -995,6 +1043,12 @@ omni::propagation::ControlLoopContext build_control_context(
     const omni::propagation::ModelSatellite *model = nullptr, std::size_t member = 0) {
   check_model_devices(model, runtime, sensors);
   omni::propagation::ControlLoopContext ctx;
+  if (model) {
+    for (const auto &sensor : model->sensors) {
+      if (const auto *receiver = std::get_if<hardware::sensors::GNSS>(&sensor))
+        ctx.gnss_model.push_back(receiver->noise_cholesky);
+    }
+  }
   const py::object adcs_sm_obj = adcs.attr("state_machine");
   const py::object adcs_ctrl_obj = adcs.attr("controller");
   const bool has_obc = !obc_obj.is_none() && !obc_obj.attr("state_machine").is_none();
@@ -1033,6 +1087,7 @@ omni::propagation::ControlLoopContext build_control_context(
   if (has_obc) {
     const auto native_obc = extract_obc_subsystem(obc_obj, masks);
     set_obc(*native_obc, devices, rw_max_momentum, member, goal_table, ctx);
+    ctx.obc_rt.reference_radius_m = runtime.radius;
   }
   set_controllers(adcs_ctrl_obj, sensor_names, runtime, model, ctrl_table, ctx);
   set_goal_runtime(mu, runtime, ctx);
@@ -1097,6 +1152,7 @@ void bind_uncoupled(py::module_ &module) {
           omni::propagation::throw_if_sgp4_error(sgp4->init_error);
         }
         auto native_runtime = omni::propagation::runtime_from_python(runtime);
+        set_wheel_sensors(runtime, native_runtime);
         native_runtime.disturbance_seed = seed;
         std::vector<hardware::Sensor> sensors;
         for (py::handle sensor : adcs.attr("sensors"))
@@ -1139,6 +1195,7 @@ void bind_uncoupled(py::module_ &module) {
         if (chunk_steps == 0)
           throw py::value_error("progress_chunk_steps must be positive");
         auto native_runtime = omni::propagation::runtime_from_python(runtime);
+        set_wheel_sensors(runtime, native_runtime);
         native_runtime.disturbance_seed = seed;
         std::vector<hardware::Sensor> sensors;
         for (py::handle sensor : adcs.attr("sensors"))
@@ -1151,10 +1208,10 @@ void bind_uncoupled(py::module_ &module) {
                                               native_runtime, sensors,
                                               model ? &*model : nullptr);
         ctrl_ctx.estimator_models = estimator_models_from_python(estimator_models);
-        const int sensor_every =
-            (sensors.empty() && estimator == nullptr && !ctrl_ctx.active)
-                ? 0
-                : adcs.attr("N").cast<int>();
+        const int sensor_every = (sensors.empty() && native_runtime.wheel_speed_sensors.empty() &&
+                                  estimator == nullptr && !ctrl_ctx.active)
+                                     ? 0
+                                     : adcs.attr("N").cast<int>();
         const auto [orbit_estimator, use_estimated_orbit] = orbit_option(adcs);
         py::gil_scoped_release release;
         return omni::propagation::simulate_coupled(initial, initial_julian_date,
@@ -1195,6 +1252,7 @@ void bind_uncoupled(py::module_ &module) {
           omni::propagation::ConstellationMember m;
           m.initial = std::move(initials[i]);
           m.runtime = omni::propagation::runtime_from_python(runtimes[i], ephemeris);
+          set_wheel_sensors(runtimes[i], m.runtime);
           m.runtime.disturbance_seed = seeds[i];
           py::object adcs = py::reinterpret_borrow<py::object>(adcss[i]);
           py::object obc = py::reinterpret_borrow<py::object>(obcs[i]);
@@ -1222,10 +1280,10 @@ void bind_uncoupled(py::module_ &module) {
                 models.emplace(est, *model);
           }
           m.ctrl_ctx = ctrl_ctxs[i].get();
-          m.sensor_every =
-              (m.sensors.empty() && m.estimator == nullptr && !m.ctrl_ctx->active)
-                  ? 0
-                  : adcs.attr("N").cast<int>();
+          m.sensor_every = (m.sensors.empty() && m.runtime.wheel_speed_sensors.empty() &&
+                            m.estimator == nullptr && !m.ctrl_ctx->active)
+                               ? 0
+                               : adcs.attr("N").cast<int>();
           m.seed = seeds[i];
           std::tie(m.orbit_estimator, m.use_estimated_orbit) = orbit_option(adcs);
           members.push_back(std::move(m));
@@ -1296,11 +1354,12 @@ void bind_uncoupled(py::module_ &module) {
              py::arg("progress_callback") = py::none(),
              py::arg("progress_chunk_steps") = 500,
              "Propagate orbit and RK4 attitude separately over tf seconds from UTC Julian date.");
-  module.def("recorded_rows",
-             [](const Eigen::VectorXd &times, double dt, int every) {
-               const auto rows = omni::propagation::recorded_rows(times, dt, every);
-               return py::array_t<Eigen::Index>(rows.size(), rows.data());
-             },
-             py::arg("times"), py::arg("dt"), py::arg("every"),
-             "Select row indices on the recording grid from elapsed times and dt in seconds.");
+  module.def(
+      "recorded_rows",
+      [](const Eigen::VectorXd &times, double dt, int every) {
+        const auto rows = omni::propagation::recorded_rows(times, dt, every);
+        return py::array_t<Eigen::Index>(rows.size(), rows.data());
+      },
+      py::arg("times_s"), py::arg("dt"), py::arg("every"),
+      "Select row indices on the recording grid from elapsed times and dt in seconds.");
 }

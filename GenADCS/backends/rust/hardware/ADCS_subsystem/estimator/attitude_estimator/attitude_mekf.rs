@@ -1,16 +1,23 @@
 //! Six-state multiplicative EKF prediction and measurement corrections.
 
+use crate::runtime_codes::{
+    sensor_width, SENSOR_AUTONOMOUS_STAR_TRACKER, SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR, SENSOR_FINE_SUN_SENSOR, SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER,
+};
 use std::cell::Cell;
 use std::fmt::Display;
 
 use super::base::{AttitudeEstimator, Mat3, Mat6};
-use super::direction_correction::{correct_direction, inverse_submatrix};
+use super::direction_correction::correct_direction;
+use super::innovation::{innovation_gain, innovation_nis};
 use super::process_model::{self, Process, ProcessInputs, ProcessModel};
 use math_native::{mv3 as mul3v, qmul as mul, qnormalize_unchecked as normalize};
 use math_native::{
-    dot3, qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector, rotvec_to_quat as rotation_to_q, skew3 as skew,
-    so3_left_jacobian,
+    qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector,
+    rotvec_to_quat as rotation_to_q, skew3 as skew, so3_left_jacobian,
 };
+
+use super::saturation::{mask_diagnostics, Saturation};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AttitudeMEKF {
@@ -30,17 +37,17 @@ pub struct SensorConfig {
     pub enabled: Vec<bool>,
     pub offsets: Vec<usize>,
     pub reference: Vec<[f64; 3]>,
-    /// Skipped updates of each sensor, counted by a simulation. Empty in a
-    /// direct filter call, which prints a warning instead.
+    /// Skipped updates of each sensor: counted by a simulation, or by the
+    /// Python binding of a direct filter call, which then warns.
     pub skipped: Vec<Cell<f64>>,
 }
 
 impl SensorConfig {
-    /// Count or print a finite reading that a filter could not use.
-    pub(crate) fn report_skipped(&self, sensor: usize, update: impl Display, reason: &str) {
-        match self.skipped.get(sensor) {
-            Some(count) => count.set(count.get() + 1.0),
-            None => eprintln!("WARNING: {update} update skipped ({reason})"),
+    /// Count a finite reading that a filter could not use. The update and the
+    /// reason only document the call site: every backend reports the same text.
+    pub(crate) fn report_skipped(&self, sensor: usize, _update: impl Display, _reason: &str) {
+        if let Some(count) = self.skipped.get(sensor) {
+            count.set(count.get() + 1.0);
         }
     }
 }
@@ -93,9 +100,11 @@ pub fn predict(
 
 /// Propagate with the rigid-body process model.
 ///
-/// The mean follows normalized RK4 of the estimator dynamics; `Phi` and `Qd`
-/// come from Van Loan on the left-error Jacobian at the prior mean, plus the
-/// held actuator-noise term.
+/// The mean follows normalized RK4 of the estimator dynamics. `Phi` is the
+/// exact derivative of that RK4 step in the left error
+/// ([`process_model::error_transition`]); `Qd` is the Van Loan acceleration
+/// noise at the prior mean plus the held actuator noise through the exact
+/// command columns `Gamma = d x+ / d u`.
 pub fn predict_dynamics(
     q: [f64; 4],
     w: [f64; 3],
@@ -108,10 +117,16 @@ pub fn predict_dynamics(
     if !dt.is_finite() || dt < 0.0 {
         return Err("dt must be finite and nonnegative");
     }
-    let (phi, noise) = process_model::discrete_noise(q, w, acceleration_psd, model, inputs, dt)?;
-    let (q_next, w_next) = process_model::propagate(q, w, model, inputs, dt)?;
-    let result = add6(matmul6(matmul6(phi, p), transpose6(phi)), noise);
-    Ok((q_next, w_next, sym6(result)))
+    let t = process_model::error_transition(q, w, model, inputs, dt, None, 0)?;
+    let held = process_model::held_command_noise(&t.gamma, 6, model);
+    let mut noise = process_model::acceleration_noise(q, w, acceleration_psd, model, inputs, dt)?;
+    for i in 0..6 {
+        for j in 0..6 {
+            noise[i][j] += held[i * 6 + j];
+        }
+    }
+    let result = add6(matmul6(matmul6(t.phi, p), transpose6(t.phi)), noise);
+    Ok((t.quaternion, t.rate, sym6(result)))
 }
 
 /// Dynamics prediction when a process model is given, constant rate otherwise.
@@ -139,9 +154,20 @@ pub fn correct(
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
     let pht = matmul6x3x6(p, h);
     let s = add3m(matmul3x6x6x3(h, pht), r);
-    let sinv = inverse_submatrix(s, 3).ok_or("innovation covariance is singular")?;
-    let k = matmul6x3(pht, sinv);
+    let (k, _) = innovation_gain(s, pht, residual).ok_or("innovation covariance is singular")?;
     let delta = mul6x3v(k, residual);
+    Ok(apply_correction(q, w, p, h, r, k, delta))
+}
+
+fn apply_correction(
+    q: [f64; 4],
+    w: [f64; 3],
+    p: Mat6,
+    h: [[f64; 6]; 3],
+    r: Mat3,
+    k: [[f64; 3]; 6],
+    delta: [f64; 6],
+) -> ([f64; 4], [f64; 3], Mat6) {
     let dq = rotation_to_q([delta[0], delta[1], delta[2]]);
     let q_next = normalize(mul(dq, q));
     let w_next = [w[0] + delta[3], w[1] + delta[4], w[2] + delta[5]];
@@ -164,7 +190,7 @@ pub fn correct(
         }
     }
     let updated = sym6(matmul6(matmul6(reset, joseph), transpose6(reset)));
-    Ok((q_next, w_next, updated))
+    (q_next, w_next, updated)
 }
 
 pub fn correct_gyro(
@@ -190,6 +216,23 @@ pub fn correct_gyro(
     correct(q, w, p, residual, h, covariance)
 }
 
+/// Star-tracker residual `Log(z (M q)*)`, a rotation vector in the sensor frame.
+pub fn tracker_residual(q: [f64; 4], measured: [f64; 4], mounting_q: [f64; 4]) -> [f64; 3] {
+    quaternion_to_rotation_vector(mul(measured, conjugate(mul(mounting_q, q))))
+}
+
+/// `H = -d residual / d e` of [`tracker_residual`] in the left attitude error.
+///
+/// With `q_true = Exp(e) q` the residual `r = Log(z (M q)*)` becomes
+/// `Log(Exp(r) Exp(-R(M) e))`, so `-dr/de = J_r(r)^-1 R(M) = J_l(-r)^-1 R(M)`:
+/// the mounting `R(M)` at `r = 0`, corrected for a residual of finite size.
+pub fn tracker_jacobian(residual: [f64; 3], mounting_q: [f64; 4]) -> Mat3 {
+    math_native::matmul3(
+        math_native::so3_left_jacobian_inverse(residual.map(|x| -x)),
+        dcm(mounting_q),
+    )
+}
+
 pub fn correct_star_tracker(
     q: [f64; 4],
     w: [f64; 3],
@@ -198,15 +241,11 @@ pub fn correct_star_tracker(
     mounting_q: [f64; 4],
     covariance: Mat3,
 ) -> Result<([f64; 4], [f64; 3], Mat6), &'static str> {
-    let predicted = mul(mounting_q, q);
-    let relative = mul(measured, conjugate(predicted));
-    let residual = quaternion_to_rotation_vector(relative);
-    let mounting = dcm(mounting_q);
+    let residual = tracker_residual(q, measured, mounting_q);
+    let jacobian = tracker_jacobian(residual, mounting_q);
     let mut h = [[0.; 6]; 3];
     for i in 0..3 {
-        for j in 0..3 {
-            h[i][j] = mounting[i][j];
-        }
+        h[i][..3].copy_from_slice(&jacobian[i]);
     }
     correct(q, w, p, residual, h, covariance)
 }
@@ -238,26 +277,27 @@ pub fn step_process(
     let (mut q, mut w, mut p) = predict_with(q, w, p, acceleration_psd, dt, process)?;
     for i in 0..config.code.len() {
         let kind = config.code[i];
-        if !config.enabled[i] || !(0..=5).contains(&kind) {
+        if !config.enabled[i] || !(SENSOR_GYROSCOPE..=SENSOR_FINE_EARTH_SENSOR).contains(&kind) {
             continue;
         }
         let offset = config.offsets[i];
-        let width = match kind {
-            0 | 1 => 3,
-            2 => 4,
-            3 => 1,
-            _ => 2,
-        };
+        let width = sensor_width(kind);
         let Some(value) = readings.get(offset..offset + width) else {
             continue;
         };
-        if kind == 2 && value == [0.0; 4] {
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER && value == [0.0; 4] {
             continue;
         }
         if value.iter().any(|x| !x.is_finite()) {
             continue;
         }
-        if matches!(kind, 1 | 3 | 4 | 5) {
+        if matches!(
+            kind,
+            SENSOR_MAGNETOMETER
+                | SENSOR_COARSE_SUN_SENSOR
+                | SENSOR_FINE_SUN_SENSOR
+                | SENSOR_FINE_EARTH_SENSOR
+        ) {
             match correct_direction::<6>(q, w, p, config, i, value) {
                 Ok(Some(corr)) => {
                     q = corr.quaternion;
@@ -279,13 +319,25 @@ pub fn step_process(
                 }
             }
         }
-        let res = if kind == 0 {
-            let measured = [
-                value[0] - config.bias[i][0],
-                value[1] - config.bias[i][1],
-                value[2] - config.bias[i][2],
-            ];
-            correct_gyro(q, w, p, measured, dcm(mounting_q), covariance)
+        let res = if kind == SENSOR_GYROSCOPE {
+            let mount = dcm(mounting_q);
+            let predicted = mul3v(mount, w);
+            let mut h = [[0.0; 6]; 3];
+            let mut residual = [0.0; 3];
+            for a in 0..3 {
+                h[a][3..].copy_from_slice(&mount[a]);
+                residual[a] = value[a] - config.bias[i][a] - predicted[a];
+            }
+            let mut saturation = Saturation::new(config, i, value);
+            if !saturation.linear(
+                p.as_flattened(),
+                h.as_flattened_mut(),
+                &mut residual,
+                covariance.as_flattened_mut(),
+            ) {
+                continue;
+            }
+            correct(q, w, p, residual, h, covariance)
         } else {
             correct_star_tracker(
                 q,
@@ -382,26 +434,27 @@ pub fn step_diagnostics_process(
     let mut out = [f64::NAN; 96];
     for i in 0..config.code.len() {
         let kind = config.code[i];
-        if !config.enabled[i] || !(0..=5).contains(&kind) {
+        if !config.enabled[i] || !(SENSOR_GYROSCOPE..=SENSOR_FINE_EARTH_SENSOR).contains(&kind) {
             continue;
         }
         let offset = config.offsets[i];
-        let width = match kind {
-            0 | 1 => 3,
-            2 => 4,
-            3 => 1,
-            _ => 2,
-        };
+        let width = sensor_width(kind);
         let value = readings
             .get(offset..offset + width)
             .ok_or("invalid sensor offset")?;
-        if kind == 2 && value == [0.0; 4] {
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER && value == [0.0; 4] {
             continue;
         }
         if value.iter().any(|x| !x.is_finite()) {
             continue;
         }
-        if matches!(kind, 1 | 3 | 4 | 5) {
+        if matches!(
+            kind,
+            SENSOR_MAGNETOMETER
+                | SENSOR_COARSE_SUN_SENSOR
+                | SENSOR_FINE_SUN_SENSOR
+                | SENSOR_FINE_EARTH_SENSOR
+        ) {
             let corr = match correct_direction::<6>(q, w, p, config, i, value) {
                 Ok(Some(corr)) => corr,
                 Ok(None) => continue,
@@ -422,24 +475,16 @@ pub fn step_diagnostics_process(
                     };
                 }
             }
-            if let Some(nis) = corr.magnetic_nis {
-                out[55] = nis;
-            } else if let Some(sinv) = inverse_submatrix(corr.innovation_covariance, m) {
-                let mut nis = 0.0;
-                for a in 0..m {
-                    for b in 0..m {
-                        nis += corr.innovation[a] * sinv[a][b] * corr.innovation[b];
-                    }
-                }
-                out[55] = nis;
-            } else {
-                out[55] = f64::NAN;
-            }
+            out[55] = corr
+                .magnetic_nis
+                .or_else(|| innovation_nis(corr.innovation_covariance, m, corr.innovation))
+                .unwrap_or(f64::NAN);
             for a in 0..6 {
                 for b in 0..3 {
                     out[60 + a * 3 + b] = if b < m { corr.gain[a][b] } else { f64::NAN };
                 }
             }
+            mask_diagnostics(&mut out, 43, corr.discarded);
             q = corr.quaternion;
             w = corr.rate;
             p = corr.covariance;
@@ -447,44 +492,51 @@ pub fn step_diagnostics_process(
         }
         let mount = normalize(mul(config.misalignment[i], config.orientation[i]));
         let rotation = dcm(mount);
+        let mut residual = if kind == SENSOR_GYROSCOPE {
+            let predicted = mul3v(rotation, w);
+            std::array::from_fn(|j| value[j] - config.bias[i][j] - predicted[j])
+        } else {
+            tracker_residual(q, [value[0], value[1], value[2], value[3]], mount)
+        };
+        let block = if kind == SENSOR_GYROSCOPE {
+            rotation
+        } else {
+            tracker_jacobian(residual, mount)
+        };
         let mut h = [[0.; 6]; 3];
         let mut r = [[0.; 3]; 3];
         for a in 0..3 {
             for b in 0..3 {
-                h[a][b + if kind == 0 { 3 } else { 0 }] = rotation[a][b];
+                h[a][b + if kind == SENSOR_GYROSCOPE { 3 } else { 0 }] = block[a][b];
                 r[a][b] = (0..3)
                     .map(|k| config.noise_cholesky[i][a][k] * config.noise_cholesky[i][b][k])
                     .sum();
             }
         }
-        let residual = if kind == 0 {
-            let predicted = mul3v(rotation, w);
-            std::array::from_fn(|j| value[j] - config.bias[i][j] - predicted[j])
-        } else {
-            quaternion_to_rotation_vector(mul(
-                [value[0], value[1], value[2], value[3]],
-                conjugate(mul(mount, q)),
-            ))
-        };
+        let mut saturation = Saturation::new(config, i, value);
+        if !saturation.linear(
+            p.as_flattened(),
+            h.as_flattened_mut(),
+            &mut residual,
+            r.as_flattened_mut(),
+        ) {
+            continue;
+        }
         let pht = matmul6x3x6(p, h);
         let s = add3m(matmul3x6x6x3(h, pht), r);
-        let Some(inv) = inverse_submatrix(s, 3) else {
+        let Some((gain, nis)) = innovation_gain(s, pht, residual) else {
             config.report_skipped(i, "MEKF measurement", "innovation covariance is singular");
             continue;
         };
-        let gain = matmul6x3(pht, inv);
         let delta = mul6x3v(gain, residual);
-        let Ok((qn, wn, pn)) = correct(q, w, p, residual, h, r) else {
-            config.report_skipped(i, "MEKF measurement", "correction failed");
-            continue;
-        };
+        let (qn, wn, pn) = apply_correction(q, w, p, h, r, gain, delta);
         out[43..46].copy_from_slice(&residual);
         for a in 0..3 {
             for b in 0..3 {
                 out[46 + a * 3 + b] = s[a][b];
             }
         }
-        out[55] = dot3(residual, mul3v(inv, residual));
+        out[55] = nis;
         for a in 0..3 {
             out[57 + a] = residual[a] - (0..6).map(|b| h[a][b] * delta[b]).sum::<f64>();
         }
@@ -493,6 +545,7 @@ pub fn step_diagnostics_process(
                 out[60 + a * 3 + b] = gain[a][b];
             }
         }
+        mask_diagnostics(&mut out, 43, saturation.discarded());
         q = qn;
         w = wn;
         p = pn;

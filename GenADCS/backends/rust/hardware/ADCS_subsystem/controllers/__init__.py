@@ -22,6 +22,7 @@ from .._subsystem import (
     Passthrough,
     QuaternionPD,
     Wisniewski,
+    WisniewskiPD,
 )
 
 __all__ = [
@@ -31,6 +32,7 @@ __all__ = [
     "BCross",
     "Lovera",
     "Wisniewski",
+    "WisniewskiPD",
     "MagSpin",
     "AttitudeController",
     "Feedforward",

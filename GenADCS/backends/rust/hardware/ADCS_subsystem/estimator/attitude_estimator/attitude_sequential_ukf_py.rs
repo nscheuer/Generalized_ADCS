@@ -2,9 +2,10 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::pyclass_init::PyClassInitializer;
 
-use super::attitude_mekf_py::parse_sensor_config;
+use super::attitude_mekf_py::{parse_sensor_config, warn_skipped};
 use super::attitude_sequential_ukf::{self, AttitudeSequentialUKF};
 use super::base::{AttitudeEstimator, Mat3, Mat6};
+use super::base_py::quaternion;
 use super::base_py::PyAttitudeEstimator;
 use super::handoff::EstimateHandoff;
 use super::handoff_py;
@@ -69,6 +70,20 @@ fn parse_psd(py: Python<'_>, acceleration_psd: &PyAny) -> PyResult<Mat3> {
     }
 }
 
+/// Multiplicative unscented Kalman filter for attitude and body rate that applies one sensor at a
+/// time.
+///
+/// Create the filter. quaternion is the scalar-first Hamilton quaternion (w, x, y, z) from GCRF to
+/// body axes, rate the body angular velocity in body axes (rad/s), covariance the 6 x 6 covariance
+/// of the body-frame attitude error (rad^2) and the rate error ((rad/s)^2), and acceleration_psd
+/// the white angular-acceleration spectral density in rad^2/s^3 (a scalar or a 3 x 3 matrix).
+/// alpha, beta and kappa are the parameters of the scaled unscented transform.
+/// fine_sensor_underweighting adds the second-order covariance to the noise of fine Sun and fine
+/// Earth updates, and fine_sensor_no_reading_update uses a missing fine Sun or fine Earth reading
+/// as a non-detection update. record names the diagnostic fields to record. propagation, inertia,
+/// disturbance_torques and control_noise set the process model as in AttitudeEstimator.
+///
+#[doc = super::base_py::saturation_help!()]
 #[pyclass(name = "AttitudeSequentialUKF", extends = PyAttitudeEstimator)]
 pub struct PyAttitudeSequentialUKF {
     pub(crate) inner: AttitudeSequentialUKF,
@@ -113,7 +128,7 @@ impl PyAttitudeSequentialUKF {
     const COVARIANCE_SIZE: usize = AttitudeSequentialUKF::COVARIANCE_SIZE;
 
     #[new]
-    #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, alpha=1.0, beta=2.0, kappa=0.0, record=None, fine_sensor_underweighting=true, fine_sensor_no_reading_update=false, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None))]
+    #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, alpha=1.0, beta=2.0, kappa=0.0, fine_sensor_underweighting=true, fine_sensor_no_reading_update=false, record=None, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None, saturation_policy="discard", saturation_inflation=None))]
     fn new(
         py: Python<'_>,
         quaternion: &PyAny,
@@ -123,21 +138,26 @@ impl PyAttitudeSequentialUKF {
         alpha: f64,
         beta: f64,
         kappa: f64,
-        record: Option<&PyAny>,
         fine_sensor_underweighting: bool,
         fine_sensor_no_reading_update: bool,
+        record: Option<&PyAny>,
         propagation: &str,
         inertia: Option<&PyAny>,
         disturbance_torques: Option<&PyAny>,
         control_noise: Option<&PyAny>,
+        saturation_policy: &str,
+        saturation_inflation: Option<f64>,
     ) -> PyResult<(Self, PyAttitudeEstimator)> {
-        let options = super::base_py::propagation_options(
+        let mut options = super::base_py::propagation_options(
             py,
             propagation,
             inertia,
             disturbance_torques,
             control_noise,
         )?;
+        options.saturation =
+            super::process_model::SaturationSettings::new(saturation_policy, saturation_inflation)
+                .map_err(PyValueError::new_err)?;
         let q = vector(py, quaternion, "quaternion")?;
         let w = vector(py, rate, "rate")?;
         let p = matrix::<6, 6>(py, covariance, "covariance")?;
@@ -191,6 +211,11 @@ impl PyAttitudeSequentialUKF {
     }
 }
 
+/// Propagate a UKF state over dt seconds through its sigma points at constant body rate and return
+/// (q, w, p). q is the scalar-first quaternion from GCRF to body axes, w the body rate in body axes
+/// (rad/s), p the 6 x 6 covariance of the body-frame attitude error (rad^2) and the rate error, and
+/// acceleration_psd the 3 x 3 white angular-acceleration spectral density in rad^2/s^3. alpha, beta
+/// and kappa are the parameters of the scaled unscented transform.
 #[pyfunction]
 #[pyo3(signature=(q, w, p, acceleration_psd, dt, alpha=1.0, beta=2.0, kappa=0.0))]
 fn ukf_predict(
@@ -205,7 +230,7 @@ fn ukf_predict(
     kappa: f64,
 ) -> PyResult<PyObject> {
     let state = attitude_sequential_ukf::predict(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix::<6, 6>(py, p, "covariance")?,
         parse_psd(py, acceleration_psd)?,
@@ -245,14 +270,15 @@ fn ukf_step(
         .call_method1("asarray", (readings, "float64"))?
         .call_method0("ravel")?
         .extract()?;
+    let config = parse_sensor_config(py, sensor_config, references)?;
     let state = attitude_sequential_ukf::step_with_switches(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix::<6, 6>(py, p, "covariance")?,
         parse_psd(py, acceleration_psd)?,
         dt,
         &reading,
-        &parse_sensor_config(py, sensor_config, references)?,
+        &config,
         alpha,
         beta,
         kappa,
@@ -261,6 +287,7 @@ fn ukf_step(
         sun_lit,
     )
     .map_err(PyValueError::new_err)?;
+    warn_skipped(py, &config)?;
     tuple3(py, state.0, state.1, state.2)
 }
 

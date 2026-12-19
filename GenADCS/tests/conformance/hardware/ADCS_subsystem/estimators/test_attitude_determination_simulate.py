@@ -26,6 +26,7 @@ import pytest
 
 from GenADCS import (
     DE421,
+    GNSS,
     IGRF14,
     ADCSSubsystem,
     AttitudeState,
@@ -34,6 +35,7 @@ from GenADCS import (
     DynamicsConfig,
     Earth,
     Environment,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -45,7 +47,9 @@ from GenADCS.backends.python.hardware.ADCS_subsystem import (
     AttitudeEKF,
     AttitudeMEKF,
     AttitudeQUEST,
+    AttitudeREQUEST,
     AttitudeTRIAD,
+    OrbitGNSS,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
     CoarseSunSensor,
@@ -68,6 +72,7 @@ from GenADCS.backends.python.hardware.OBC_subsystem.state_machine import (
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
 BACKENDS = ("Python", "C", "Rust")
 BACKEND_MODULES = {"Python": "python", "C": "cpp", "Rust": "rust"}
+KNOWN_ORBIT = OnboardInputs(orbit="ideal")
 JD0 = 2_461_000.5
 Q0 = np.array([0.8, 0.3, -0.4, 0.33]) / np.linalg.norm([0.8, 0.3, -0.4, 0.33])
 TUMBLE = (0.01, -0.02, 0.015)  # rad/s; the body turns about 90 deg in 60 s
@@ -187,7 +192,15 @@ def _state(q: np.ndarray, rate=TUMBLE, sunlit: bool = True) -> State:
     return State(AttitudeState(q, tuple(rate)), OrbitalState.from_cartesian(tuple(pos), tuple(vel), JD0))
 
 
-def _run(satellite: Satellite, state: State, tf: float, backend: str, **fmt: Any) -> dict:
+def _run(
+    satellite: Satellite,
+    state: State,
+    tf: float,
+    backend: str,
+    *,
+    inputs: OnboardInputs = KNOWN_ORBIT,
+    **fmt: Any,
+) -> dict[str, np.ndarray]:
     fields = dict(
         satellite_attitude=True,
         estimated_attitude=True,
@@ -196,16 +209,18 @@ def _run(satellite: Satellite, state: State, tf: float, backend: str, **fmt: Any
         coarse_sun_sensor_reading=True,
     )
     fields.update(fmt)
-    return simulate(
+    result = simulate(
         satellite,
         Environment(planetary_body=Earth(), magnetic_field=IGRF14(), ephemeris=DE421()),
         DynamicsConfig(forces=[], torques=[]),
         state,
         CoupledSolver(CoupledRK4Propagator(1.0), tf=tf),
+        onboard_inputs=inputs,
         backend=backend,
         seed=3,
         resultsformat=ResultsFormat(N=1, **fields),
-    ).satellites["sat_000"].fields
+    )
+    return result.satellites["sat_000"].fields
 
 
 def _geometry() -> SatelliteGeometry:
@@ -217,6 +232,38 @@ def _covariances(fields: dict) -> np.ndarray:
 
 
 # ----------------------------------------------------------------- tests
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("kind", (AttitudeQUEST, AttitudeTRIAD, AttitudeREQUEST))
+@pytest.mark.parametrize("navigation", (False, True))
+def test_gnss_is_not_an_attitude_sensor(backend: str, kind: Any, navigation: bool) -> None:
+    # The receiver has no mounting rotation. Its presence must not prevent a
+    # gyro rate from being available before the first attitude solution.
+    adcs = ADCSSubsystem(
+        sensors=[GNSS(np.eye(6), np.zeros(6)), _gyroscope()],
+        estimator=kind(),
+        orbit_estimator=OrbitGNSS() if navigation else None,
+    )
+    fields = _run(
+        Satellite(_geometry(), adcs),
+        _state(Q0),
+        1.0,
+        backend,
+        gnss_reading=True,
+        gyroscope_reading=True,
+        estimated_rate=True,
+        estimated_position=navigation,
+        estimated_velocity=navigation,
+    )
+    assert np.isnan(_covariances(fields)[:, :3, :3]).all()
+    assert np.isfinite(fields["gyroscope_reading"]).all()
+    np.testing.assert_array_equal(fields["estimated_rate"], fields["gyroscope_reading"])
+    gnss = fields["gnss_reading"]
+    assert np.isfinite(gnss).all()
+    if navigation:
+        np.testing.assert_array_equal(fields["estimated_position"], gnss[:, :3])
+        np.testing.assert_array_equal(fields["estimated_velocity"], gnss[:, 3:])
+
+
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("kind", (AttitudeQUEST, AttitudeTRIAD))
 def test_coarse_sun_cube_resolves_attitude_exactly(backend: str, kind: Any) -> None:
@@ -344,7 +391,16 @@ def test_no_solution_records_nan_covariance(backend: str, kind: Any) -> None:
         ADCSSubsystem(sensors=[_magnetometer(), *_cube(), _gyroscope()], state_machine=adcs_sm),
         obc=obc,
     )
-    fields = _run(satellite, _state(Q0, (0.0, 0.0, 0.0), sunlit=False), 10.0, backend, adcs_mode=True)
+    with pytest.raises(ValueError, match="covariance"):
+        _run(satellite, _state(Q0, (0.0, 0.0, 0.0), sunlit=False), 10.0, backend)
+    fields = _run(
+        satellite,
+        _state(Q0, (0.0, 0.0, 0.0), sunlit=False),
+        10.0,
+        backend,
+        inputs=OnboardInputs(orbit="ideal", on_missing="inhibit"),
+        adcs_mode=True,
+    )
     assert np.all(fields["adcs_mode"][:, 0] == 0.0)
     assert np.all(np.isnan(_covariances(fields)[:, :3, :3]))
     np.testing.assert_array_equal(fields["estimated_attitude"], np.tile(IDENTITY, (fields["estimated_attitude"].shape[0], 1)))

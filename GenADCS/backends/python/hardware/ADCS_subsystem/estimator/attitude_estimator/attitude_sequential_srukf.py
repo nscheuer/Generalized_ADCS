@@ -1,6 +1,16 @@
 """Six-error-state square-root unscented Kalman filter. All hot-loop operations are Numba nopython kernels."""
 
 import numpy as np
+from GenADCS.backends.shared._runtime_spec import (
+    SENSOR_WIDTHS,
+    SENSOR_RESIDUAL_WIDTHS,
+    SENSOR_AUTONOMOUS_STAR_TRACKER,
+    SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR,
+    SENSOR_FINE_SUN_SENSOR,
+    SENSOR_GYROSCOPE,
+    SENSOR_MAGNETOMETER,
+)
 from numba import njit
 
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
@@ -34,12 +44,21 @@ from .attitude_sequential_ukf import (
 from .base import AttitudeFilter
 from .direction_updates import (
     coarse_sun_censoring,
+    latent_field,
     non_detection_sigma_terms,
 )
 from .direction_updates import ungated_latent_measurement as latent_measurement
 from .direction_updates import ungated_measurement as direction_measurement
-from .innovation import attitude_nees, innovation_solve, sqrt_factor_singular
+from .innovation import (
+    attitude_nees,
+    innovation_solve,
+    report_skipped_update,
+    sqrt_factor_singular,
+    whiten_in_place,
+)
 from .process_model import discrete_noise, propagate
+from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
+from .saturated_updates import mask_discarded, saturated, square_root_observation, use_latent_field
 
 
 class AttitudeSequentialSRUKF(AttitudeFilter):
@@ -118,6 +137,8 @@ class AttitudeSequentialSRUKF(AttitudeFilter):
         inertia: np.ndarray | None = None,
         disturbance_torques: tuple[str, ...] = (),
         control_noise: np.ndarray | None = None,
+        saturation_policy: str = "discard",
+        saturation_inflation: float | None = None,
     ) -> None:
         super().__init__(
             quaternion,
@@ -129,6 +150,8 @@ class AttitudeSequentialSRUKF(AttitudeFilter):
             inertia=inertia,
             disturbance_torques=disturbance_torques,
             control_noise=control_noise,
+            saturation_policy=saturation_policy,
+            saturation_inflation=saturation_inflation,
         )
         alpha_f = float(alpha)
         beta_f = float(beta)
@@ -294,8 +317,9 @@ def _predict_sqrt_dynamics(
     """Square-root prediction through the rigid-body process model.
 
     The additive noise is the Van Loan ``Qd`` at the prior mean plus the held
-    actuator-noise term, folded in through the same QR as the constant-rate
-    noise.
+    actuator-noise term through the exact command columns of the prior mean's
+    RK4 step (``process_model.discrete_noise``). The Cholesky factor of their
+    sum is folded in through the same QR as the constant-rate noise.
     """
     if not np.isfinite(dt) or dt < 0.0:
         raise ValueError("dt must be finite and nonnegative")
@@ -307,7 +331,7 @@ def _predict_sqrt_dynamics(
     w_prop = np.empty((count, 3))
     for k in range(count):
         q_prop[k], w_prop[k] = propagate(q_pts[k], w_pts[k], model, inputs, dt)
-    _, noise = discrete_noise(q, w, acceleration_psd, model, inputs, dt)
+    noise = discrete_noise(q, w, acceleration_psd, model, inputs, dt)
     return _square_root_prediction(q_prop, w_prop, w_m, w_c, noise, dt)
 
 
@@ -357,7 +381,7 @@ def predict_dynamics(
 def _sensor_noise_sqrt(
     kind: int, width: int, chol_i: np.ndarray, scalars_i: np.ndarray
 ) -> np.ndarray:
-    if kind == 3:
+    if kind == SENSOR_COARSE_SUN_SENSOR:
         s_r = np.zeros((1, 1))
         s_r[0, 0] = abs(scalars_i[2])
         return s_r
@@ -397,10 +421,23 @@ def srukf_gain(
     s_z = _cholupdate(s_z, np.sqrt(abs(w_c[0])) * dz_pts[0], sign0, innovation=True)
     if sqrt_factor_singular(s_z):
         return None
-    p_xz = (dx_pts.T * w_c) @ dz_pts
-    # Solve S_z @ Y = P_xz.T, then S_z.T @ K.T = Y
-    y_solve = np.linalg.solve(s_z, p_xz.T)
-    gain = np.linalg.solve(s_z.T, y_solve).T
+    # Start with P_xz. Solve S_z Y = P_xz.T and S_z.T K.T = Y one state
+    # at a time, reusing the cross-covariance rows for the gain.
+    gain = (dx_pts.T * w_c) @ dz_pts
+    for row in gain:
+        whiten_in_place(s_z, row)
+        for i in range(m - 1, -1, -1):
+            value = row[i]
+            for j in range(i + 1, m):
+                value -= s_z[j, i] * row[j]
+            row[i] = value / s_z[i, i]
+    # The one finite test of this solve, the same with Numba on and off. A
+    # non-finite cross covariance, or an overflow in either substitution,
+    # leaves a non-finite gain, because s_z is finite with a nonzero diagonal.
+    # The message is the one the state downdate gives for such a gain where
+    # it detects it, here and in C++ and Rust.
+    if not np.all(np.isfinite(gain)):
+        raise ValueError("UKF covariance must be finite: the SRUKF gain is not finite")
     return s_z, gain
 
 
@@ -414,6 +451,7 @@ def _correct_srukf(
     w_c: np.ndarray,
     s_r: np.ndarray,
     residual: np.ndarray,
+    gyro_mount: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
     m = dz_pts.shape[1]
     solution = srukf_gain(dx_pts, dz_pts, w_c, s_r)
@@ -427,10 +465,17 @@ def _correct_srukf(
     )
     w_next = w + delta[3:]
 
-    u_mat = gain @ s_z
-    s_raw = s_mat.copy()
-    for j in range(m):
-        s_raw = _cholupdate(s_raw, u_mat[:, j], -1.0)
+    if gyro_mount is not None:
+        # Factor the Joseph form in the reset QR below. A downdate can
+        # erase the small remaining rate variance of a precise gyro.
+        a = np.eye(6)
+        a[:, 3:] -= gain @ gyro_mount
+        s_raw = np.hstack((a @ s_mat, gain @ s_r))
+    else:
+        u_mat = gain @ s_z
+        s_raw = s_mat.copy()
+        for j in range(m):
+            s_raw = _cholupdate(s_raw, u_mat[:, j], -1.0)
 
     # Exact reset: with q_true = Exp(e) q_hat and the estimate moved by
     # Exp(delta), the error about the new estimate is J_l(delta) (e - delta)
@@ -482,7 +527,7 @@ def step(
 
     ``skipped`` (one entry per sensor) counts the readings whose update was not
     possible (``skipped_measurements`` in ``ResultsFormat``); without it each one
-    prints a warning.
+    raises a ``RuntimeWarning``.
     """
     s_mat = _cholesky_psd(p)
     if model is not None and model[0][0] == 1:
@@ -510,16 +555,23 @@ def step(
 
     for i in range(code.size):
         kind = code[i]
-        if not enabled[i] or kind not in (0, 1, 2, 3, 4, 5):
+        if not enabled[i] or kind not in (
+            SENSOR_GYROSCOPE,
+            SENSOR_MAGNETOMETER,
+            SENSOR_AUTONOMOUS_STAR_TRACKER,
+            SENSOR_COARSE_SUN_SENSOR,
+            SENSOR_FINE_SUN_SENSOR,
+            SENSOR_FINE_EARTH_SENSOR,
+        ):
             continue
-        obs_width = 4 if kind == 2 else (3 if kind in (0, 1) else (1 if kind == 3 else 2))
+        obs_width = SENSOR_WIDTHS[kind]
         observed = readings[offsets[i] : offsets[i] + obs_width]
-        if kind == 2 and observed.size == 4 and not np.any(observed):
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER and observed.size == 4 and not np.any(observed):
             continue
         if not np.all(np.isfinite(observed)):
             if (
                 no_reading_update
-                and (kind == 4 or kind == 5)
+                and (kind == SENSOR_FINE_SUN_SENSOR or kind == SENSOR_FINE_EARTH_SENSOR)
                 and references is not None
                 and np.all(np.isnan(observed))
             ):
@@ -556,35 +608,44 @@ def step(
         )
         count = q_pts.shape[0]
         dx_pts = _state_deviations(q_pts, w_pts, q, w)
-        meas_width = 3 if kind in (0, 1, 2) else obs_width
+        meas_width = SENSOR_RESIDUAL_WIDTHS[kind]
         s_r = _sensor_noise_sqrt(kind, meas_width, chol[i], scalars[i])
 
-        if kind == 0:
+        on_rail = saturated(kind, observed, scalars[i])
+        latent_magnetic = use_latent_field(kind, scalars[i])
+        keep = None
+        if kind == SENSOR_GYROSCOPE:
             mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
             mount = quaternion_to_dcm(mount_q)
-            z_pts = np.empty((count, 3))
-            for k in range(count):
-                z_pts[k] = mount @ w_pts[k] + bias[i, :3]
-            z_mean = w_m @ z_pts
-            dz_pts = z_pts - z_mean
+            # Rotate the rate deviations directly. A fixed bias shifts only
+            # the mean and subtraction after rotation loses small deviations.
+            z_mean = mount @ w_pts[0] + bias[i, :3]
+            dz_pts = dx_pts[:, 3:].copy() @ mount.T
             residual = observed - z_mean
-            correction = _correct_srukf(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual)
+            effective = observed
+            if on_rail:
+                residual, s_r, keep = square_root_observation(
+                    observed, scalars[i], residual, s_r, dz_pts, w_c, mount
+                )
+                if not np.any(keep):
+                    continue
+                effective = z_mean + residual
+            correction = _correct_srukf(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual, mount)
             if correction is None:
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print(
-                        "WARNING: sequential SRUKF update skipped (innovation covariance is singular)"
-                    )
+                    report_skipped_update(i)
                 continue
             q_next, w_next, s_next, gain, innovation = correction
             if diagnostics is not None:
-                post_res = observed - (mount @ w_next + bias[i, :3])
+                post_res = effective - (mount @ w_next + bias[i, :3])
                 _record_measurement_diagnostics(
                     diagnostics, flags, 3, residual, innovation, post_res, gain
                 )
+                mask_discarded(diagnostics, flags, keep)
             q, w, s_mat = q_next, w_next, s_next
-        elif kind == 2:
+        elif kind == SENSOR_AUTONOMOUS_STAR_TRACKER:
             mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
             z_pts = np.empty((count, 4))
             for k in range(count):
@@ -604,9 +665,7 @@ def step(
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print(
-                        "WARNING: sequential SRUKF update skipped (innovation covariance is singular)"
-                    )
+                    report_skipped_update(i)
                 continue
             q_next, w_next, s_next, gain, innovation = correction
             if diagnostics is not None:
@@ -627,14 +686,18 @@ def step(
             z_pts = np.empty((count, meas_width))
             all_finite = True
             for k in range(count):
-                z_k = latent_measurement(q_pts[k], i, sensor_config, references)
+                if latent_magnetic:
+                    z_k = latent_field(q_pts[k], i, sensor_config, references, bias[i, :3])
+                else:
+                    z_k = latent_measurement(q_pts[k], i, sensor_config, references)
                 if not np.all(np.isfinite(z_k)):
                     all_finite = False
                     break
                 z_pts[k] = z_k
             if not all_finite:
                 continue
-            if kind == 4 or kind == 5:
+            effective = observed
+            if kind == SENSOR_FINE_SUN_SENSOR or kind == SENSOR_FINE_EARTH_SENSOR:
                 dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
                 if fine_sensor_underweighting:
                     extra += _second_order_noise(
@@ -647,7 +710,7 @@ def step(
             else:
                 z_mean = w_m @ z_pts
                 dz_pts = z_pts - z_mean
-                if kind == 3:
+                if kind == SENSOR_COARSE_SUN_SENSOR:
                     # Moments of the clipped reading; no change far from the limits.
                     z_mean[0], slope, noise = coarse_sun_censoring(
                         z_mean[0],
@@ -659,40 +722,49 @@ def step(
                     dz_pts *= slope
                     s_r[0, 0] = np.sqrt(noise)
                 residual = observed - z_mean
+                if on_rail:
+                    residual, s_r, keep = square_root_observation(
+                        observed, scalars[i], residual, s_r, dz_pts, w_c
+                    )
+                    if not np.any(keep):
+                        continue
+                    effective = z_mean + residual
             correction = _correct_srukf(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual)
             if correction is None:
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print(
-                        "WARNING: sequential SRUKF update skipped (innovation covariance is singular)"
-                    )
+                    report_skipped_update(i)
                 continue
             q_next, w_next, s_next, gain, innovation = correction
             if diagnostics is not None:
-                post_pred = direction_measurement(q_next, i, sensor_config, references)
+                if latent_magnetic:
+                    post_pred = latent_field(q_next, i, sensor_config, references, bias[i, :3])
+                else:
+                    post_pred = direction_measurement(q_next, i, sensor_config, references)
                 if np.all(np.isfinite(post_pred)):
-                    post_res = observed - post_pred
-                    if kind == 4 or kind == 5:
+                    post_res = effective - post_pred
+                    if kind == SENSOR_FINE_SUN_SENSOR or kind == SENSOR_FINE_EARTH_SENSOR:
                         post_res = _wrap_angles(post_res)
                 else:
                     post_res = np.full(meas_width, np.nan)
                 _record_measurement_diagnostics(
                     diagnostics, flags, meas_width, residual, innovation, post_res, gain
                 )
+                mask_discarded(diagnostics, flags, keep)
             q, w, s_mat = q_next, w_next, s_next
 
     p_out = s_mat @ s_mat.T
     p_out = 0.5 * (p_out + p_out.T)
     if diagnostics is not None:
-        if flags & 4:
-            diagnostics[35:44] = p_out[:3, :3].ravel()
-        if flags & 8:
-            diagnostics[44:53] = p_out[3:, 3:].ravel()
-        if flags & 128 and truth_q is not None and truth_w is not None:
+        if flags & log_fields.LOG_ATTITUDE_COV:
+            diagnostics[log_fields.DIAG_ATTITUDE_COV] = p_out[:3, :3].ravel()
+        if flags & log_fields.LOG_RATE_COV:
+            diagnostics[log_fields.DIAG_RATE_COV] = p_out[3:, 3:].ravel()
+        if flags & log_fields.LOG_NEES and truth_q is not None and truth_w is not None:
             error = np.empty(6)
             error[:3] = quaternion_to_rotation_vector(multiply(truth_q, conjugate(q)))
             error[3:] = truth_w - w
-            diagnostics[13] = attitude_nees(p_out, error)
+            diagnostics[log_fields.NEES] = attitude_nees(p_out, error)
 
     return q, w, p_out

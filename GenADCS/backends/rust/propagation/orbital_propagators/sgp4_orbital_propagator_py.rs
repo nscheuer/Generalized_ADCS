@@ -1,3 +1,5 @@
+use adcs_subsystem::state_layout::{BASE_SIZE, POSITION, VELOCITY};
+
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -52,18 +54,20 @@ impl Sgp4OrbitPropagatorPy {
     fn epoch_jd(&self) -> f64 {
         self.record.elements.epoch_jd
     }
+    /// Advance the GCRF orbit one step from a UTC Julian date.
     #[pyo3(signature=(y, julian_date, residual_s=0.0))]
     fn step(&self, y: Vec<f64>, julian_date: f64, residual_s: f64) -> PyResult<Vec<f64>> {
-        if y.len() < 13 {
+        if y.len() < BASE_SIZE {
             return Err(PyValueError::new_err("packed state must contain at least 13 values"));
         }
         let (r, v) = sgp4_orbit_at(&self.record, julian_date, residual_s + self.dt)
             .map_err(value_error)?;
         let mut out = y;
-        out[7..10].copy_from_slice(&r);
-        out[10..13].copy_from_slice(&v);
+        out[POSITION..VELOCITY].copy_from_slice(&r);
+        out[VELOCITY..BASE_SIZE].copy_from_slice(&v);
         Ok(out)
     }
+    /// Propagate the GCRF orbit for tf seconds from a UTC Julian date.
     #[pyo3(signature=(y, julian_date, tf, record_every=1, residual_s=0.0))]
     fn integrate(
         &self,
@@ -87,6 +91,7 @@ impl Sgp4OrbitPropagatorPy {
     }
 }
 
+/// Return SGP4 status and TEME position (km) and velocity (km/s) at tsince minutes.
 #[pyfunction]
 #[pyo3(signature=(line1, line2, tsince, verify_checksum=true))]
 fn sgp4_tle_teme(line1: &str, line2: &str, tsince: f64, verify_checksum: bool) -> PyResult<(i32, Vec<f64>, Vec<f64>)> {
@@ -95,6 +100,7 @@ fn sgp4_tle_teme(line1: &str, line2: &str, tsince: f64, verify_checksum: bool) -
     Ok((code, r.to_vec(), v.to_vec()))
 }
 
+/// Return SGP4 status and GCRF position (m) and velocity (m/s) at UTC Julian date jd_utc.
 #[pyfunction]
 fn sgp4_tle_gcrf(line1: &str, line2: &str, jd_utc: f64) -> PyResult<(i32, Vec<f64>, Vec<f64>)> {
     let record = tle::tle_record(line1, line2, true).map_err(value_error)?;
@@ -102,6 +108,7 @@ fn sgp4_tle_gcrf(line1: &str, line2: &str, jd_utc: f64) -> PyResult<(i32, Vec<f6
     Ok((code, r.to_vec(), v.to_vec()))
 }
 
+/// Parse two TLE lines into mean elements with a UTC Julian date epoch.
 #[pyfunction]
 #[pyo3(signature=(line1, line2, verify_checksum=true))]
 fn parse_tle(py: Python<'_>, line1: &str, line2: &str, verify_checksum: bool) -> PyResult<PyObject> {
@@ -127,16 +134,19 @@ fn parse_tle(py: Python<'_>, line1: &str, line2: &str, verify_checksum: bool) ->
     Ok(out.into())
 }
 
+/// Compute the checksum digit for one TLE line.
 #[pyfunction]
 fn tle_checksum(line: &str) -> u32 {
     tle::tle_checksum(line)
 }
 
+/// Format a B* drag term (inverse Earth radii) for a TLE.
 #[pyfunction]
 fn tle_bstar_field(value: f64) -> PyResult<String> {
     tle::tle_bstar_field(value).map_err(value_error)
 }
 
+/// Format a TLE from UTC Julian date, angles (rad) and mean motion (rev/day).
 #[pyfunction]
 #[pyo3(signature=(epoch_jd, inclination, ascending_node, eccentricity, argument_of_periapsis, mean_anomaly, mean_motion_rev_per_day, *, bstar=0.0, satellite_number=99999, classification="U"))]
 fn format_tle(
@@ -166,11 +176,13 @@ fn format_tle(
     .map_err(value_error)
 }
 
+/// Estimate B* from panel areas (m^2), drag coefficients and spacecraft mass (kg).
 #[pyfunction]
 fn average_bstar(areas: Vec<f64>, drag_coefficients: Vec<f64>, mass: f64) -> PyResult<f64> {
     tle::average_bstar(&areas, &drag_coefficients, mass).map_err(value_error)
 }
 
+/// Fit a TLE to GCRF position (m) and velocity (m/s) at the supplied UTC Julian date.
 #[pyfunction]
 #[pyo3(signature=(position, velocity, julian_date, bstar=0.0, fit_iterations=20, fit_tol_m=20.0, residual_s=0.0))]
 fn fit_tle(
@@ -195,6 +207,9 @@ fn fit_tle(
     Ok((fit.lines, fit.residual_m, fit.passes))
 }
 
+/// Return (line1, line2), an approximate two-line element set from the osculating elements of
+/// position (m) and velocity (m/s) at the UTC Julian date julian_date, with a zero drag term; it is
+/// not an SGP4 fit.
 #[pyfunction]
 #[pyo3(signature=(position, velocity, julian_date, satellite_number=99999, classification="U"))]
 fn osculating_tle(

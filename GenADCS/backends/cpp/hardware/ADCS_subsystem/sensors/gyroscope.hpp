@@ -11,10 +11,10 @@
 namespace omni::hardware::sensors {
 struct Gyroscope {
   using V = std::array<double, 3>;
-  using Q = std::array<double, 4>;
+  using QuatArray = std::array<double, 4>;
   using M = std::array<std::array<double, 3>, 3>;
 
-  Gyroscope(V position, Q orientation, Q misalignment, double saturation_value,
+  Gyroscope(V position, QuatArray orientation, QuatArray misalignment, double saturation_value,
             M noise, V bias, bool estimate_bias = false);
   V noiseless_biasfree_measurement(const V &rate) const;
   V noiseless_biased_measurement(const V &rate) const;
@@ -32,8 +32,8 @@ struct Gyroscope {
   bool availability() const;
 
   V position{};
-  Q orientation{};
-  Q misalignment{};
+  QuatArray orientation{};
+  QuatArray misalignment{};
   double saturation_value;
   M noise{};
   M noise_cholesky{};

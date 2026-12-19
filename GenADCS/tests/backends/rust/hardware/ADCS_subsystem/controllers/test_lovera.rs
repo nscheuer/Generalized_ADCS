@@ -112,7 +112,8 @@ fn test_lovera_reduces_attitude_error_in_inclined_orbit() {
                 &mut ctrl_work,
                 &mut wheel_cmd,
                 &mut dipole_cmd,
-            );
+            )
+            .unwrap();
             if dipole_cmd.iter().any(|&v| v.abs() > 0.0) {
                 any_nonzero = true;
             }

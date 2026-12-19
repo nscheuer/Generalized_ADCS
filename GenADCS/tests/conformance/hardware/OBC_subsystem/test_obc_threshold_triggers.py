@@ -18,6 +18,7 @@ from GenADCS import (
     DynamicsConfig,
     Earth,
     Environment,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -61,6 +62,7 @@ def _run(
     dt: float,
     tf: float,
     *,
+    radius: float = EARTH_RADIUS,
     position: np.ndarray | tuple[float, float, float] = (6_878_137.0, 0.0, 0.0),
 ) -> tuple[np.ndarray, ...]:
     """Return mode, position and wheel momentum during a slew on an eccentric orbit."""
@@ -94,13 +96,18 @@ def _run(
         OrbitalState.from_cartesian(position, (0.0, 5500.0, 5500.0), EPOCH),
         WheelMomentumState(wheel_momentum=np.zeros(3)),
     )
+    body = Earth()
+    body.reference_radius = radius
     result = simulate(
         Satellite(SatelliteGeometry(4.0, np.diag([0.03, 0.035, 0.02])), adcs=adcs, obc=obc),
-        Environment(planetary_body=Earth()),
+        Environment(planetary_body=body),
         DynamicsConfig(forces=[], torques=[]),
         state,
         CoupledSolver(CoupledRK4Propagator(dt=dt), tf=tf, progress=False),
         backend=backend,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
+        ),
         resultsformat=ResultsFormat(
             obc_mode=True, satellite_position=True, satellite_wheel_momenta=True
         ),
@@ -125,6 +132,19 @@ def test_altitude_trigger_and_its_negation(backend: str, trigger_type: type) -> 
     expected = altitude > 600e3 if trigger_type is AltitudeAbove else altitude < 600e3
     assert len(_edges(expected)) == 2, "the orbit must cross the threshold up and down"
     np.testing.assert_array_equal(mode, expected)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("trigger_type", [AltitudeAbove, AltitudeBelow])
+def test_altitude_uses_body_radius(backend: str, trigger_type: type) -> None:
+    # Same initial orbit, 500.5 km above default Earth and 499.5 km above the larger body.
+    position = (EARTH_RADIUS + 500_500.0, 0.0, 0.0)
+    for radius, above in [(EARTH_RADIUS, True), (EARTH_RADIUS + 1_000.0, False)]:
+        mode, _, _ = _run(
+            backend, trigger_type(500_000.0), 1.0, 2.0, position=position, radius=radius
+        )
+        expected = above if trigger_type is AltitudeAbove else not above
+        np.testing.assert_array_equal(mode, expected)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

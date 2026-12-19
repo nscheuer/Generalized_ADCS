@@ -25,6 +25,7 @@ from .estimator import CustomEstimator as CustomEstimator
 from .estimator import EstimatorInput as EstimatorInput
 from .actuators import Magnetorquer as Magnetorquer
 from .actuators import ReactionWheel as ReactionWheel
+from .actuators import WheelSpeedSensor as WheelSpeedSensor
 from .actuators import Thruster as Thruster
 from .controllers import (
     Allocator as Allocator,
@@ -52,5 +53,6 @@ from .controllers import (
     NoDesaturation as NoDesaturation,
     Passthrough as Passthrough,
     Wisniewski as Wisniewski,
+    WisniewskiPD as WisniewskiPD,
 )
 from .state_machine import ADCSMode as ADCSMode, ADCSStateMachine as ADCSStateMachine

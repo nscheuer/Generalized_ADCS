@@ -27,20 +27,6 @@ using Matrix7x6 = Eigen::Matrix<double, 7, 6>;
 using Matrix6d = Eigen::Matrix<double, 6, 6>;
 using Vector7d = Eigen::Matrix<double, 7, 1>;
 
-Eigen::Vector4d propagate_quaternion(const Eigen::Vector4d &q,
-                                     const Eigen::Vector3d &w, double dt) {
-  // q maps inertial to body, so a body rate w turns it by -w * dt.
-  return vec(expmap(-w * dt) * quat(q));
-}
-Vector7d transition(const Vector7d &x, double dt) {
-  Vector7d result;
-  result.head<4>() = propagate_quaternion(x.head<4>(), x.tail<3>(), dt);
-  if (result.head<4>().dot(x.head<4>()) < 0.0) {
-    result.head<4>() *= -1.0;
-  }
-  result.tail<3>() = x.tail<3>();
-  return result;
-}
 Eigen::Matrix<double, 3, 4> attitude_jacobian(const Eigen::Vector4d &q) {
   Eigen::Matrix<double, 3, 4> result;
   result.col(0) = -2.0 * q.tail<3>();
@@ -64,21 +50,36 @@ Eigen::MatrixXd tangent_covariance(const Eigen::Vector4d &q,
   return 0.5 * (result + result.transpose()).eval();
 }
 void require_seven_state(const State &state) {
+  require_nonzero_quaternion(state.quaternion);
   if (state.covariance.rows() != 7 || state.covariance.cols() != 7) {
     throw std::invalid_argument("EKF covariance must be 7x7");
   }
 }
-Eigen::Vector3d tracker_residual(const Eigen::Vector4d &q,
-                                 const Eigen::Vector4d &measured,
-                                 const Q &mount) {
-  const Q predicted = mount * quat(q);
+} // namespace
+
+Eigen::Vector3d AttitudeEKF::tracker_residual(const Eigen::Vector4d &q,
+                                              const Eigen::Vector4d &measured,
+                                              const Eigen::Vector4d &mounting_quaternion) {
+  const Q predicted = quat(mounting_quaternion).normalized() * quat(q);
   Q observation = quat(measured);
   if (observation.coeffs().dot(predicted.coeffs()) < 0.0) {
     observation.coeffs() *= -1.0;
   }
   return logmap(observation * predicted.conjugate());
 }
-} // namespace
+
+// With P = M q and residual = Log(z P*), a left change Exp(e) q turns P into
+// Exp(R(M) e) P, so the residual becomes Log(Exp(residual) Exp(-R(M) e)):
+// -J_r(residual)^-1 R(M) e to first order, with J_r(v)^-1 = J_l(-v)^-1. The
+// raw components enter through quaternion_error_jacobian, which includes the
+// normalisation.
+Eigen::Matrix<double, 3, 4>
+AttitudeEKF::tracker_jacobian(const Eigen::Vector4d &q, const Eigen::Vector3d &residual,
+                              const Eigen::Vector4d &mounting_quaternion) {
+  return omni::math::so3_left_jacobian_inverse(-residual) *
+         quat(mounting_quaternion).normalized().toRotationMatrix() *
+         omni::math::quaternion_error_jacobian(q);
+}
 
 AttitudeEKF::AttitudeEKF(Eigen::Vector4d q, Eigen::Vector3d w,
                          Eigen::MatrixXd p, Eigen::Matrix3d a,
@@ -92,32 +93,71 @@ AttitudeEKF::AttitudeEKF(Eigen::Vector4d q, Eigen::Vector3d w,
 }
 
 namespace {
+Matrix7x6 lift(const Eigen::Vector4d &q) {
+  Matrix7x6 result = Matrix7x6::Zero();
+  result.topLeftCorner<4, 3>() = quaternion_error_basis(q);
+  result.bottomRightCorner<3, 3>().setIdentity();
+  return result;
+}
 /// Seven-state prediction shared by the constant-rate and dynamics models:
-/// central-difference transition of `step` and the lifted error noise `q6`.
-template <typename Step>
-State predict_general(const State &state, Step step, const Matrix6d &q6) {
-  Vector7d x;
-  x << state.quaternion, state.rate;
-  const Vector7d xp = step(x);
-  Eigen::Matrix<double, 7, 7> f;
-  constexpr double epsilon = 1e-7;
-  for (Eigen::Index column = 0; column < 7; ++column) {
-    Vector7d plus = x, minus = x;
-    plus[column] += epsilon;
-    minus[column] -= epsilon;
-    f.col(column) = (step(plus) - step(minus)) / (2.0 * epsilon);
-  }
-  Matrix7x6 lift = Matrix7x6::Zero();
-  lift.topLeftCorner<1, 3>() = -0.5 * xp.segment<3>(1).transpose();
-  lift.block<3, 3>(1, 0) =
-      0.5 * (xp[0] * Eigen::Matrix3d::Identity() - skew(xp.segment<3>(1)));
-  lift.bottomRightCorner<3, 3>().setIdentity();
+/// the transition F, the lifted error noise q6 and the raw-state noise `held`.
+State predict_general(const State &state, const EKFTransition &transition, const Matrix6d &q6,
+                      const Eigen::MatrixXd &held) {
+  const Matrix7x6 g = lift(transition.quaternion);
   Eigen::Matrix<double, 7, 7> p =
-      f * state.covariance * f.transpose() + lift * q6 * lift.transpose();
-  p = tangent_covariance(xp.head<4>(), p);
-  return {xp.head<4>(), xp.tail<3>(), p};
+      transition.f * state.covariance * transition.f.transpose() + g * q6 * g.transpose() + held;
+  p = tangent_covariance(transition.quaternion, p);
+  return {transition.quaternion, transition.rate, p};
 }
 } // namespace
+
+EKFTransition AttitudeEKF::constant_rate_transition(const Eigen::Vector4d &q,
+                                                    const Eigen::Vector3d &w, double dt) {
+  // q maps inertial to body, so a body rate w turns it by -w * dt.
+  const Eigen::Vector3d rotation = -w * dt;
+  const Q increment = expmap(rotation);
+  Eigen::Matrix4d left;
+  left(0, 0) = increment.w();
+  left.block<1, 3>(0, 1) = -increment.vec().transpose();
+  left.block<3, 1>(1, 0) = increment.vec();
+  left.block<3, 3>(1, 1) = increment.w() * Eigen::Matrix3d::Identity() + skew(increment.vec());
+  // Exp(-w dt) q of the raw q: the normalisation is part of the step.
+  const Eigen::Vector4d product = left * q;
+  const double norm = product.norm();
+  Eigen::Vector4d q_next = product / norm;
+  const Eigen::Matrix4d normalization =
+      Eigen::Matrix4d::Identity() / norm - product * product.transpose() / (norm * norm * norm);
+  EKFTransition result{q_next, w, Eigen::Matrix<double, 7, 7>::Identity(),
+                       Eigen::MatrixXd::Zero(7, 0)};
+  result.f.topLeftCorner<4, 4>() = normalization * left;
+  result.f.topRightCorner<4, 3>() =
+      -dt * (quaternion_error_basis(q_next) * omni::math::so3_left_jacobian(rotation));
+  if (q_next.dot(q) < 0.0) {
+    result.quaternion *= -1.0;
+    result.f.topRows<4>() *= -1.0;
+  }
+  return result;
+}
+
+EKFTransition AttitudeEKF::dynamics_transition(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                                               const ProcessModel &model,
+                                               const ProcessInputs &inputs, double dt) {
+  const double norm = q.norm();
+  Eigen::MatrixXd seed = Eigen::MatrixXd::Zero(7, 7);
+  seed.topLeftCorner<4, 4>() =
+      Eigen::Matrix4d::Identity() / norm - q * q.transpose() / (norm * norm * norm);
+  seed.bottomRightCorner<3, 3>().setIdentity();
+  const Sensitivity s = propagate_sensitivity(Eigen::Vector4d(q.normalized()), w, seed, model,
+                                              inputs, dt, substeps(w, dt));
+  EKFTransition result{s.quaternion, s.rate, s.jacobian.leftCols<7>(),
+                       s.jacobian.rightCols(s.jacobian.cols() - 7)};
+  if (result.quaternion.dot(q) < 0.0) {
+    result.quaternion *= -1.0;
+    result.f.topRows<4>() *= -1.0;
+    result.gamma.topRows(4) *= -1.0;
+  }
+  return result;
+}
 
 State AttitudeEKF::predict(const State &state,
                            const Eigen::Matrix3d &acceleration_psd, double dt) {
@@ -130,8 +170,8 @@ State AttitudeEKF::predict(const State &state,
   q6.topRightCorner<3, 3>() = -acceleration_psd * (dt * dt / 2.0);
   q6.bottomLeftCorner<3, 3>() = q6.topRightCorner<3, 3>();
   q6.bottomRightCorner<3, 3>() = acceleration_psd * dt;
-  return predict_general(
-      state, [dt](const Vector7d &x) { return transition(x, dt); }, q6);
+  return predict_general(state, constant_rate_transition(state.quaternion, state.rate, dt), q6,
+                         Eigen::MatrixXd::Zero(7, 7));
 }
 
 State AttitudeEKF::predict_dynamics(const State &state,
@@ -142,24 +182,11 @@ State AttitudeEKF::predict_dynamics(const State &state,
   if (!std::isfinite(dt) || dt < 0.0) {
     throw std::invalid_argument("dt must be finite and nonnegative");
   }
-  const Matrix6d q6 = discrete_noise(state.quaternion.normalized(), state.rate,
-                                     acceleration_psd, model, inputs, dt)
-                          .second;
-  // Fixed substep count so the central differences see one smooth map.
-  const int steps = substeps(state.rate, dt);
-  return predict_general(
-      state,
-      [&](const Vector7d &x) {
-        const auto [q, w] = propagate(Eigen::Vector4d(x.head<4>()).normalized(),
-                                      x.tail<3>(), model, inputs, dt, steps);
-        Vector7d out;
-        out << q, w;
-        if (out.head<4>().dot(x.head<4>()) < 0.0) {
-          out.head<4>() *= -1.0;
-        }
-        return out;
-      },
-      q6);
+  const Matrix6d q6 = acceleration_noise(state.quaternion.normalized(), state.rate,
+                                         acceleration_psd, model, inputs, dt);
+  const EKFTransition transition =
+      dynamics_transition(state.quaternion, state.rate, model, inputs, dt);
+  return predict_general(state, transition, q6, held_command_noise(transition.gamma, model));
 }
 
 EKFCorrection AttitudeEKF::correct(const State &state,
@@ -167,8 +194,9 @@ EKFCorrection AttitudeEKF::correct(const State &state,
                                    const Matrix3x7 &h,
                                    const Eigen::Matrix3d &r) {
   require_seven_state(state);
-  const Eigen::Matrix3d s = h * state.covariance * h.transpose() + r;
-  const auto solved = innovation_solve(s, (h * state.covariance).eval());
+  const auto hp = (h * state.covariance).eval();
+  const Eigen::Matrix3d s = hp * h.transpose() + r;
+  const auto solved = innovation_solve(s, hp);
   if (!solved) {
     throw std::invalid_argument("innovation covariance is singular");
   }
@@ -205,21 +233,10 @@ AttitudeEKF::correct_star_tracker(const State &state,
                                   const Eigen::Vector4d &mounting_quaternion,
                                   const Eigen::Matrix3d &covariance) {
   require_seven_state(state);
-  const Q mount = quat(mounting_quaternion).normalized();
   const Eigen::Vector3d residual =
-      tracker_residual(state.quaternion, measured_quaternion, mount);
+      tracker_residual(state.quaternion, measured_quaternion, mounting_quaternion);
   Matrix3x7 h = Matrix3x7::Zero();
-  constexpr double epsilon = 1e-7;
-  for (Eigen::Index column = 0; column < 4; ++column) {
-    Eigen::Vector4d plus = state.quaternion, minus = state.quaternion;
-    plus[column] += epsilon;
-    minus[column] -= epsilon;
-    plus.normalize();
-    minus.normalize();
-    h.col(column) = -(tracker_residual(plus, measured_quaternion, mount) -
-                      tracker_residual(minus, measured_quaternion, mount)) /
-                    (2.0 * epsilon);
-  }
+  h.leftCols<4>() = tracker_jacobian(state.quaternion, residual, mounting_quaternion);
   return correct(state, residual, h, covariance);
 }
 
@@ -229,39 +246,39 @@ State AttitudeEKF::step(const State &state,
                         const std::vector<Sensor> &sensors) {
   State current = predict(state, acceleration_psd, dt);
   for (const Sensor &sensor : sensors) {
-    if (!sensor.enabled || sensor.code < 0 || sensor.code > 5) {
+    if (!sensor.enabled || sensor.code < SENSOR_GYROSCOPE ||
+        sensor.code > SENSOR_FINE_EARTH_SENSOR) {
       continue;
     }
-    const Eigen::Index width = sensor.code == 0 || sensor.code == 1 ? 3
-                               : sensor.code == 2                   ? 4
-                               : sensor.code == 3                   ? 1
-                                                                    : 2;
+    const Eigen::Index width = sensor_width(sensor.code);
     if (sensor.offset < 0 || sensor.offset + width > readings.size()) {
       throw std::invalid_argument("sensor reading offset is out of range");
     }
     const Eigen::VectorXd value = readings.segment(sensor.offset, width);
-    if (sensor.code == 2 && (value.array() == 0.0).all()) {
+    if (sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER && (value.array() == 0.0).all()) {
       continue;
     }
     if (!value.allFinite()) {
       continue;
     }
     try {
-      if (sensor.code == 1 || sensor.code == 3 || sensor.code == 4 ||
-          sensor.code == 5) {
-        if (!direction_prediction(sensor, current.quaternion).allFinite())
+      if (sensor.code == SENSOR_MAGNETOMETER || sensor.code == SENSOR_COARSE_SUN_SENSOR ||
+          sensor.code == SENSOR_FINE_SUN_SENSOR || sensor.code == SENSOR_FINE_EARTH_SENSOR) {
+        if (!direction_prediction(sensor, current.quaternion, !latent_field(sensor)).allFinite()) {
+          report_skipped(sensor, "EKF measurement", "non-finite direction prediction");
           continue;
+        }
         current = correct_direction(current, sensor, value).state;
         continue;
       }
-      const Q mount =
-          (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
-      const Eigen::Matrix3d noise =
-          sensor.noise_cholesky * sensor.noise_cholesky.transpose();
-      if (sensor.code == 0) {
-        current = correct_gyro(current, value.head<3>() - sensor.bias,
-                               mount.toRotationMatrix(), noise)
-                      .state;
+      const Q mount = (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
+      Eigen::Matrix3d noise = sensor.noise_cholesky * sensor.noise_cholesky.transpose();
+      if (sensor.code == SENSOR_GYROSCOPE) {
+        Eigen::Matrix3d gyro_mount = mount.toRotationMatrix();
+        Eigen::Vector3d reading = value.head<3>() - sensor.bias;
+        if (!condition_gyro(current, sensor, value, gyro_mount, reading, noise).any())
+          continue;
+        current = correct_gyro(current, reading, gyro_mount, noise).state;
       } else {
         current =
             correct_star_tracker(current, value.head<4>(), vec(mount), noise)
@@ -363,31 +380,34 @@ void AttitudeEKF::update_sample(State &current,
     }
   };
   for (const Sensor &sensor : sensors) {
-    if (!sensor.enabled || sensor.code > 5 || sensor.code < 0) {
+    if (!sensor.enabled || sensor.code > SENSOR_FINE_EARTH_SENSOR ||
+        sensor.code < SENSOR_GYROSCOPE) {
       continue;
     }
-    const int width = sensor.code == 0 || sensor.code == 1 ? 3
-                      : sensor.code == 2                   ? 4
-                      : sensor.code == 3                   ? 1
-                                                           : 2;
+    const int width = sensor_width(sensor.code);
     if (sensor.offset < 0 || sensor.offset + width > readings.size()) {
       throw std::invalid_argument("sensor reading offset is out of range");
     }
     const Eigen::VectorXd value = readings.segment(sensor.offset, width);
-    if (sensor.code == 2 && (value.array() == 0.0).all()) {
+    if (sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER && (value.array() == 0.0).all()) {
       continue;
     }
     if (!value.allFinite()) {
       continue;
     }
     try {
-      if (sensor.code == 1 || sensor.code == 3 || sensor.code == 4 ||
-          sensor.code == 5) {
-        if (!direction_prediction(sensor, current.quaternion).allFinite())
+      if (sensor.code == SENSOR_MAGNETOMETER || sensor.code == SENSOR_COARSE_SUN_SENSOR ||
+          sensor.code == SENSOR_FINE_SUN_SENSOR || sensor.code == SENSOR_FINE_EARTH_SENSOR) {
+        if (!direction_prediction(sensor, current.quaternion, !latent_field(sensor)).allFinite()) {
+          report_skipped(sensor, "EKF measurement", "non-finite direction prediction");
           continue;
+        }
+        SaturationAdjustment adjustment;
         const DirectionCorrection correction =
             correct_direction(current, sensor, value,
-                              output.count("normalized_innovation_squared") != 0);
+                              output.count("normalized_innovation_squared") != 0, &adjustment);
+        if (!adjustment.any())
+          continue;
         const auto nan = std::numeric_limits<double>::quiet_NaN();
         Eigen::Vector3d innovation = Eigen::Vector3d::Constant(nan);
         Eigen::Vector3d residual = Eigen::Vector3d::Constant(nan);
@@ -408,17 +428,23 @@ void AttitudeEKF::update_sample(State &current,
         store("kalman_gain", gain);
         if (output.count("normalized_innovation_squared"))
           scalar("normalized_innovation_squared", correction.nis);
+        adjustment.mask(row, output);
         current = correction.state;
         continue;
       }
-      const Q mount =
-          (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
-      const Eigen::Matrix3d noise =
-          sensor.noise_cholesky * sensor.noise_cholesky.transpose();
+      const Q mount = (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
+      Eigen::Matrix3d noise = sensor.noise_cholesky * sensor.noise_cholesky.transpose();
+      SaturationAdjustment adjustment;
+      Eigen::Matrix3d gyro_mount = mount.toRotationMatrix();
+      Eigen::Vector3d reading = value.head<3>() - sensor.bias;
+      if (sensor.code == SENSOR_GYROSCOPE) {
+        adjustment = condition_gyro(current, sensor, value, gyro_mount, reading, noise);
+        if (!adjustment.any())
+          continue;
+      }
       const EKFCorrection correction =
-          sensor.code == 0
-              ? correct_gyro(current, value.head<3>() - sensor.bias,
-                             mount.toRotationMatrix(), noise)
+          sensor.code == SENSOR_GYROSCOPE
+              ? correct_gyro(current, reading, gyro_mount, noise)
               : correct_star_tracker(current, value.head<4>(), vec(mount), noise);
       store("measurement_innovation", correction.innovation);
       store("measurement_innovation_covariance",
@@ -431,6 +457,7 @@ void AttitudeEKF::update_sample(State &current,
                innovation_nis(correction.innovation_covariance,
                               correction.innovation));
       }
+      adjustment.mask(row, output);
       current = correction.state;
     } catch (const EstimatorFailure &) {
       throw;

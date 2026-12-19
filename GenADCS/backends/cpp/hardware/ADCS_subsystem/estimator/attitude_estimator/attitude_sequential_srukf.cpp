@@ -1,6 +1,7 @@
 #include "attitude_sequential_srukf.hpp"
 #include "../../../../helpers/math/rotations/attitude_math.hpp"
 #include "ukf_diagnostics.hpp"
+#include "filter_limits.hpp"
 #include "innovation.hpp"
 #include "../../../../helpers/math/time/time_grid.hpp"
 #include "direction_correction.hpp"
@@ -16,13 +17,14 @@
 #include <limits>
 #include <stdexcept>
 
+#include "correlation.hpp"
+
 namespace omni::hardware::estimator {
 namespace {
 
 constexpr int kDim = AttitudeSequentialSRUKF::COVARIANCE_SIZE;
 constexpr int kSigmaCount = 2 * kDim + 1;
 constexpr double kPi = 3.14159265358979323846;
-const double kChartLimitAngle = 2.0 * std::asin(0.95);
 
 using Q = Eigen::Quaterniond;
 using omni::math::expmap;
@@ -74,8 +76,8 @@ inline double chart_limited_alpha(double alpha, double kappa,
   const double largest = factor.topRows<3>().colwise().norm().maxCoeff();
   const double root = std::sqrt(kDim + kappa);
   const double spread = alpha * root * largest;
-  if (std::isfinite(spread) && spread > kChartLimitAngle) {
-    return kChartLimitAngle / (root * largest);
+  if (std::isfinite(spread) && spread > detail::kChartLimitRad) {
+    return detail::kChartLimitRad / (root * largest);
   }
   return alpha;
 }
@@ -117,6 +119,13 @@ cholesky_psd(const Eigen::Matrix<double, N, N> &p) {
             c_mat(j, i) = val;
           }
         }
+      }
+    }
+    if (correlation_is_well_conditioned(c_mat)) {
+      Eigen::LLT<MatN> direct(c_mat);
+      if (direct.info() == Eigen::Success) {
+        const MatN lower = direct.matrixL();
+        return d.asDiagonal() * lower;
       }
     }
     Eigen::SelfAdjointEigenSolver<MatN> es(c_mat);
@@ -309,15 +318,15 @@ void predict_sqrt(Q &q, Eigen::Vector3d &w, Matrix6 &s_mat,
   Matrix6 noise = Matrix6::Zero();
   if (model != nullptr) {
     // Rigid-body process model; the Van Loan noise at the prior mean plus the
-    // held actuator-noise term enters through the same QR.
+    // held actuator-noise term (exact command columns of the prior mean's RK4
+    // step) enters through the same QR, as one Cholesky factor of their sum.
     for (int k = 0; k < kSigmaCount; ++k) {
       const auto [q_k, w_k] =
           propagate(vec(q_pts[k]), w_pts.row(k).transpose(), *model, *inputs, dt);
       q_prop[k] = quat(q_k);
       w_prop.row(k) = w_k.transpose();
     }
-    noise = discrete_noise(vec(q), w, acceleration_psd, *model, *inputs, dt)
-                .second;
+    noise = discrete_noise(vec(q), w, acceleration_psd, *model, *inputs, dt);
   } else {
     for (int k = 0; k < kSigmaCount; ++k) {
       const Eigen::Vector3d w_k = w_pts.row(k).transpose();
@@ -384,22 +393,19 @@ inline bool direction_measurement_fixed(const Sensor &sensor,
   const Eigen::Vector3d direction =
       mount_rot * (attitude.normalized().toRotationMatrix() * sensor.reference);
   if constexpr (M == 3) {
-    out = (direction + sensor.bias)
-              .cwiseMax(-sensor.saturation)
-              .cwiseMin(sensor.saturation);
+    out = direction + sensor.bias;
+    if (clipped)
+      out = out.cwiseMax(-sensor.saturation).cwiseMin(sensor.saturation);
     return out.allFinite();
   } else if constexpr (M == 1) {
     // The cosine law needs the Sun direction, not the vector in metres.
     if (!clipped) {
-      out[0] = sensor.sensitivity * sensor.normal.dot(direction.normalized()) +
-               sensor.bias[0];
+      out[0] = sensor.sensitivity * coarse_projection(sensor, direction) + sensor.bias[0];
       return std::isfinite(out[0]);
     }
-    out[0] = std::clamp(
-        sensor.sensitivity *
-                std::max(0.0, sensor.normal.dot(direction.normalized())) +
-            sensor.bias[0],
-        0.0, sensor.saturation);
+    out[0] = std::clamp(sensor.sensitivity * std::max(0.0, coarse_projection(sensor, direction)) +
+                            sensor.bias[0],
+                        0.0, sensor.saturation);
     return std::isfinite(out[0]);
   } else {
     // No field-of-view test here: a sigma point is a hypothesis about the
@@ -419,7 +425,8 @@ void correct_srukf(Q &q, Eigen::Vector3d &w, Matrix6 &s_mat,
                    const Eigen::Matrix<double, M, M> &s_r,
                    const Eigen::Matrix<double, M, 1> &residual,
                    Eigen::Matrix<double, M, M> &innovation_out,
-                   Eigen::Matrix<double, kDim, M> &gain_out) {
+                   Eigen::Matrix<double, kDim, M> &gain_out,
+                   const Eigen::Matrix<double, M, 3> *gyro_mount = nullptr) {
   Eigen::Matrix<double, kSigmaCount - 1 + M, M> compound;
   for (int k = 1; k < kSigmaCount; ++k) {
     compound.row(k - 1) = std::sqrt(w_c[k]) * dz_pts.row(k);
@@ -450,16 +457,26 @@ void correct_srukf(Q &q, Eigen::Vector3d &w, Matrix6 &s_mat,
   const Q q_next = (expmap(delta.head<3>()) * q).normalized();
   const Eigen::Vector3d w_next = w + delta.tail<3>();
 
-  const Eigen::Matrix<double, kDim, M> u_mat = gain * s_z;
-  Matrix6 s_raw = s_mat;
-  for (int j = 0; j < M; ++j) {
-    s_raw = cholupdate<kDim>(s_raw, u_mat.col(j), -1.0);
-  }
-
   Matrix6 reset = Matrix6::Identity();
   reset.topLeftCorner<3, 3>() = so3_left_jacobian(delta.head<3>());
-  const Matrix6 s_next =
-      qr_lower_triangular<kDim, kDim>((reset * s_raw).transpose());
+  Matrix6 s_next;
+  if (gyro_mount) {
+    // Factor the Joseph update directly. Downdating a much larger prior
+    // can lose the entire posterior rate variance.
+    Matrix6 a = Matrix6::Identity();
+    a.rightCols<3>() -= gain * (*gyro_mount);
+    Eigen::Matrix<double, kDim, kDim + M> factors;
+    factors.template leftCols<kDim>() = a * s_mat;
+    factors.template rightCols<M>() = gain * s_r;
+    s_next = qr_lower_triangular<kDim + M, kDim>((reset * factors).transpose());
+  } else {
+    const Eigen::Matrix<double, kDim, M> u_mat = gain * s_z;
+    Matrix6 s_raw = s_mat;
+    for (int j = 0; j < M; ++j) {
+      s_raw = cholupdate<kDim>(s_raw, u_mat.col(j), -1.0);
+    }
+    s_next = qr_lower_triangular<kDim, kDim>((reset * s_raw).transpose());
+  }
 
   Eigen::Matrix<double, M, M> innovation = s_z * s_z.transpose();
   innovation = 0.5 * (innovation + innovation.transpose());
@@ -566,11 +583,13 @@ void process_direction_sensor(
       (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
   const Eigen::Matrix3d mount_rot = mount_q.toRotationMatrix();
 
+  const bool saturated = saturated_vector(sensor, observed);
   Eigen::Matrix<double, kSigmaCount, M> z_pts;
   for (int k = 0; k < kSigmaCount; ++k) {
     Eigen::Matrix<double, M, 1> z_k;
     if (!direction_measurement_fixed<M>(sensor, mount_rot, q_pts[k], z_k,
-                                        sensor.code != 3)) {
+                                        sensor.code != SENSOR_COARSE_SUN_SENSOR &&
+                                            !latent_field(sensor))) {
       return;
     }
     z_pts.row(k) = z_k.transpose();
@@ -579,7 +598,7 @@ void process_direction_sensor(
   Eigen::Matrix<double, M, 1> z_mean;
   Eigen::Matrix<double, kSigmaCount, M> dz_pts;
   Eigen::Matrix<double, M, 1> residual;
-  if (sensor.code == 4 || sensor.code == 5) {
+  if (sensor.code == SENSOR_FINE_SUN_SENSOR || sensor.code == SENSOR_FINE_EARTH_SENSOR) {
     for (int j = 0; j < M; ++j) {
       z_mean[j] = circular_mean(
           kSigmaCount, [&](int k) { return z_pts(k, j); },
@@ -621,6 +640,14 @@ void process_direction_sensor(
       add_fine_noise(s_r, extra);
     }
   }
+  SaturationAdjustment adjustment;
+  if constexpr (M == 3) {
+    if (saturated) {
+      adjustment = condition_sigma(sensor, observed, w_c, dz_pts, residual, s_r, true);
+      if (!adjustment.any())
+        return;
+    }
+  }
   Eigen::Matrix<double, M, M> innovation;
   Eigen::Matrix<double, kDim, M> gain;
   correct_srukf<M>(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual, innovation,
@@ -629,9 +656,11 @@ void process_direction_sensor(
   if (output != nullptr) {
     Eigen::Matrix<double, M, 1> post_pred;
     Eigen::Matrix<double, M, 1> post_res;
-    if (direction_measurement_fixed<M>(sensor, mount_rot, q, post_pred)) {
+    if (direction_measurement_fixed<M>(sensor, mount_rot, q, post_pred, !latent_field(sensor))) {
       post_res = observed - post_pred;
-      if (sensor.code == 4 || sensor.code == 5) {
+      if constexpr (M == 3)
+        post_res += adjustment.shift;
+      if (sensor.code == SENSOR_FINE_SUN_SENSOR || sensor.code == SENSOR_FINE_EARTH_SENSOR) {
         for (int j = 0; j < M; ++j) {
           post_res[j] = wrap_angle(post_res[j]);
         }
@@ -641,6 +670,7 @@ void process_direction_sensor(
     }
     record_measurement_diagnostics<M>(*output, row, residual, innovation,
                                       post_res, gain);
+    adjustment.mask(row, *output);
   }
 }
 
@@ -694,19 +724,16 @@ void step_impl(Q &q, Eigen::Vector3d &w, Matrix6 &p,
   SigmaDeviations dx_pts;
 
   for (const Sensor &sensor : sensors) {
-    if (!sensor.enabled || sensor.code < 0 || sensor.code > 5) {
+    if (!sensor.enabled || sensor.code < SENSOR_GYROSCOPE ||
+        sensor.code > SENSOR_FINE_EARTH_SENSOR) {
       continue;
     }
-    const Eigen::Index obs_width =
-        sensor.code == 2                            ? 4
-        : (sensor.code == 0 || sensor.code == 1)    ? 3
-        : sensor.code == 3                          ? 1
-                                                    : 2;
+    const Eigen::Index obs_width = sensor_width(sensor.code);
     if (sensor.offset < 0 || sensor.offset + obs_width > readings.size()) {
       throw std::invalid_argument("sensor reading offset is out of range");
     }
     const auto observed_seg = readings.segment(sensor.offset, obs_width);
-    if (sensor.code == 2 && (observed_seg.array() == 0.0).all()) {
+    if (sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER && (observed_seg.array() == 0.0).all()) {
       continue;
     }
     if (!observed_seg.allFinite()) {
@@ -727,33 +754,39 @@ void step_impl(Q &q, Eigen::Vector3d &w, Matrix6 &p,
     state_deviations(q_pts, w_pts, q, w, dx_pts);
 
     try {
-      if (sensor.code == 0) {
+      if (sensor.code == SENSOR_GYROSCOPE) {
         const Eigen::Vector3d observed = observed_seg;
         const Q mount_q =
             (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
-        const Eigen::Matrix3d mount = mount_q.toRotationMatrix();
+        Eigen::Matrix3d mount = mount_q.toRotationMatrix();
+        const Eigen::Matrix3d original_mount = mount;
 
-        Eigen::Matrix<double, kSigmaCount, 3> z_pts;
-        for (int k = 0; k < kSigmaCount; ++k) {
-          z_pts.row(k) =
-              (mount * w_pts.row(k).transpose() + sensor.bias).transpose();
+        // A fixed bias shifts only the mean. Rotate deviations directly.
+        const Eigen::Vector3d z_mean = mount * w + sensor.bias;
+        Eigen::Matrix<double, kSigmaCount, 3> dz_pts = dx_pts.rightCols<3>() * mount.transpose();
+        Eigen::Vector3d residual = observed - z_mean;
+        Eigen::Matrix3d s_r = sensor_noise_sqrt<3>(sensor);
+
+        SaturationAdjustment adjustment;
+        if (saturated_vector(sensor, observed)) {
+          adjustment = condition_sigma(sensor, observed, w_c, dz_pts, residual, s_r, true);
+          if (!adjustment.any())
+            continue;
+          // The Joseph update must use the retained rows of the gyro model.
+          for (int j = 0; j < 3; ++j)
+            if (!adjustment.keep[j])
+              mount.row(j).setZero();
         }
-        const Eigen::Vector3d z_mean = (w_m.transpose() * z_pts).transpose();
-        const Eigen::Matrix<double, kSigmaCount, 3> dz_pts =
-            z_pts.rowwise() - z_mean.transpose();
-        const Eigen::Vector3d residual = observed - z_mean;
-        const Eigen::Matrix3d s_r = sensor_noise_sqrt<3>(sensor);
-
         Eigen::Matrix3d innovation;
         Eigen::Matrix<double, kDim, 3> gain;
-        correct_srukf<3>(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual,
-                         innovation, gain);
+        correct_srukf<3>(q, w, s_mat, dx_pts, dz_pts, w_c, s_r, residual, innovation, gain, &mount);
         if (output != nullptr) {
-          const Eigen::Vector3d post_res = observed - (mount * w + sensor.bias);
-          record_measurement_diagnostics<3>(*output, row, residual, innovation,
-                                            post_res, gain);
+          const Eigen::Vector3d post_res =
+              observed + adjustment.shift - (original_mount * w + sensor.bias);
+          record_measurement_diagnostics<3>(*output, row, residual, innovation, post_res, gain);
+          adjustment.mask(row, *output);
         }
-      } else if (sensor.code == 2) {
+      } else if (sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER) {
         const Eigen::Vector4d observed = observed_seg;
         const Q mount_q =
             (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
@@ -783,12 +816,12 @@ void step_impl(Q &q, Eigen::Vector3d &w, Matrix6 &p,
           record_measurement_diagnostics<3>(*output, row, residual, innovation,
                                             post_res, gain);
         }
-      } else if (sensor.code == 1) {
+      } else if (sensor.code == SENSOR_MAGNETOMETER) {
         const Eigen::Vector3d observed = observed_seg;
         process_direction_sensor<3>(q, w, s_mat, sensor, observed, q_pts, dx_pts,
                                     w_m, w_c, fine_sensor_underweighting, output,
                                     row);
-      } else if (sensor.code == 3) {
+      } else if (sensor.code == SENSOR_COARSE_SUN_SENSOR) {
         const Eigen::Matrix<double, 1, 1> observed = observed_seg;
         process_direction_sensor<1>(q, w, s_mat, sensor, observed, q_pts, dx_pts,
                                     w_m, w_c, fine_sensor_underweighting, output,
@@ -837,6 +870,7 @@ State AttitudeSequentialSRUKF::predict(const State &state,
                                        const Eigen::Matrix3d &acceleration_psd,
                                        double dt, double alpha, double beta,
                                        double kappa) {
+  require_nonzero_quaternion(state.quaternion);
   if (state.covariance.rows() != COVARIANCE_SIZE ||
       state.covariance.cols() != COVARIANCE_SIZE) {
     throw std::invalid_argument("SRUKF covariance must be 6x6");
@@ -855,6 +889,7 @@ State AttitudeSequentialSRUKF::predict_dynamics(const State &state,
                                 double dt, const ProcessModel &model,
                                 const ProcessInputs &inputs, double alpha,
                                 double beta, double kappa) {
+  require_nonzero_quaternion(state.quaternion);
   if (state.covariance.rows() != COVARIANCE_SIZE ||
       state.covariance.cols() != COVARIANCE_SIZE) {
     throw std::invalid_argument("SRUKF covariance must be 6x6");
@@ -876,6 +911,7 @@ State AttitudeSequentialSRUKF::step(const State &state,
                                     double alpha, double beta, double kappa,
                                     bool fine_sensor_underweighting, bool no_reading_update,
                                     bool sun_lit) {
+  require_nonzero_quaternion(state.quaternion);
   if (state.covariance.rows() != COVARIANCE_SIZE ||
       state.covariance.cols() != COVARIANCE_SIZE) {
     throw std::invalid_argument("SRUKF covariance must be 6x6");

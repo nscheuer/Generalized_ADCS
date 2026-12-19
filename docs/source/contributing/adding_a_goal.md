@@ -14,7 +14,11 @@ Paths in the checklist start at `GenADCS/backends/`. Each backend has a
    target rate and behavior for degenerate inputs. Implement the Python
    class under `python/hardware/ADCS_subsystem/goals/`. Export it in that directory's
    `__init__.py` and `python/__init__.py`.
-2. **Register the goal.** Add a distinct integer kind and a typed record to
+2. **Register the goal.** Add a distinct integer kind to the `goals` table in
+   `tools/runtime_spec.json` at the repository root, run
+   `python tools/generate_runtime_spec.py` and commit all generated files. The
+   generated `GOAL_*` name is the only spelling of the code; compare against it,
+   never against the integer. Add a typed record to
    `shared/goal_records.py`. Reuse an existing record when its fields match.
    All three simulators accept the exact exported classes. A Python subclass
    cannot install a new reference law by overriding `reference()`. Constructors

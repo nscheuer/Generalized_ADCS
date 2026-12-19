@@ -22,6 +22,7 @@ _CONTROLLERS = (
     "BCross",
     "Lovera",
     "Wisniewski",
+    "WisniewskiPD",
     "MagSpin",
     "AttitudeController",
 )
@@ -53,6 +54,13 @@ class Stabilization(NamedTuple):
     gyro_compensation: bool
 
 
+class SlidingMode(NamedTuple):
+    kind: str
+    lambda_s: Matrix
+    lambda_q: Matrix
+    gyro_compensation: bool
+
+
 class Spin(NamedTuple):
     kind: str
     axis: Vec3
@@ -76,7 +84,7 @@ class WheelControl(NamedTuple):
     mtq_gain: float
 
 
-ControllerRecord = Inactive | Magnetic | Stabilization | Spin | WheelControl
+ControllerRecord = Inactive | Magnetic | Stabilization | SlidingMode | Spin | WheelControl
 
 
 def _registered(value: object, names: tuple[str, ...]) -> str | None:
@@ -155,7 +163,9 @@ def snapshot_controller(ctrl: Any, backend: str) -> Any:
     if kind == "Lovera":
         return laws.Lovera(ctrl.kp, ctrl.kd, ctrl.epsilon, ctrl.gyro_compensation)
     if kind == "Wisniewski":
-        return laws.Wisniewski(ctrl.kp, ctrl.kd, ctrl.gyro_compensation)
+        return laws.Wisniewski(ctrl.lambda_s, ctrl.lambda_q, ctrl.gyro_compensation)
+    if kind == "WisniewskiPD":
+        return laws.WisniewskiPD(ctrl.kp, ctrl.kd, ctrl.gyro_compensation)
     if kind == "MagSpin":
         return laws.MagSpin(
             np.array(ctrl.axis, dtype=np.float64),
@@ -194,7 +204,10 @@ def lower_controller(ctrl: Any, backend: str) -> ControllerRecord:
         return Inactive(kind)
     if isinstance(law, (laws.BDot, laws.BCross)):
         return Magnetic(kind, law.gain)
-    if isinstance(law, (laws.Lovera, laws.Wisniewski)):
+    if isinstance(law, laws.Wisniewski):
+        lambda_s, lambda_q = law.to_matrices()
+        return SlidingMode(kind, _matrix(lambda_s), _matrix(lambda_q), law.gyro_compensation)
+    if isinstance(law, (laws.Lovera, laws.WisniewskiPD)):
         epsilon = law.epsilon if isinstance(law, laws.Lovera) else None
         kp, kd = law.to_matrices()
         return Stabilization(kind, _matrix(kp), _matrix(kd), epsilon, law.gyro_compensation)

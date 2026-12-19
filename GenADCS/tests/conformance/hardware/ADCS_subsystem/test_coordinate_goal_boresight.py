@@ -1,4 +1,4 @@
-"""CoordinateGoal boresight option, checked against closed-form geometry.
+"""Coordinate and orbital boresight options checked against closed-form geometry.
 
 The reference line of sight uses the WGS84 geodetic-to-ECEF formula written
 out here and the Python backend's IAU ECEF->GCRF matrix (a separately tested
@@ -161,3 +161,108 @@ def test_invalid_boresight_raises(goals: Any, boresight: tuple[float, float, flo
     with pytest.raises(ValueError):
         goals.CoordinateGoal(LAT, LON, ALT_KM, boresight=boresight)
 
+
+@pytest.mark.parametrize("pole", [-1.0, 1.0])
+@pytest.mark.parametrize("tilt", [0.0, 1e-180, 1e-15, 1e-9, 1.4e-6, 1.43e-6, 1e-5])
+def test_constrained_boresight_near_poles(
+    goals: Any, runtime: Any, pole: float, tilt: float
+) -> None:
+    """Preserve the chosen meridian for tilts above roundoff at the antipode."""
+    # Near -Z, the axial component can round to -1 while tilt remains nonzero.
+    axis = np.array([-math.sqrt(0.75), 0.5, 0.0])
+    b = np.array([tilt * axis[1], -tilt * axis[0], pole])
+    if tilt == 0.0 or (pole < 0.0 and tilt == 1e-180):
+        mount = _R_MINUS_Z if pole < 0 else np.eye(3)
+    else:
+        # Independent axis-angle quaternion for the known mounting meridian.
+        half = 0.5 * math.atan2(tilt, pole)
+        mount = _hamilton_dcm(np.r_[math.cos(half), math.sin(half) * axis])
+
+    # At +X with velocity along +Y, the unmounted nadir rows are +Y, -Z, -X.
+    radius, speed = 6.8e6, 7640.0
+    state = np.r_[1.0, np.zeros(6), radius, 0.0, 0.0, 0.0, speed, 0.0]
+    nadir = goals.NadirGoal(boresight=b, constrain_roll=True)
+    q, w = nadir.reference(state, EPOCH_JD, runtime)
+    frame = np.array([[0.0, 1.0, 0.0], [0.0, 0.0, -1.0], [-1.0, 0.0, 0.0]])
+    np.testing.assert_allclose(_hamilton_dcm(q), mount @ frame, rtol=0, atol=2e-14)
+    np.testing.assert_allclose(w, mount @ [0.0, -speed / radius, 0.0], rtol=0, atol=1e-15)
+
+    # Ground tracking uses a separate frame construction and mounting path.
+    target = goals.CoordinateGoal(LAT, LON, ALT_KM, boresight=b, constrain_roll=True)
+    q, _ = target.reference(STATE, EPOCH_JD, runtime)
+    z = _line_of_sight()
+    y = np.cross(z, STATE[10:13])
+    y /= np.linalg.norm(y)
+    frame = np.stack((np.cross(y, z), y, z))
+    np.testing.assert_allclose(_hamilton_dcm(q), mount @ frame, rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize("goal_kind", ["nadir", "coordinate"])
+def test_roundoff_at_minus_z_keeps_the_half_turn_about_x(
+    goals: Any, runtime: Any, goal_kind: str
+) -> None:
+    """An intended half-turn about X must not change roll due to sin(pi)."""
+    if goal_kind == "nadir":
+        make_goal, args = goals.NadirGoal, ()
+    else:
+        make_goal, args = goals.CoordinateGoal, (LAT, LON, ALT_KM)
+    exact = make_goal(*args, boresight=[0.0, 0.0, -1.0], constrain_roll=True)
+    rounded = make_goal(
+        *args, boresight=[math.sin(math.pi), 0.0, math.cos(math.pi)], constrain_roll=True
+    )
+    q0, w0 = exact.reference(STATE, EPOCH_JD, runtime)
+    q, w = rounded.reference(STATE, EPOCH_JD, runtime)
+    np.testing.assert_array_equal(_hamilton_dcm(q), _hamilton_dcm(q0))
+    np.testing.assert_array_equal(w, w0)
+
+
+@pytest.mark.parametrize("offset", [-1.41e-6, -1e-9, 1e-9, 1.41e-6, 1.42e-6])
+def test_free_roll_near_opposition_keeps_the_shortest_slew(
+    goals: Any, runtime: Any, offset: float
+) -> None:
+    """The cross product still fixes the turn even when the dot rounds to -1."""
+    s, c = math.sin(offset), math.cos(offset)
+    # A target in the YZ plane rotates onto body +Z about X. At orbital
+    # position +X, nadir rotates onto the tilted boresight about -Z.
+    turn = math.copysign(math.pi - abs(offset), offset)
+    w, v = math.cos(turn / 2.0), math.sin(turn / 2.0)
+    vector = goals.VectorGoal([0.0, s, -c])
+    q, _ = vector.reference(STATE, EPOCH_JD, runtime)
+    np.testing.assert_allclose(q, [w, v, 0.0, 0.0], rtol=0, atol=1e-15)
+
+    nadir = goals.NadirGoal(boresight=[c, s, 0.0])
+    state = np.r_[1.0, np.zeros(6), 7e6, 0.0, 0.0, 0.0, 7500.0, 0.0]
+    q, _ = nadir.reference(state, EPOCH_JD, runtime)
+    np.testing.assert_allclose(q, [w, 0.0, 0.0, -v], rtol=0, atol=1e-15)
+
+
+@pytest.mark.parametrize("tilt", [0.0, math.sin(math.pi)])
+def test_free_roll_unresolved_opposition_keeps_the_fallback_axis(
+    goals: Any, runtime: Any, tilt: float
+) -> None:
+    for target, axis, expected in [
+        ([0.0, tilt, -1.0], [0, 0, 1], [0, 0, 1, 0]),
+        ([-1.0, 0.0, tilt], [1, 0, 0], [0, 0, 0, 1]),
+    ]:
+        goal = goals.VectorGoal(target, body_axis=axis)
+        q, _ = goal.reference(STATE, EPOCH_JD, runtime)
+        np.testing.assert_array_equal(q, expected)
+
+
+@pytest.mark.parametrize("offset", [1e-15, 3e-15, 1e-14, 1e-12, 1e-9, 1e-7])
+def test_free_roll_near_opposition_points_a_general_boresight_at_the_target(
+    goals: Any, runtime: Any, offset: float
+) -> None:
+    """Off the axes the cross product carries rounding along the boresight."""
+    rng = np.random.default_rng(946)
+    worst = 0.0
+    for _ in range(200):
+        boresight = rng.normal(size=3)
+        boresight /= np.linalg.norm(boresight)
+        side = np.cross(boresight, rng.normal(size=3))
+        side /= np.linalg.norm(side)
+        target = -math.cos(offset) * boresight + math.sin(offset) * side
+        goal = goals.VectorGoal(target.tolist(), body_axis=boresight.tolist())
+        q, _ = goal.reference(STATE, EPOCH_JD, runtime)
+        worst = max(worst, float(np.linalg.norm(_hamilton_dcm(q) @ target - boresight)))
+    assert worst < 1e-14

@@ -77,6 +77,12 @@ fn measurement_noise<T>(
     }
 }
 
+/// Magnetometer or accelerometer reading in sensor axes from an inertial vector.
+///
+/// attitude is the scalar-first GCRF-to-body quaternion; orientation then misalignment map body
+/// axes to sensor axes. The reading is the rotated vector, plus bias when with_bias, plus
+/// noise_cholesky @ noise_draw when with_noise, clamped per axis to +/- saturation. noise_draw
+/// holds three standard normals and is required when with_noise. Units follow the inputs.
 #[pyfunction]
 #[pyo3(signature=(vector,attitude,orientation,misalignment,bias,noise_cholesky,saturation,with_bias,with_noise,noise_draw=None))]
 fn vector_measurement(
@@ -111,6 +117,12 @@ fn vector_measurement(
     )
 }
 
+/// Gyroscope reading in sensor axes from the body angular rate.
+///
+/// angular_velocity_body is in body axes (rad/s); orientation then misalignment map body axes to
+/// sensor axes. The reading adds bias when with_bias and noise_cholesky @ noise_draw when
+/// with_noise, then clamps per axis to +/- saturation. noise_draw holds three standard normals and
+/// is required when with_noise.
 #[pyfunction]
 #[pyo3(signature=(angular_velocity_body,orientation,misalignment,bias,noise_cholesky,saturation,with_bias,with_noise,noise_draw=None))]
 fn rate_measurement(
@@ -141,6 +153,14 @@ fn rate_measurement(
     )
 }
 
+/// Earthshine reading of one photodiode: the earthshine factor times its cosine to nadir.
+///
+/// The factor is albedo (earth_radius / |position|)^2 max(r_hat . s_hat, 0): a Lambertian Earth
+/// seen as a point at the sub-satellite point (GenADCS 0.2.2; Bhanderi and Bak 2005 give the full
+/// model), zero over the night side. sun_from_earth is the Sun position from the Earth's centre and
+/// position the satellite position, both inertial (GCRF) in metres like earth_radius. attitude,
+/// orientation, misalignment, normal and sensitivity are as in scalar_sun_measurement. No bias,
+/// noise or clamp is applied.
 #[pyfunction]
 fn earthshine_measurement(
     py: Python<'_>,
@@ -166,8 +186,16 @@ fn earthshine_measurement(
         earth_radius,
     ))
 }
+/// Coarse Sun photodiode reading: sensitivity times the cosine between normal and the Sun.
+///
+/// sun_inertial is the inertial (GCRF) Sun direction of any length and attitude the scalar-first
+/// GCRF-to-body quaternion. normal is in sensor axes; orientation then misalignment map body axes
+/// to sensor axes. The cosine is floored at zero. earthshine (from earthshine_measurement) is
+/// added first, then bias when with_bias and noise_std * noise_draw when with_noise; the result
+/// is clamped to [0, saturation]. noise_draw is one standard normal, a number or a one-element
+/// array as in the Python kernel, and is required when with_noise.
 #[pyfunction]
-#[pyo3(signature=(sun_inertial,attitude,orientation,misalignment,normal,sensitivity,bias,noise_std,saturation,with_bias,with_noise,noise_draw=None))]
+#[pyo3(signature=(sun_inertial,attitude,orientation,misalignment,normal,sensitivity,bias,noise_std,saturation,with_bias,with_noise,noise_draw=None,earthshine=0.0))]
 fn scalar_sun_measurement(
     py: Python<'_>,
     sun_inertial: &PyAny,
@@ -182,9 +210,14 @@ fn scalar_sun_measurement(
     with_bias: bool,
     with_noise: bool,
     noise_draw: Option<&PyAny>,
+    earthshine: f64,
 ) -> PyResult<f64> {
-    let noise = measurement_noise(with_noise, noise_draw, "CoarseSunSensor", |x| x.extract())?;
-    Ok(k::scalar_sun_measurement(
+    let noise = measurement_noise(with_noise, noise_draw, "CoarseSunSensor", |x| {
+        arr::<1>(py, x).map(|[draw]| draw).map_err(|_| {
+            PyValueError::new_err("CoarseSunSensor noise_draw must hold one standard normal")
+        })
+    })?;
+    Ok(k::scalar_sun_measurement_with_earthshine(
         arr(py, sun_inertial)?,
         arr(py, attitude)?,
         arr(py, orientation)?,
@@ -196,9 +229,16 @@ fn scalar_sun_measurement(
         saturation,
         with_bias,
         noise,
+        earthshine,
     ))
 }
 
+/// Two angles (rad) of an inertial direction for a fine Sun or Earth sensor.
+///
+/// direction_inertial goes to sensor axes s by attitude (scalar-first, GCRF to body), then
+/// orientation and misalignment; the angles are atan2(s_x, s_z) and atan2(s_y, s_z). bias (two
+/// values, rad) is added when with_bias and noise_cholesky (2 x 2) @ noise_draw when with_noise.
+/// noise_draw holds two standard normals and is required then. No field-of-view check or clamp.
 #[pyfunction]
 #[pyo3(signature=(direction_inertial,attitude,orientation,misalignment,bias,noise_cholesky,with_bias,with_noise,noise_draw=None))]
 fn fine_direction_measurement(
@@ -234,6 +274,11 @@ fn fine_direction_measurement(
     )
 }
 
+/// GNSS reading: the inertial position and velocity stacked as six values.
+///
+/// bias (six values) is added when with_bias. When with_noise the lower triangle of the 6 x 6
+/// Cholesky factor noise_cholesky times noise_draw (six standard normals, required then) is added.
+/// Units follow the inputs (m and m/s in GenADCS).
 #[pyfunction]
 #[pyo3(signature=(position_inertial,velocity_inertial,bias,noise_cholesky,with_bias,with_noise,noise_draw=None))]
 fn gnss_measurement(
@@ -279,6 +324,11 @@ fn gnss_measurement(
     )
 }
 
+/// Star tracker reading: the scalar-first GCRF-to-sensor quaternion.
+///
+/// It is misalignment * orientation * attitude (Hamilton products, normalized), with attitude the
+/// GCRF-to-body quaternion. When with_noise, the small rotation of
+/// small_rotation_noise_quaternion_from_cholesky is applied on the left, in sensor axes.
 #[pyfunction]
 #[pyo3(signature=(attitude,orientation,misalignment,noise_cholesky,with_noise,noise_draw=None))]
 fn star_tracker_measurement(
@@ -305,6 +355,10 @@ fn star_tracker_measurement(
     )
 }
 
+/// Small-rotation noise quaternion: [1, eta / 2] normalized, scalar first.
+///
+/// eta = noise_cholesky @ noise_draw is a rotation vector in rad. noise_draw holds three standard
+/// normals and is required.
 #[pyfunction]
 #[pyo3(signature=(noise_cholesky,noise_draw=None))]
 fn small_rotation_noise_quaternion_from_cholesky(
@@ -319,6 +373,11 @@ fn small_rotation_noise_quaternion_from_cholesky(
     )
 }
 
+/// Rotation-vector residual (rad) between two scalar-first quaternions.
+///
+/// Returns 2 vec(q) for q = measured_attitude * conj(estimated_attitude), with the sign chosen so
+/// the scalar part is non-negative. The small rotation is expressed in the frame the two
+/// quaternions map into.
 #[pyfunction]
 fn star_tracker_residual(
     py: Python<'_>,
@@ -330,10 +389,18 @@ fn star_tracker_residual(
         k::star_tracker_residual(arr(py, measured_attitude)?, arr(py, estimated_attitude)?),
     )
 }
+/// Jacobian of the star tracker residual with respect to an MRP attitude error.
+///
+/// For p = delta_mrp it is 4 / (1 + |p|^2)^2 ((1 + |p|^2) I - 2 p p^T), the derivative of
+/// 2 vec(q(p)).
 #[pyfunction]
 fn star_tracker_mrp_jacobian(py: Python<'_>, delta_mrp: &PyAny) -> PyResult<PyObject> {
     out(py, k::star_tracker_mrp_jacobian(arr(py, delta_mrp)?))
 }
+/// Attitude information M^T C^-1 M (1/rad^2, body axes) of one star tracker reading.
+///
+/// M is the body-to-sensor rotation of orientation then misalignment and C = noise_covariance, the
+/// 3 x 3 sensor-axis covariance in rad^2.
 #[pyfunction]
 fn star_tracker_information(
     py: Python<'_>,
@@ -350,6 +417,12 @@ fn star_tracker_information(
         ),
     )
 }
+/// Attitude information H^T C^-1 H (body axes) of one magnetometer reading.
+///
+/// field_inertial (T, GCRF) maps to f in sensor axes. H = [f]x M and
+/// C = noise_covariance + M R field_covariance R^T M^T, where R is the rotation of attitude
+/// (scalar-first, GCRF to body) and M the body-to-sensor rotation of orientation then
+/// misalignment.
 #[pyfunction]
 fn magnetometer_information(
     py: Python<'_>,
@@ -372,6 +445,11 @@ fn magnetometer_information(
         ),
     )
 }
+/// Whether a coarse Sun sensor sees the Sun.
+///
+/// True when enabled and sun_visible, sun_inertial is nonzero and the Sun lies within
+/// fov_half_angle (rad) of normal. normal is in sensor axes and attitude is the scalar-first
+/// GCRF-to-body quaternion.
 #[pyfunction]
 fn coarse_sun_available(
     py: Python<'_>,
@@ -395,6 +473,11 @@ fn coarse_sun_available(
         sun_visible,
     ))
 }
+/// Attitude information (body axes) of one coarse Sun reading.
+///
+/// It is (sensitivity^2 / noise_variance) d d^T with d = n x s, where n is normal and s the unit
+/// Sun direction, both in body axes. Zero for a zero sun_inertial; the field of view and the cosine
+/// floor are not checked.
 #[pyfunction]
 fn coarse_sun_information(
     py: Python<'_>,
@@ -419,6 +502,10 @@ fn coarse_sun_information(
         ),
     )
 }
+/// Whether a fine Sun or Earth sensor sees direction_inertial.
+///
+/// True when enabled and visible and both angles of fine_direction_measurement are within
+/// fov_half_angles (two values, rad) in magnitude.
 #[pyfunction]
 fn fine_direction_available(
     py: Python<'_>,

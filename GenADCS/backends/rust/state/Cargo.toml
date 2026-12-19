@@ -1,5 +1,5 @@
 [package]
-name = "adcs-omni-rust-state"
+name = "genadcs-rust-state"
 version.workspace = true
 edition = "2021"
 
@@ -10,12 +10,12 @@ path = "lib.rs"
 
 [dependencies]
 pyo3 = { version = "0.20" }
-math_native = { package = "adcs-omni-rust-math", path = "../helpers/math" }
-frames_native = { package = "adcs-omni-rust-frames", path = "../helpers/math/frames" }
+math_native = { package = "genadcs-rust-math", path = "../helpers/math" }
+frames_native = { package = "genadcs-rust-frames", path = "../helpers/math/frames" }
 
 [dev-dependencies]
 pyo3 = { version = "0.20", features = ["auto-initialize"] }
-ephemeris_native = { package = "adcs-omni-rust-ephemeris", path = "../environment/ephemeris", default-features = false }
+ephemeris_native = { package = "genadcs-rust-ephemeris", path = "../environment/ephemeris", default-features = false }
 
 [features]
 python-extension = ["pyo3/extension-module"]

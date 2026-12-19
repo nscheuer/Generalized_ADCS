@@ -251,3 +251,45 @@ fn step_applies_sensors_in_list_order() {
         );
     }
 }
+
+#[test]
+fn correlated_gyro_gain_and_nis_match_the_three_axis_solution() {
+    use super::attitude_mekf;
+    use super::base::AttitudeEstimator;
+
+    let q = [1.0, 0.0, 0.0, 0.0];
+    let mut chol = [[0.0; 6]; 6];
+    chol[0][0] = 1.0;
+    chol[1][0] = 1.0;
+    chol[1][1] = 1.0;
+    chol[2][2] = 2.0;
+    let config = SensorConfig {
+        code: vec![0],
+        orientation: vec![q],
+        misalignment: vec![q],
+        bias: vec![[0.0; 6]],
+        noise_cholesky: vec![chol],
+        enabled: vec![true],
+        offsets: vec![0],
+        ..Default::default()
+    };
+    let p = std::array::from_fn(|i| std::array::from_fn(|j| if i == j { 1.0 } else { 0.0 }));
+    let psd = [[0.0; 3]; 3];
+    let mut mekf = AttitudeEstimator::new(q, [0.0; 3], p, psd, vec![]).unwrap();
+    let mut ekf = AttitudeEKF::new(q, [0.0; 3], tangent_eye7(q, 1.0), psd, vec![]).unwrap();
+    let z = [1.0, -2.0, 3.0];
+    let m = attitude_mekf::step_diagnostics(&mut mekf, 0.0, &z, &config, &[], false).unwrap();
+    let e = step_diagnostics(&mut ekf, 0.0, &z, &config, &[], false).unwrap();
+
+    // With P_rate = I, S = [[2,1,0],[1,3,0],[0,0,5]]. The rate gain is S^-1.
+    let gain = [0.6, -0.2, 0.0, -0.2, 0.4, 0.0, 0.0, 0.0, 0.2];
+    for (out, nis, rate_gain) in [(&m[..], 55, 69), (&e[..], 68, 82)] {
+        for (actual, expected) in out[rate_gain..rate_gain + 9].iter().zip(gain) {
+            assert!((actual - expected).abs() < 2e-14);
+        }
+        for (actual, expected) in out[4..7].iter().zip([1.0, -1.0, 0.6]) {
+            assert!((actual - expected).abs() < 2e-14);
+        }
+        assert!((out[nis] - 4.8).abs() < 2e-14); // z^T S^-1 z
+    }
+}

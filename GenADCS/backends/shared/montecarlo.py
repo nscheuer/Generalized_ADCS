@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from concurrent.futures import Executor, ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 import copy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, is_dataclass, replace
 import inspect
 import traceback
 from typing import Any
@@ -15,6 +15,13 @@ import numpy as np
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.constellation import one_member_thread
 from GenADCS.backends.shared.earth_constants import EARTH_MU_M3_S2
+from GenADCS.backends.shared.estimator_overrides import override_arguments, prepare_overrides
+from GenADCS.backends.shared.montecarlo_model import (
+    custom_inputs,
+    ensemble_models,
+    model_arguments,
+)
+from GenADCS.backends.shared.onboard_inputs import FleetInputs, OnboardInputs, member_inputs
 from GenADCS.backends.shared.simulationresult import MonteCarloResult, SimulationResult
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 
@@ -38,14 +45,27 @@ def _takes_one_argument(value: object) -> bool:
 def _sample(value: Any, rng: np.random.Generator) -> Any:
     """Call a sampler once per run, leaving fixed values such as goals alone."""
     if callable(value) and _takes_one_argument(value):
-        return value(rng)
+        value = value(rng)
+    # All trials and fleet members are drawn before any worker runs. A
+    # sampler may legally fill and return the same buffer on every call.
+    return value.copy() if isinstance(value, np.ndarray) else value
+
+
+def _sample_goal(value: Any, rng: np.random.Generator) -> Any:
+    """Native goals are callable but do not necessarily expose a signature."""
+    from GenADCS.backends.shared.goal_records import goal_kind
+
+    try:
+        goal_kind(value)
+    except NotImplementedError:
+        return _sample(value, rng)
     return value
 
 
 def _json_safe(value: Any) -> Any:
     """Convert NumPy scalars/arrays and simple objects into JSON-serializable values."""
     if isinstance(value, np.ndarray):
-        return value.tolist()
+        return _json_safe(value.tolist())
     if isinstance(value, (np.integer,)):
         return int(value)
     if isinstance(value, (np.floating,)):
@@ -65,12 +85,27 @@ def _json_safe(value: Any) -> Any:
 class MonteCarloConfig:
     """Per-run randomization specification for :func:`simulate_mc`.
 
+    Arrays returned by samplers are copied before the next draw. The
+    sampled estimator prior follows the subsystem estimator into every ADCS
+    mode that uses the same object. Independently constructed estimators
+    keep their own priors.
+
+    Solver timing overrides accept public and backend solver classes.
+    Adaptive tolerances and step limits retain their original values.
+    If the solver also specifies dynamics, they must agree with the
+    nominal dynamics before sampling. Each trial then uses its own draw.
+
     Every field accepts either a callable ``fn(rng: np.random.Generator) ->
     value`` that draws a randomized value for each Monte Carlo run, or a fixed
     value that is reused for every run (mirroring 0.2.2). Short aliases ``q``
     (``attitude``), ``w`` (``rate``), and ``h`` (``wheel_momentum``) are
     supported for concise setup. ``dt`` and ``tf`` override the solver time
     step and duration per run.
+
+    When a goal is drawn, the parameter log preserves its usual text in
+    ``goal``. Recognized built-in goals also provide a ``goal_details`` entry
+    with the class name, goal object's backend and configuration. Per-mode
+    draws keep the mode names as keys. Replay uses the saved run configuration.
     """
 
     # Initial attitude & angular rate
@@ -204,26 +239,54 @@ def _rebuild_geometry_model(
     return type(model)(geom)
 
 
-def _set_drawn_bias(sensor: Any, drawn: Any) -> Any:
-    """Draw an initial offset, or replace the entire model for an explicit Bias."""
-    from GenADCS.backends.python.bias.bias import Bias, as_bias_model
+def _record_bias(drawn: Any) -> Any:
+    """Keep numeric draws unchanged and snapshot a complete bias model by value."""
+    if not hasattr(drawn, "std_bias"):
+        return _json_safe(drawn)
 
-    s_copy = copy.copy(sensor)
-    width = int(np.asarray(sensor.bias).size)
-    model, _ = as_bias_model(drawn, width, type(sensor).__name__)
-    current = getattr(sensor, "bias_model", None)
-    if isinstance(current, Bias) and not isinstance(drawn, Bias):
-        # Keep drift, random walk, bounds and scale independent of this draw.
-        configured = current.copy()
-        configured.bias = model.bias.copy()
-        model = configured
-    try:
-        s_copy.bias_model = model
-    except AttributeError:
-        # Native C++/Rust sensors expose read-only bias_model properties.
-        pass
-    s_copy.bias = model.bias.item() if np.ndim(sensor.bias) == 0 else model.bias.copy()
-    return s_copy
+    def values(field: Any) -> list[float]:
+        return np.atleast_1d(np.asarray(field, dtype=float)).tolist()
+
+    return {
+        "bias": values(drawn.bias),
+        "std_bias": values(drawn.std_bias),
+        "bounds": [
+            [v if np.isfinite(v) else None for v in values(limit)] for limit in drawn.bounds
+        ],
+        "drift_rate": values(drawn.drift_rate),
+        "scale_factor_error": values(drawn.scale_factor_error),
+    }
+
+
+def _set_drawn_bias(sensor: Any, drawn: Any, index: int = 0) -> Any:
+    """Rebuild just the changed device, including read-only native sensors."""
+    from GenADCS.backends.python.bias.bias import Bias
+    from GenADCS.backends.shared.sensor_records import StarTracker, build_sensor, lower_sensor
+
+    record = lower_sensor(sensor, index)
+    # A numeric draw keeps the configured drift, diffusion, bounds and gain.
+    full = hasattr(drawn, "std_bias")
+    model = drawn if full else getattr(record, "bias_model", None)
+    offset = drawn.bias if full else drawn
+    if model is None:
+        bias = Bias(offset)
+    else:
+        bias = Bias(
+            offset,
+            model.std_bias,
+            model.bounds,
+            drift_rate=model.drift_rate,
+            scale_factor_error=model.scale_factor_error,
+        )
+    bias = bias.broadcast_to(len(record.bias), owner=type(sensor).__name__)
+    # A star tracker only stores its offset.
+    result = build_sensor(
+        type(sensor), record, bias=bias.bias if isinstance(record, StarTracker) else bias
+    )
+    for key in ("seed", "name"):
+        if hasattr(sensor, key):
+            setattr(result, key, getattr(sensor, key))
+    return result
 
 
 def _apply_mc_config(
@@ -252,9 +315,9 @@ def _apply_mc_config(
     rate_sampler = config._rate_sampler
     if att_sampler is not None or rate_sampler is not None:
         new_q = _sample(att_sampler, rng) if att_sampler is not None else attitude.orientation
-        new_w = _sample(rate_sampler, rng) if rate_sampler is not None else attitude.rates
         if att_sampler is not None:
             recorded["q"] = _json_safe(new_q)
+        new_w = _sample(rate_sampler, rng) if rate_sampler is not None else attitude.rates
         if rate_sampler is not None:
             recorded["w"] = _json_safe(new_w)
         attitude = type(attitude)(orientation=new_q, rates=new_w)
@@ -274,27 +337,43 @@ def _apply_mc_config(
         recorded["julian_date"] = float(orbit.julian_date)
     elif config.keplerian_elements is not None:
         elems = tuple(float(x) for x in _sample(config.keplerian_elements, rng))
+        recorded["keplerian_elements"] = list(elems)
         if len(elems) != 6:
-            raise ValueError("keplerian_elements sampler must return 6 elements (a, e, i, raan, argp, nu)")
-        jd = float(_sample(config.julian_date, rng)) if config.julian_date is not None else float(orbit.julian_date)
+            raise ValueError(
+                "keplerian_elements sampler must return 6 elements (a, e, i, raan, argp, nu)"
+            )
+        jd = (
+            float(_sample(config.julian_date, rng))
+            if config.julian_date is not None
+            else float(orbit.julian_date)
+        )
+        if config.julian_date is not None:
+            recorded["julian_date"] = jd
         pos, vel = _keplerian_to_cartesian(*elems, mu=mu)
         orbit = type(orbit).from_cartesian(pos, vel, julian_date=jd, ephemeris=orbit.ephemeris)
-        recorded["keplerian_elements"] = list(elems)
-        if config.julian_date is not None:
-            recorded["julian_date"] = jd
-    elif config.position is not None or config.velocity is not None or config.julian_date is not None:
+    elif (
+        config.position is not None or config.velocity is not None or config.julian_date is not None
+    ):
         pos = _sample(config.position, rng) if config.position is not None else orbit.position
-        vel = _sample(config.velocity, rng) if config.velocity is not None else orbit.velocity
-        jd = float(_sample(config.julian_date, rng)) if config.julian_date is not None else float(orbit.julian_date)
-        orbit = type(orbit).from_cartesian(pos, vel, julian_date=jd, ephemeris=orbit.ephemeris)
         if config.position is not None:
             recorded["position"] = _json_safe(pos)
+        vel = _sample(config.velocity, rng) if config.velocity is not None else orbit.velocity
         if config.velocity is not None:
             recorded["velocity"] = _json_safe(vel)
+        jd = (
+            float(_sample(config.julian_date, rng))
+            if config.julian_date is not None
+            else float(orbit.julian_date)
+        )
         if config.julian_date is not None:
             recorded["julian_date"] = jd
+        orbit = type(orbit).from_cartesian(pos, vel, julian_date=jd, ephemeris=orbit.ephemeris)
 
-    new_state = replace(state, attitude=attitude, orbit=orbit, internal=internal)
+    # Native State objects use the same constructor but are not dataclasses.
+    if is_dataclass(state):
+        new_state = replace(state, attitude=attitude, orbit=orbit, internal=internal)
+    else:
+        new_state = type(state)(attitude, orbit, internal)
 
     # --- Satellite: geometry, panels, ADCS goals/sensors/estimator ---
     new_sat = satellite
@@ -323,11 +402,17 @@ def _apply_mc_config(
     adcs = new_sat.adcs
     adcs_updates: dict[str, Any] = {}
     if config.goal is not None:
+        from GenADCS.backends.shared.simulationresult.configuration.satellite_codec import (
+            goal_summary,
+        )
+
         sm = getattr(adcs, "state_machine", None)
         if sm is None:
             raise ValueError("MCConfig.goal requires satellite.adcs.state_machine")
         if isinstance(config.goal, dict):
-            drawn_goals = {mode_name: _sample(fn, rng) for mode_name, fn in config.goal.items()}
+            drawn_goals = {
+                mode_name: _sample_goal(fn, rng) for mode_name, fn in config.goal.items()
+            }
             unknown = set(drawn_goals) - {m.name for m in sm.modes}
             if unknown:
                 raise ValueError(f"unknown ADCS mode(s) in MCConfig.goal: {sorted(unknown)}")
@@ -336,34 +421,39 @@ def _apply_mc_config(
                 for m in sm.modes
             ]
             recorded["goal"] = {k: _json_safe(v) for k, v in drawn_goals.items()}
+            details = {k: goal_summary(v) for k, v in drawn_goals.items()}
+            if any(value is not None for value in details.values()):
+                recorded["goal_details"] = _json_safe(details)
         else:
-            drawn_goal = _sample(config.goal, rng)
+            drawn_goal = _sample_goal(config.goal, rng)
             new_modes = [
-                replace(m, goal=drawn_goal) if m.name == sm.initial else m
-                for m in sm.modes
+                replace(m, goal=drawn_goal) if m.name == sm.initial else m for m in sm.modes
             ]
             recorded["goal"] = _json_safe(drawn_goal)
+            detail = goal_summary(drawn_goal)
+            if detail is not None:
+                recorded["goal_details"] = _json_safe(detail)
         adcs_updates["state_machine"] = replace(sm, modes=new_modes)
 
     if config.sensor_biases is not None:
-        sensors = list(adcs.sensors)
+        from .montecarlo_sensors import rebind_sensor_masks
+
+        new_sensors = list(adcs.sensors)
         if isinstance(config.sensor_biases, dict):
-            new_sensors = [copy.copy(s) for s in sensors]
-            rec_biases = {}
+            rec_biases: dict[str, Any] = {}
+            recorded["sensor_biases"] = rec_biases
             for idx, fn in config.sensor_biases.items():
                 b = _sample(fn, rng)
-                new_sensors[idx] = _set_drawn_bias(new_sensors[idx], b)
-                rec_biases[str(idx)] = _json_safe(b)
-            recorded["sensor_biases"] = rec_biases
+                rec_biases[str(idx)] = _record_bias(b)
+                new_sensors[idx] = _set_drawn_bias(new_sensors[idx], b, idx)
         else:
             biases = list(_sample(config.sensor_biases, rng))
-            if len(biases) != len(sensors):
-                raise ValueError(f"expected {len(sensors)} sensor biases, got {len(biases)}")
-            new_sensors = [
-                _set_drawn_bias(s, b) for s, b in zip(sensors, biases)
-            ]
-            recorded["sensor_biases"] = _json_safe(biases)
+            recorded["sensor_biases"] = [_record_bias(b) for b in biases]
+            if len(biases) != len(new_sensors):
+                raise ValueError(f"expected {len(new_sensors)} sensor biases, got {len(biases)}")
+            new_sensors = [_set_drawn_bias(s, biases[i], i) for i, s in enumerate(new_sensors)]
         adcs_updates["sensors"] = new_sensors
+        new_sat = rebind_sensor_masks(new_sat, adcs_updates)
 
     if (
         config.estimator_quaternion is not None
@@ -413,6 +503,12 @@ def _apply_mc_config(
             est_copy.covariance = ep
             recorded["estimator_covariance"] = _json_safe(ep)
         adcs_updates["estimator"] = est_copy
+        # Keep explicit references to the same filter tied to this draw.
+        # A distinct estimator, even with identical settings, owns its prior.
+        sm = adcs_updates.get("state_machine", adcs.state_machine)
+        if sm is not None and any(m.estimator is est for m in sm.modes):
+            modes = [replace(m, estimator=est_copy) if m.estimator is est else m for m in sm.modes]
+            adcs_updates["state_machine"] = replace(sm, modes=modes)
 
     if adcs_updates:
         new_sat = replace(new_sat, adcs=replace(adcs, **adcs_updates))
@@ -446,9 +542,26 @@ def _apply_mc_config(
         recorded["residual_dipole"] = _json_safe(dipole)
 
     if config.custom is not None:
-        new_sat, new_dyn, new_state = config.custom(rng, new_sat, new_dyn, new_state)
+        # The callback may edit nested devices in place. Copy all three inputs
+        # together to retain shared geometry within the run and isolate draws.
+        inputs = custom_inputs(new_sat, new_dyn, new_state)
+        new_sat, new_dyn, new_state = config.custom(rng, *inputs)
+        if new_sat is None or new_dyn is None or new_state is None:
+            raise ValueError("MCConfig.custom must return a satellite, dynamics and state")
 
     return new_sat, new_dyn, new_state, recorded
+
+
+def _parameter_rng(base_seed: int, trial: int) -> np.random.Generator:
+    """Place the high words after the original pair of low words.
+
+    SeedSequence expands integers into a variable number of 32-bit words.
+    Without fixed positions, (seed=0, trial=1) and (seed=2**32, trial=0)
+    supply the same entropy. Trailing zeros preserve the old 32-bit draws.
+    """
+    mask = 0xFFFF_FFFF
+    words = [base_seed & mask, trial & mask, base_seed >> 32, trial >> 32]
+    return np.random.default_rng(np.random.SeedSequence(words))
 
 
 def _noise_seed(base_seed: int, slot: int) -> int:
@@ -458,6 +571,57 @@ def _noise_seed(base_seed: int, slot: int) -> int:
     S satellites, so adding member offset i selects the unique slot r*S + i.
     """
     return (base_seed + slot * 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF
+
+
+def _ensemble_solver(solver: Any, nominal: Sequence[Any], retime: bool) -> Any:
+    """Validate nominal models once and prepare a solver for independent draws.
+
+    A duplicate Solver.dynamics describes the design. After validation only
+    the per-draw dynamics argument supplies models, including custom ones.
+    Native solver wrappers cannot be updated with dataclasses.replace. For
+    timing draws use the public wrappers understood by all three backends.
+    """
+    from GenADCS.backends.python.solver import AttitudeSolver, CoupledSolver, OrbitalSolver, Solver
+    from GenADCS.backends.shared.validation import _validate_solver_dynamics
+
+    for dynamics in nominal:
+        _validate_solver_dynamics(solver, dynamics)
+
+    embedded = getattr(solver, "dynamics", None)
+    redundant = embedded is not None and bool(embedded.forces or embedded.torques)
+    if not retime and not redundant:
+        return solver
+
+    def propagator(wrapper: Any) -> Any:
+        prop = wrapper.propagator
+        # Rebuild native handles so setting dt cannot leave an old native
+        # clock behind. Ordinary Python propagators retain custom settings.
+        if type(prop).__module__.startswith(("GenADCS.backends.cpp.", "GenADCS.backends.rust.")):
+            from GenADCS.backends.shared.simulationresult.configuration import codecs
+
+            return codecs.decode_propagator(codecs.encode_propagator(prop), "Python")
+        return prop
+
+    def coupled(inner: Any) -> CoupledSolver:
+        return CoupledSolver(
+            propagator(inner),
+            tf=inner.tf,
+            progress=False,
+            progress_chunk_steps=inner.progress_chunk_steps,
+        )
+
+    if hasattr(solver, "propagator"):
+        return solver if isinstance(solver, CoupledSolver) else coupled(solver)
+    if solver.coupled is not None:
+        return Solver(coupled=coupled(solver.coupled), progress=False)
+    return Solver(
+        orbital=OrbitalSolver(propagator(solver.orbital)),
+        attitude=AttitudeSolver(propagator(solver.attitude)),
+        tf=solver.tf,
+        progress=False,
+        progress_chunk_steps=solver.progress_chunk_steps,
+        ignore_thruster_force=solver.ignore_thruster_force,
+    )
 
 
 def _copy_propagator_with_dt(propagator: Any, dt: float) -> Any:
@@ -531,6 +695,10 @@ class _MCContext:
     solver: Any
     resultsformat: ResultsFormat | None
     backend: str
+    models: tuple[Any, ...]
+    is_constellation: bool
+    estimator_overrides: tuple = ()
+    onboard_inputs: FleetInputs = None
 
 
 # Process workers receive this once on startup. Concurrent callers and thread
@@ -549,6 +717,9 @@ def _mc_context(
     resultsformat: ResultsFormat | None,
     backend: str,
     is_constellation: bool,
+    models: tuple[Any, ...],
+    estimator_overrides: tuple = (),
+    onboard_inputs: FleetInputs = None,
 ) -> _MCContext:
     if backend == "Python":
         from GenADCS.backends.python.simulate import simulate as single_sim
@@ -562,7 +733,15 @@ def _mc_context(
     else:
         raise ValueError(f"unsupported backend: {backend!r}")
     return _MCContext(
-        const_sim if is_constellation else single_sim, environment, solver, resultsformat, backend
+        const_sim if is_constellation else single_sim,
+        environment,
+        solver,
+        resultsformat,
+        backend,
+        models,
+        is_constellation,
+        estimator_overrides,
+        onboard_inputs,
     )
 
 
@@ -577,6 +756,9 @@ def _exec_mc_case(case: tuple[Any, ...], context: _MCContext | None = None) -> S
         c_sat, context.environment, c_dyn, c_state,
         c_solver if c_solver is not None else context.solver,
         backend=context.backend, resultsformat=context.resultsformat, seed=c_seed,
+        onboard_inputs=context.onboard_inputs,
+        **model_arguments(context.models, c_sat, c_dyn, context.is_constellation),
+        **override_arguments(context.estimator_overrides, c_sat, context.is_constellation),
     )
 
 
@@ -640,11 +822,25 @@ def simulate_mc(
     seed: int | np.integer = 0,
     max_workers: int | None = None,
     progress: bool = False,
+    model_satellite: Any = None,
+    model_satellites: Any = None,
+    estimator_models: Any = None,
+    onboard_inputs: FleetInputs = None,
 ) -> MonteCarloResult:
     """Run ``n_runs`` randomized simulations in parallel across any backend.
 
     Supports both single-satellite (``state`` is a ``State``) and constellation
     (``state`` is a ``Sequence[State]``) Monte Carlo ensembles.
+
+    Hardware draws perturb the plant. Onboard calculations use the design
+    supplied before sampling, with nominal sensor and thruster calibration.
+    For a known calibration, pass a fixed ``model_satellite``. The explicit
+    choice ``"as_built"`` gives the controller and estimators each sampled
+    spacecraft. For fleets, ``model_satellites`` accepts one choice to
+    broadcast or one per member. State and estimator-prior draws still apply.
+    Use ``estimator_models`` as in ``simulate`` (one mapping or iterable of
+    pairs per spacecraft for a fleet). Name estimators from the design.
+    Each named model stays fixed. A pair with ``None`` uses the drawn plant.
     """
     if isinstance(n_runs, bool) or not isinstance(n_runs, int) or n_runs < 1:
         raise ValueError("n_runs must be a positive integer")
@@ -683,8 +879,30 @@ def simulate_mc(
         if isinstance(mc_config, Sequence):
             raise TypeError("mc_config sequence is only valid for constellation simulations")
 
+    if is_constellation:
+        member_inputs(onboard_inputs, n_sats)
+    elif onboard_inputs is not None and not isinstance(onboard_inputs, OnboardInputs):
+        raise TypeError("onboard_inputs must be OnboardInputs")
+
     if n_runs * n_sats > 2**64:
         raise ValueError("n_runs * n_sats must not exceed 2**64 distinct noise seeds")
+
+    if is_constellation:
+        if model_satellite is not None:
+            raise TypeError("use model_satellites for a constellation")
+        models = ensemble_models(sat_list, dyn_list, cfg_list, model_satellites)
+        overrides = prepare_overrides(sat_list, dyn_list, cfg_list, estimator_models, backend)
+    else:
+        if model_satellites is not None:
+            raise TypeError("use model_satellite for a single satellite")
+        models = ensemble_models([satellite], [dynamics], [mc_config], model_satellite)
+        overrides = prepare_overrides(
+            [satellite],
+            [dynamics],
+            [mc_config],
+            None if estimator_models is None else [estimator_models],
+            backend,
+        )
 
     # Each timing field is shared across the constellation. The first config
     # that specifies a field supplies it, even if dt and tf come from different configs.
@@ -695,6 +913,10 @@ def simulate_mc(
         )
     else:
         timing_config = mc_config
+    retime = timing_config is not None and (
+        timing_config.dt is not None or timing_config.tf is not None
+    )
+    solver = _ensemble_solver(solver, dyn_list if is_constellation else [dynamics], retime)
     base_solver = _mute_progress(solver)
 
     # Materialize deterministic per-run inputs before launching worker threads.
@@ -704,7 +926,7 @@ def simulate_mc(
     config_failures: list[tuple[int, BaseException]] = []
     for r in range(n_runs):
         r_seed = _noise_seed(base_seed, r * n_sats)
-        rng = np.random.default_rng(np.random.SeedSequence([base_seed, r]))
+        rng = _parameter_rng(base_seed, r)
         if is_constellation:
             r_sats, r_dyns, r_states = [], [], []
             r_params: dict[str, Any] = {}
@@ -723,7 +945,7 @@ def simulate_mc(
                     if sub:
                         r_params[f"sat_{i:03d}"] = sub
                 run_solver = _apply_timing(timing_config, base_solver, rng, r_params)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - record the bad draw, go on
                 config_failures.append((r, exc))
                 if sub:
                     r_params[f"sat_{i:03d}"] = sub
@@ -739,14 +961,21 @@ def simulate_mc(
                     environment=environment, recorded=rec,
                 )
                 run_solver = _apply_timing(timing_config, base_solver, rng, rec)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - record the bad draw, go on
                 config_failures.append((r, exc))
                 cases.append((None, None, None, r_seed, rec, run_solver))
                 continue
             cases.append((ns, nd, nst, r_seed, rec, run_solver))
 
     context = _mc_context(
-        environment, base_solver, resultsformat, backend, is_constellation
+        environment,
+        base_solver,
+        resultsformat,
+        backend,
+        is_constellation,
+        models,
+        overrides,
+        onboard_inputs,
     )
 
     runs: list[SimulationResult | None] = [None] * n_runs
@@ -788,7 +1017,7 @@ def simulate_mc(
             if case[0] is not None:
                 try:
                     runs[r] = _exec_mc_case(case, context)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - record the failed run, go on
                     _record_failure(r, exc)
             if progress:
                 print(f"\rMonte Carlo ({backend}): {r + 1}/{n_runs}", end="", flush=True)
@@ -802,7 +1031,7 @@ def simulate_mc(
             if cases[0][0] is not None:
                 try:
                     runs[0] = _exec_mc_case(cases[0], context)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - record the failed run, go on
                     _record_failure(0, exc)
             start_idx = 1
             if progress:
@@ -836,7 +1065,7 @@ def simulate_mc(
                         runs[idx] = fut.result()
                     except KeyboardInterrupt:
                         raise
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001 - record the failed run, go on
                         _record_failure(idx, exc)
                     completed += 1
                     if progress:
@@ -858,6 +1087,13 @@ def simulate_mc(
                     executor.shutdown()
         if progress:
             print()
+
+    # A missing satellite is also the internal marker for a failed draw.
+    # Never claim a complete replay when a worker skipped a trial.
+    failed_indices = {entry["index"] for entry in failures}
+    for idx, run in enumerate(runs):
+        if run is None and idx not in failed_indices:
+            _record_failure(idx, RuntimeError("Monte Carlo trial produced no result"))
 
     seeds = [case[3] for case in cases]
     params = [case[4] for case in cases]

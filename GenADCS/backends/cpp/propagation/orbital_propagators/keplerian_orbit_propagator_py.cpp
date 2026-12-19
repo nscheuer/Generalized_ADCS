@@ -6,7 +6,9 @@ namespace py = pybind11;
 using omni::propagation::KeplerianOrbitPropagator;
 
 void bind_keplerian_orbit_propagator(py::module_ &m) {
-  py::class_<KeplerianOrbitPropagator>(m, "KeplerianOrbitPropagator")
+  py::class_<KeplerianOrbitPropagator>(m, "KeplerianOrbitPropagator",
+                                       "Two-body Keplerian orbital propagator using universal "
+                                       "variables.")
       .def(py::init<double>(), py::arg("dt"),
       "Set the two-body orbit step dt in seconds.")
       .def_property_readonly("dt", &KeplerianOrbitPropagator::dt)

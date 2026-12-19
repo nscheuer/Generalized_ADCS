@@ -14,8 +14,8 @@ use crate::state_machine::{
 };
 
 use super::{
-    bfield_reference, field_and_rate, AntiBFieldGoal, BFieldGoal, Goal, GoalFieldModel,
-    GoalReference, MagneticFieldGoalMode, PerpBFieldGoal, DEFAULT_MU,
+    bfield_reference, AntiBFieldGoal, BFieldGoal, Goal, GoalFieldModel, GoalReference,
+    MagneticFieldGoalMode, PerpBFieldGoal, DEFAULT_MU,
 };
 
 const MU: f64 = DEFAULT_MU;
@@ -405,6 +405,19 @@ impl GoalFieldModel for LinearField {
             self.b0[2] + gr[2] + self.k[2] * dt,
         ])
     }
+
+    fn field_and_rate_inertial_tesla(
+        &self,
+        position: V3,
+        velocity: V3,
+        jd: f64,
+    ) -> Result<(V3, V3), String> {
+        let gv = self.g_times(velocity);
+        Ok((
+            self.field_inertial_tesla(position, jd)?,
+            [gv[0] + self.k[0], gv[1] + self.k[1], gv[2] + self.k[2]],
+        ))
+    }
 }
 
 #[test]
@@ -419,17 +432,10 @@ fn test_field_model_rate() {
         model.b0[1] + gr[1],
         model.b0[2] + gr[2],
     ];
-    // Central difference over +-1 s: exact for a linear field, except that the
-    // time step is the rounded Julian-date difference (about 2e-5 relative).
-    let half_dt = ((JD + 1.0 / 86400.0) - (JD - 1.0 / 86400.0)) * 86400.0 / 2.0;
-    assert!((half_dt - 1.0).abs() < 1e-4);
+    // The goals take the model's analytic rate along the velocity.
     let gv = model.g_times(v);
-    let b_dot_expected = [
-        gv[0] + model.k[0] * half_dt,
-        gv[1] + model.k[1] * half_dt,
-        gv[2] + model.k[2] * half_dt,
-    ];
-    let (b, b_dot) = field_and_rate(&model, r, v, JD, MU).unwrap();
+    let b_dot_expected = [gv[0] + model.k[0], gv[1] + model.k[1], gv[2] + model.k[2]];
+    let (b, b_dot) = model.field_and_rate_inertial_tesla(r, v, JD).unwrap();
     assert_close(b, b_expected, 1e-20);
     assert_close(b_dot, b_dot_expected, 1e-19);
 

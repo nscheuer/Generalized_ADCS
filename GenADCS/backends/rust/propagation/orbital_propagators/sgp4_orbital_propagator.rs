@@ -31,6 +31,13 @@
 //! FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 //! DEALINGS IN THE SOFTWARE.
 
+// The state crate also compiles this module without a dependency on ADCS.
+#[allow(dead_code)]
+#[path = "../../hardware/ADCS_subsystem/state_layout.rs"]
+mod state_layout;
+
+use state_layout::{BASE_SIZE, POSITION, VELOCITY};
+
 use std::f64::consts::PI;
 
 #[allow(dead_code)]
@@ -1061,22 +1068,28 @@ pub(crate) fn integrate_sgp4_from_epoch(
     record_every: usize,
     rec: &Sgp4Record,
 ) -> Result<(Vec<f64>, Vec<Vec<f64>>), String> {
-    if y.len() < 13 || !dt.is_finite() || dt <= 0.0 || !tf.is_finite() || tf < 0.0 || record_every == 0 {
+    if y.len() < BASE_SIZE
+        || !dt.is_finite()
+        || dt <= 0.0
+        || !tf.is_finite()
+        || tf < 0.0
+        || record_every == 0
+    {
         return Err("invalid SGP4 integration arguments".into());
     }
     check_sgp4(rec.init_error)?;
     let (full, rem) = split_duration(tf, dt);
     let total = full + usize::from(rem > 0.0);
     let (r, v) = sgp4_orbit_at(rec, jd, residual_s)?;
-    y[7..10].copy_from_slice(&r);
-    y[10..13].copy_from_slice(&v);
+    y[POSITION..VELOCITY].copy_from_slice(&r);
+    y[VELOCITY..BASE_SIZE].copy_from_slice(&v);
     let mut times = vec![0.0];
     let mut states = vec![y.clone()];
     for completed in 1..=total {
         let elapsed = if completed == total { tf } else { completed as f64 * dt };
         let (r, v) = sgp4_orbit_at(rec, jd, residual_s + elapsed)?;
-        y[7..10].copy_from_slice(&r);
-        y[10..13].copy_from_slice(&v);
+        y[POSITION..VELOCITY].copy_from_slice(&r);
+        y[VELOCITY..BASE_SIZE].copy_from_slice(&v);
         if completed % record_every == 0 || completed == total {
             times.push(elapsed);
             states.push(y.clone());

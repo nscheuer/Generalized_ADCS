@@ -1,16 +1,24 @@
+use crate::runtime_codes::{
+    SENSOR_COARSE_SUN_SENSOR, SENSOR_FINE_EARTH_SENSOR, SENSOR_FINE_SUN_SENSOR, SENSOR_GYROSCOPE,
+    SENSOR_MAGNETOMETER,
+};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::pyclass_init::PyClassInitializer;
 
-use super::attitude_mekf_py::parse_sensor_config;
+use super::attitude_mekf_py::{parse_sensor_config, warn_skipped};
 use super::augmented_attitude_mekf::{
-    self, to_inertia_vec6_from_matrix, AugmentedAttitudeMEKF, AugmentedMeta, PsdSpec,
-    AUGMENTED_DIAGNOSTIC_FIELDS,
+    self, to_inertia_vec6_from_matrix, AugmentedAttitudeMEKF, AugmentedMeta, AugmentedRuntimeState,
+    PsdSpec, AUGMENTED_DIAGNOSTIC_FIELDS,
 };
+use super::augmented_process::AugmentedProcess;
 use super::base::{AttitudeEstimator, Mat3, DIAGNOSTIC_FIELDS};
+use super::base_py::quaternion;
 use super::base_py::PyAttitudeEstimator;
 use super::handoff::AugmentedEstimateHandoff;
 use super::handoff_py;
+use super::process_model::{ProcessInputs, ProcessModel, ENVIRONMENT_SIZE};
+use super::{attitude_ekf, attitude_mekf, attitude_sequential_srukf, attitude_sequential_ukf};
 
 pub(crate) fn vector<const N: usize>(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<[f64; N]> {
     let arr = py
@@ -140,6 +148,20 @@ pub(crate) fn out(py: Python<'_>, value: impl IntoPy<PyObject>) -> PyResult<PyOb
         .into())
 }
 
+/// Multiplicative extended Kalman filter with optional augmented states for sensor biases, inertia,
+/// residual magnetic dipole and external torque.
+///
+/// Create the filter. quaternion is the scalar-first Hamilton quaternion (w, x, y, z) from GCRF to
+/// body axes, rate the body angular velocity in body axes (rad/s) and covariance the N x N error
+/// covariance: attitude error (rad^2), rate error ((rad/s)^2), then the enabled blocks in the order
+/// sensor biases, inertia (Jxx, Jyy, Jzz, Jxy, Jxz, Jyz in kg m^2), residual dipole (A m^2, body
+/// axes) and external torque (N m, body axes). acceleration_psd is the white angular-acceleration
+/// spectral density in rad^2/s^3; each block has an estimate switch, an initial value and a
+/// random-walk spectral density in its squared unit per second. record names the diagnostic fields
+/// to record. propagation, inertia, disturbance_torques and control_noise set the process model as
+/// in AttitudeEstimator.
+///
+#[doc = super::base_py::saturation_help!()]
 #[pyclass(name = "AugmentedAttitudeMEKF", extends = PyAttitudeEstimator)]
 pub struct PyAugmentedAttitudeMEKF {
     pub(crate) inner: AugmentedAttitudeMEKF,
@@ -212,6 +234,8 @@ impl PyAugmentedAttitudeMEKF {
         inertia=None,
         disturbance_torques=None,
         control_noise=None,
+        saturation_policy="discard",
+        saturation_inflation=None,
         record=None
     ))]
     fn new(
@@ -235,6 +259,8 @@ impl PyAugmentedAttitudeMEKF {
         inertia: Option<&PyAny>,
         disturbance_torques: Option<&PyAny>,
         control_noise: Option<&PyAny>,
+        saturation_policy: &str,
+        saturation_inflation: Option<f64>,
         record: Option<&PyAny>,
     ) -> PyResult<(Self, PyAttitudeEstimator)> {
         let q = vector(py, quaternion, "quaternion")?;
@@ -261,9 +287,12 @@ impl PyAugmentedAttitudeMEKF {
             _ => None,
         };
         let t_psd = parse_psd_spec(py, external_torque_psd)?;
-        let options = super::base_py::propagation_options(
+        let mut options = super::base_py::propagation_options(
             py, propagation, inertia, disturbance_torques, control_noise,
         )?;
+        options.saturation =
+            super::process_model::SaturationSettings::new(saturation_policy, saturation_inflation)
+                .map_err(PyValueError::new_err)?;
         if options.propagation == super::process_model::Propagation::ConstantRate
             && (estimate_inertia || estimate_residual_dipole || estimate_external_torque)
         {
@@ -419,6 +448,8 @@ impl PyAugmentedAttitudeMEKF {
         }
     }
 
+    /// Return (quaternion, rate, covariance, acceleration_psd) of the configured initial estimate,
+    /// with the N x N covariance, for one simulation run.
     fn prepare(&self, py: Python<'_>) -> PyResult<PyObject> {
         let values = [
             out(py, self.inner.quaternion.to_vec())?,
@@ -429,6 +460,11 @@ impl PyAugmentedAttitudeMEKF {
         Ok(pyo3::types::PyTuple::new(py, values).into())
     }
 
+    /// Return (aug_state, aug_psd, aug_meta, sensor_bias_map, nominal_inertia) for the given sensor
+    /// list. aug_state holds the initial augmented states and aug_psd their random-walk spectral
+    /// densities, aug_meta the layout of the blocks and sensor_bias_map the first bias state and
+    /// bias width of each sensor (-1 without bias states). nominal_inertia in kg m^2 is the inertia
+    /// of the estimator if set, else satellite_inertia, else the identity.
     #[pyo3(signature=(sensors=None, satellite_inertia=None))]
     fn build_augmented_config(
         &self,
@@ -511,9 +547,9 @@ pub(crate) fn parse_bias_map(
             continue;
         }
         let expected = match *code {
-            0 | 1 => 3,
-            3 => 1,
-            4 | 5 => 2,
+            SENSOR_GYROSCOPE | SENSOR_MAGNETOMETER => 3,
+            SENSOR_COARSE_SUN_SENSOR => 1,
+            SENSOR_FINE_SUN_SENSOR | SENSOR_FINE_EARTH_SENSOR => 2,
             _ => 0,
         };
         if expected == 0 || width != expected || offset < 0 || offset > n_bias as isize - width {
@@ -595,6 +631,13 @@ pub(crate) fn flat_matrix(py: Python<'_>, value: &PyAny, label: &str) -> PyResul
     Ok((flat, n))
 }
 
+/// Propagate an augmented MEKF state over dt seconds and return (q, w, aug_state, p). q is the
+/// scalar-first quaternion from GCRF to body axes, w the body rate in body axes (rad/s), aug_state
+/// the augmented states with random-walk spectral densities aug_psd and layout aug_meta, and p the
+/// covariance of the attitude error, the rate error and aug_state. The rate follows the rigid-body
+/// equations with nominal_inertia (kg m^2), applied_torque (N m, body axes), wheel_momentum (N m s,
+/// body axes) and the inertial magnetic field mag_field_i (tesla) when inertia, residual dipole or
+/// external torque is estimated; otherwise it is held constant.
 #[pyfunction]
 fn predict_augmented(
     py: Python<'_>,
@@ -611,7 +654,7 @@ fn predict_augmented(
     mag_field_i: &PyAny,
     dt: f64,
 ) -> PyResult<PyObject> {
-    let q_v = vector::<4>(py, q, "q")?;
+    let q_v = quaternion(py, q)?;
     let w_v = vector::<3>(py, w, "w")?;
     let aug_v = dyn_vector(py, aug_state, "aug_state")?;
     let (p_flat, n_total) = flat_matrix(py, p, "p")?;
@@ -638,6 +681,10 @@ fn predict_augmented(
     Ok(pyo3::types::PyTuple::new(py, tuple).into())
 }
 
+/// Apply one Kalman correction to an augmented MEKF state and return (q, w, aug_state, p). residual
+/// is the measurement residual, h its Jacobian with respect to the attitude error, the rate error
+/// and aug_state, and r_cov the measurement noise covariance. The update uses the Joseph form and
+/// resets the attitude error into q.
 #[pyfunction]
 fn correct_augmented(
     py: Python<'_>,
@@ -649,7 +696,7 @@ fn correct_augmented(
     h: &PyAny,
     r_cov: &PyAny,
 ) -> PyResult<PyObject> {
-    let q_v = vector::<4>(py, q, "q")?;
+    let q_v = quaternion(py, q)?;
     let w_v = vector::<3>(py, w, "w")?;
     let aug_v = dyn_vector(py, aug_state, "aug_state")?;
     let (p_flat, n_total) = flat_matrix(py, p, "p")?;
@@ -683,6 +730,13 @@ fn correct_augmented(
     Ok(pyo3::types::PyTuple::new(py, tuple).into())
 }
 
+/// Predict an augmented MEKF state over dt seconds as predict_augmented, then apply each valid
+/// reading in sensor order, and return (q, w, aug_state, p). sensor_bias_map gives the first bias
+/// state and bias width of each sensor, readings is the flat reading vector, sensor_config the
+/// sensor configuration arrays of the Python backend and references an array of shape (3, 3) whose
+/// rows are the inertial magnetic field (tesla), the vector to the Sun and the vector to the Earth
+/// centre. A fourth row, as attitude_references of the Python backend returns, is accepted and not
+/// read.
 #[pyfunction]
 #[pyo3(signature=(q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config, references=None))]
 fn step_augmented(
@@ -703,7 +757,7 @@ fn step_augmented(
     sensor_config: &PyAny,
     references: Option<&PyAny>,
 ) -> PyResult<PyObject> {
-    let q_v = vector::<4>(py, q, "q")?;
+    let q_v = quaternion(py, q)?;
     let w_v = vector::<3>(py, w, "w")?;
     let aug_v = dyn_vector(py, aug_state, "aug_state")?;
     let (p_flat, n_total) = flat_matrix(py, p, "p")?;
@@ -726,6 +780,7 @@ fn step_augmented(
         &reading, &cfg,
     )
     .map_err(PyValueError::new_err)?;
+    warn_skipped(py, &cfg)?;
 
     let p_rows: Vec<Vec<f64>> = pn.chunks(n_total).map(|c| c.to_vec()).collect();
     let tuple = [
@@ -737,10 +792,437 @@ fn step_augmented(
     Ok(pyo3::types::PyTuple::new(py, tuple).into())
 }
 
+/// Rows of an `(n, 3)` array.
+fn rows3(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<Vec<[f64; 3]>> {
+    let rows: Vec<Vec<f64>> = py
+        .import("numpy")?
+        .call_method1("asarray", (value, "float64"))?
+        .call_method1("reshape", (-1, 3))?
+        .call_method0("tolist")?
+        .extract()?;
+    rows.into_iter()
+        .map(|row| {
+            row.try_into()
+                .map_err(|_| PyValueError::new_err(format!("{label} must have shape (n, 3)")))
+        })
+        .collect()
+}
+
+fn meta_of(py: Python<'_>, value: &PyAny, n: usize) -> PyResult<AugmentedMeta> {
+    parse_meta(py, value, n, 6 + n, n)
+}
+
+/// Angular acceleration of the standalone augmented prediction.
+#[pyfunction]
+fn omega_dot(
+    py: Python<'_>,
+    q: &PyAny,
+    w: &PyAny,
+    aug_state: &PyAny,
+    aug_meta: &PyAny,
+    nominal_inertia: &PyAny,
+    applied_torque: &PyAny,
+    wheel_momentum: &PyAny,
+    mag_field_i: &PyAny,
+) -> PyResult<PyObject> {
+    let state = dyn_vector(py, aug_state, "aug_state")?;
+    let value = augmented_attitude_mekf::omega_dot(
+        vector::<4>(py, q, "q")?,
+        vector::<3>(py, w, "w")?,
+        &state,
+        &meta_of(py, aug_meta, state.len())?,
+        matrix::<3, 3>(py, nominal_inertia, "nominal_inertia")?,
+        vector::<3>(py, applied_torque, "applied_torque")?,
+        vector::<3>(py, wheel_momentum, "wheel_momentum")?,
+        vector::<3>(py, mag_field_i, "mag_field_i")?,
+    )
+    .map_err(PyValueError::new_err)?;
+    out(py, value.to_vec())
+}
+
+/// `d omega_dot / d [dtheta, w, aug_state]`, 3 x (6 + n).
+#[pyfunction]
+fn omega_dot_jacobian(
+    py: Python<'_>,
+    q: &PyAny,
+    w: &PyAny,
+    aug_state: &PyAny,
+    aug_meta: &PyAny,
+    nominal_inertia: &PyAny,
+    applied_torque: &PyAny,
+    wheel_momentum: &PyAny,
+    mag_field_i: &PyAny,
+) -> PyResult<PyObject> {
+    let state = dyn_vector(py, aug_state, "aug_state")?;
+    let jacobian = augmented_attitude_mekf::omega_dot_jacobian(
+        vector::<4>(py, q, "q")?,
+        vector::<3>(py, w, "w")?,
+        &state,
+        &meta_of(py, aug_meta, state.len())?,
+        matrix::<3, 3>(py, nominal_inertia, "nominal_inertia")?,
+        vector::<3>(py, applied_torque, "applied_torque")?,
+        vector::<3>(py, wheel_momentum, "wheel_momentum")?,
+        vector::<3>(py, mag_field_i, "mag_field_i")?,
+    )
+    .map_err(PyValueError::new_err)?;
+    let cols = 6 + state.len();
+    out(
+        py,
+        jacobian
+            .chunks(cols)
+            .map(|c| c.to_vec())
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// The simulation's process model at the step start with the augmented
+/// parameters `state`: (angular acceleration, its Jacobian
+/// `[d/d dtheta, d/d w, d/d state]`, 3 x (6 + n)).
+#[pyfunction]
+fn process_rate(
+    py: Python<'_>,
+    flags: u32,
+    inertia: &PyAny,
+    wheel_axes: &PyAny,
+    wheel_inertias: &PyAny,
+    mtq_axes: &PyAny,
+    normals: &PyAny,
+    arms: &PyAny,
+    areas: &PyAny,
+    drag_coefficients: &PyAny,
+    optical_coefficients: &PyAny,
+    dipole: &PyAny,
+    mu: f64,
+    commands: &PyAny,
+    momentum: &PyAny,
+    start: &PyAny,
+    end: &PyAny,
+    meta: &PyAny,
+    q: &PyAny,
+    w: &PyAny,
+    state: &PyAny,
+) -> PyResult<PyObject> {
+    let wheel_axes = rows3(py, wheel_axes, "wheel_axes")?;
+    let mtq_axes = rows3(py, mtq_axes, "mtq_axes")?;
+    let noise = vec![0.0; wheel_axes.len() + mtq_axes.len()];
+    let model = ProcessModel::new(
+        flags,
+        matrix::<3, 3>(py, inertia, "inertia")?,
+        wheel_axes,
+        dyn_vector(py, wheel_inertias, "wheel_inertias")?,
+        mtq_axes,
+        &noise,
+        rows3(py, normals, "normals")?,
+        rows3(py, arms, "arms")?,
+        dyn_vector(py, areas, "areas")?,
+        dyn_vector(py, drag_coefficients, "drag_coefficients")?,
+        rows3(py, optical_coefficients, "optical_coefficients")?,
+        vector::<3>(py, dipole, "dipole")?,
+        mu,
+    )
+    .map_err(PyValueError::new_err)?;
+    let inputs = ProcessInputs {
+        commands: dyn_vector(py, commands, "commands")?,
+        momentum: dyn_vector(py, momentum, "momentum")?,
+        start: vector::<ENVIRONMENT_SIZE>(py, start, "start")?,
+        end: vector::<ENVIRONMENT_SIZE>(py, end, "end")?,
+    };
+    let state = dyn_vector(py, state, "state")?;
+    let (q, w) = (vector::<4>(py, q, "q")?, vector::<3>(py, w, "w")?);
+    let mut process = AugmentedProcess::new(&model, inputs, meta_of(py, meta, state.len())?);
+    let rate = process
+        .acceleration(q, w, &state)
+        .map_err(PyValueError::new_err)?;
+    let columns = process
+        .parameter_jacobian(q, w, &state)
+        .map_err(PyValueError::new_err)?;
+    let (f, _) = process
+        .error_jacobians(q, w)
+        .map_err(PyValueError::new_err)?;
+    let n = state.len();
+    let jacobian: Vec<Vec<f64>> = (0..3)
+        .map(|i| {
+            let mut row = f[i + 3].to_vec();
+            row.extend_from_slice(&columns[i * n..(i + 1) * n]);
+            row
+        })
+        .collect();
+    let tuple = [out(py, rate.to_vec())?, out(py, jacobian)?];
+    Ok(pyo3::types::PyTuple::new(py, tuple).into())
+}
+
+/// Rows of a row-major `rows x cols` buffer (`rows` empty rows when `cols` is 0).
+fn rows_of(data: &[f64], rows: usize, cols: usize) -> Vec<Vec<f64>> {
+    if cols == 0 {
+        return vec![Vec::new(); rows];
+    }
+    data.chunks(cols).map(<[f64]>::to_vec).collect()
+}
+
+/// Test support for the exact RK4 transition (issue #882, part 4). `kind`:
+/// "propagate" -> (q+, w+) of `propagate` with the parameters `state`
+/// substituted and `steps` substeps (0: from w); "transition" -> (q+, w+,
+/// Phi, Gamma, parameter columns) of `error_transition`; "ekf_transition"
+/// -> (q+, w+, F, Gamma) of the EKF's dynamics transition; "predict_mekf",
+/// "predict_ekf", "predict_augmented" -> (q+, w+, P+) of the filters'
+/// dynamics predictions with covariance `p`; "predict_ukf", "predict_srukf",
+/// "predict_batched_ukf", "predict_augmented_ukf", "predict_augmented_srukf"
+/// -> the same of the unscented filters (default alpha, beta, kappa; the
+/// batched UKF predicts with the sequential UKF's prediction).
+#[pyfunction]
+#[pyo3(signature = (
+    kind, flags, inertia, wheel_axes, wheel_inertias, mtq_axes, normals, arms, areas,
+    drag_coefficients, optical_coefficients, dipole, mu, commands, momentum, start, end, meta,
+    q, w, state, dt, steps=0, control_noise=None, p=None, acceleration_psd=None, aug_psd=None
+))]
+fn process_jacobians(
+    py: Python<'_>,
+    kind: &str,
+    flags: u32,
+    inertia: &PyAny,
+    wheel_axes: &PyAny,
+    wheel_inertias: &PyAny,
+    mtq_axes: &PyAny,
+    normals: &PyAny,
+    arms: &PyAny,
+    areas: &PyAny,
+    drag_coefficients: &PyAny,
+    optical_coefficients: &PyAny,
+    dipole: &PyAny,
+    mu: f64,
+    commands: &PyAny,
+    momentum: &PyAny,
+    start: &PyAny,
+    end: &PyAny,
+    meta: &PyAny,
+    q: &PyAny,
+    w: &PyAny,
+    state: &PyAny,
+    dt: f64,
+    steps: usize,
+    control_noise: Option<&PyAny>,
+    p: Option<&PyAny>,
+    acceleration_psd: Option<&PyAny>,
+    aug_psd: Option<&PyAny>,
+) -> PyResult<PyObject> {
+    let err = |e: &'static str| PyValueError::new_err(e);
+    let wheel_axes = rows3(py, wheel_axes, "wheel_axes")?;
+    let mtq_axes = rows3(py, mtq_axes, "mtq_axes")?;
+    let noise = match control_noise {
+        Some(value) => dyn_vector(py, value, "control_noise")?,
+        None => vec![0.0; wheel_axes.len() + mtq_axes.len()],
+    };
+    let model = ProcessModel::new(
+        flags,
+        matrix::<3, 3>(py, inertia, "inertia")?,
+        wheel_axes,
+        dyn_vector(py, wheel_inertias, "wheel_inertias")?,
+        mtq_axes,
+        &noise,
+        rows3(py, normals, "normals")?,
+        rows3(py, arms, "arms")?,
+        dyn_vector(py, areas, "areas")?,
+        dyn_vector(py, drag_coefficients, "drag_coefficients")?,
+        rows3(py, optical_coefficients, "optical_coefficients")?,
+        vector::<3>(py, dipole, "dipole")?,
+        mu,
+    )
+    .map_err(err)?;
+    let inputs = ProcessInputs {
+        commands: dyn_vector(py, commands, "commands")?,
+        momentum: dyn_vector(py, momentum, "momentum")?,
+        start: vector::<ENVIRONMENT_SIZE>(py, start, "start")?,
+        end: vector::<ENVIRONMENT_SIZE>(py, end, "end")?,
+    };
+    let state = dyn_vector(py, state, "state")?;
+    let n = state.len();
+    let (q, w) = (vector::<4>(py, q, "q")?, vector::<3>(py, w, "w")?);
+    let psd = match acceleration_psd {
+        Some(value) => matrix::<3, 3>(py, value, "acceleration_psd")?,
+        None => [[0.0; 3]; 3],
+    };
+    let mut process = AugmentedProcess::new(&model, inputs, meta_of(py, meta, n)?);
+    match kind {
+        "propagate" => {
+            let (qn, wn) = process
+                .propagate_with(q, w, &state, dt, steps)
+                .map_err(err)?;
+            let values = [out(py, qn.to_vec())?, out(py, wn.to_vec())?];
+            return Ok(pyo3::types::PyTuple::new(py, values).into());
+        }
+        "transition" => {
+            let t = process.transition(q, w, &state, dt).map_err(err)?;
+            let values = [
+                out(py, t.quaternion.to_vec())?,
+                out(py, t.rate.to_vec())?,
+                out(py, t.phi.to_vec())?,
+                out(py, rows_of(&t.gamma, 6, noise.len()))?,
+                out(py, rows_of(&t.parameters, 6, n))?,
+            ];
+            return Ok(pyo3::types::PyTuple::new(py, values).into());
+        }
+        _ => {}
+    }
+    process.acceleration(q, w, &state).map_err(err)?;
+    let (local, interval) = process.substituted();
+    if kind == "ekf_transition" {
+        let (qn, wn, f, gamma) =
+            attitude_ekf::dynamics_transition(q, w, local, interval, dt).map_err(err)?;
+        let values = [
+            out(py, qn.to_vec())?,
+            out(py, wn.to_vec())?,
+            out(py, f.to_vec())?,
+            out(py, rows_of(&gamma, 7, noise.len()))?,
+        ];
+        return Ok(pyo3::types::PyTuple::new(py, values).into());
+    }
+    let p = p.ok_or_else(|| PyValueError::new_err("the predictions need a covariance p"))?;
+    let (qn, wn, rows) = match kind {
+        "predict_mekf" => {
+            let (qn, wn, next) = attitude_mekf::predict_dynamics(
+                q,
+                w,
+                matrix::<6, 6>(py, p, "p")?,
+                psd,
+                dt,
+                local,
+                interval,
+            )
+            .map_err(err)?;
+            (qn, wn, next.iter().map(|r| r.to_vec()).collect::<Vec<_>>())
+        }
+        "predict_ekf" => {
+            let (qn, wn, next) = attitude_ekf::predict_dynamics(
+                q,
+                w,
+                matrix::<7, 7>(py, p, "p")?,
+                psd,
+                dt,
+                local,
+                interval,
+            )
+            .map_err(err)?;
+            (qn, wn, next.iter().map(|r| r.to_vec()).collect::<Vec<_>>())
+        }
+        "predict_ukf" | "predict_batched_ukf" => {
+            let (qn, wn, next) = attitude_sequential_ukf::predict_with(
+                q,
+                w,
+                matrix::<6, 6>(py, p, "p")?,
+                psd,
+                dt,
+                1.0,
+                2.0,
+                0.0,
+                Some((local, interval)),
+            )
+            .map_err(err)?;
+            (qn, wn, next.iter().map(|r| r.to_vec()).collect::<Vec<_>>())
+        }
+        "predict_srukf" => {
+            let (qn, wn, next) = attitude_sequential_srukf::predict_dynamics(
+                q,
+                w,
+                matrix::<6, 6>(py, p, "p")?,
+                psd,
+                dt,
+                1.0,
+                2.0,
+                0.0,
+                local,
+                interval,
+            )
+            .map_err(err)?;
+            (qn, wn, next.iter().map(|r| r.to_vec()).collect::<Vec<_>>())
+        }
+        "predict_augmented" | "predict_augmented_ukf" | "predict_augmented_srukf" => {
+            let size = 6 + n;
+            let (covariance, columns) = flat_matrix(py, p, "p")?;
+            if columns != size || covariance.len() != size * size {
+                return Err(PyValueError::new_err("p must have shape (6 + n, 6 + n)"));
+            }
+            let walk = match aug_psd {
+                Some(value) => dyn_vector(py, value, "aug_psd")?,
+                None => vec![0.0; n],
+            };
+            let mut runtime = AugmentedRuntimeState {
+                quaternion: q,
+                rate: w,
+                aug_state: state.clone(),
+                covariance,
+                n_total: size,
+                acceleration_psd: psd,
+                aug_psd: walk,
+                aug_meta: meta_of(py, meta, n)?,
+                sensor_bias_map: Vec::new(),
+                nominal_inertia: matrix::<3, 3>(py, inertia, "inertia")?,
+            };
+            if kind == "predict_augmented" {
+                process.predict_mekf(&mut runtime, dt).map_err(err)?;
+            } else {
+                // The augmented filters' default kappa is 3 - (6 + n).
+                let tuning = [1.0, 2.0, 3.0 - size as f64];
+                process
+                    .predict_ukf(&mut runtime, dt, tuning, kind == "predict_augmented_srukf")
+                    .map_err(err)?;
+            }
+            (
+                runtime.quaternion,
+                runtime.rate,
+                rows_of(&runtime.covariance, size, size),
+            )
+        }
+        _ => return Err(PyValueError::new_err("unknown kind")),
+    };
+    let values = [out(py, qn.to_vec())?, out(py, wn.to_vec())?, out(py, rows)?];
+    Ok(pyo3::types::PyTuple::new(py, values).into())
+}
+
+/// The standalone augmented prediction's exact RK4 step: (q+, w+, the
+/// error-state rows `[d/d dtheta, d/d w, d/d aug_state]`, 6 x (6 + n)).
+#[pyfunction]
+fn standalone_transition(
+    py: Python<'_>,
+    q: &PyAny,
+    w: &PyAny,
+    aug_state: &PyAny,
+    aug_meta: &PyAny,
+    nominal_inertia: &PyAny,
+    applied_torque: &PyAny,
+    wheel_momentum: &PyAny,
+    mag_field_i: &PyAny,
+    dt: f64,
+) -> PyResult<PyObject> {
+    let state = dyn_vector(py, aug_state, "aug_state")?;
+    let (qn, wn, rows) = augmented_attitude_mekf::rk4_transition_state(
+        vector::<4>(py, q, "q")?,
+        vector::<3>(py, w, "w")?,
+        &state,
+        &meta_of(py, aug_meta, state.len())?,
+        matrix::<3, 3>(py, nominal_inertia, "nominal_inertia")?,
+        vector::<3>(py, applied_torque, "applied_torque")?,
+        vector::<3>(py, wheel_momentum, "wheel_momentum")?,
+        vector::<3>(py, mag_field_i, "mag_field_i")?,
+        dt,
+    )
+    .map_err(PyValueError::new_err)?;
+    let values = [
+        out(py, qn.to_vec())?,
+        out(py, wn.to_vec())?,
+        out(py, rows_of(&rows, 6, 6 + state.len()))?,
+    ];
+    Ok(pyo3::types::PyTuple::new(py, values).into())
+}
+
 pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_class::<PyAugmentedAttitudeMEKF>()?;
     module.add_function(wrap_pyfunction!(predict_augmented, module)?)?;
     module.add_function(wrap_pyfunction!(correct_augmented, module)?)?;
     module.add_function(wrap_pyfunction!(step_augmented, module)?)?;
+    module.add_function(wrap_pyfunction!(omega_dot, module)?)?;
+    module.add_function(wrap_pyfunction!(omega_dot_jacobian, module)?)?;
+    module.add_function(wrap_pyfunction!(process_rate, module)?)?;
+    module.add_function(wrap_pyfunction!(process_jacobians, module)?)?;
+    module.add_function(wrap_pyfunction!(standalone_transition, module)?)?;
     Ok(())
 }

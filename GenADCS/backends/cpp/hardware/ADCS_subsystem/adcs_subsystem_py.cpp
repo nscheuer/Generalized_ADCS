@@ -111,11 +111,11 @@ bool same(const py::object &left, const py::object &right) {
 } // namespace
 
 void bind_adcs_subsystem(py::module_ &module) {
-  py::class_<BoundADCSSubsystem>(module, "ADCSSubsystem")
-      .def(py::init([](py::object wheels, py::object torquers,
-                       py::object thrusters, py::object sensors, py::object N,
-                       py::object estimator, py::object state_machine,
-                       py::object controller, py::object orbit_estimator,
+  py::class_<BoundADCSSubsystem>(module, "ADCSSubsystem",
+                                 "Sensors, actuators, estimators and controller of one spacecraft.")
+      .def(py::init([](py::object wheels, py::object torquers, py::object thrusters,
+                       py::object sensors, py::object N, py::object estimator,
+                       py::object state_machine, py::object controller, py::object orbit_estimator,
                        bool use_estimated_orbit) {
              if (py::isinstance<py::bool_>(N) || !py::isinstance<py::int_>(N) ||
                  N.cast<int>() < 1) {
@@ -150,7 +150,13 @@ void bind_adcs_subsystem(py::module_ &module) {
            py::arg("state_machine") = py::none(),
            py::arg("controller") = py::none(),
            py::arg("orbit_estimator") = py::none(),
-           py::arg("use_estimated_orbit") = true)
+           py::arg("use_estimated_orbit") = true,
+           "Create the subsystem from sequences of reaction wheels, magnetorquers, thrusters and "
+           "sensors; their order sets the order of the readings and commands. N is the number of "
+           "solver steps between ADCS ticks (a positive integer). estimator and controller are "
+           "the subsystem defaults, and state_machine can select others by mode. orbit_estimator "
+           "requires a GNSS sensor; with use_estimated_orbit true (default), attitude references "
+           "use its orbit estimate.")
       .def_property(
           "sensors", [](BoundADCSSubsystem &self) { return self.sensors; },
           [](BoundADCSSubsystem &self, py::object value) {
@@ -186,10 +192,12 @@ void bind_adcs_subsystem(py::module_ &module) {
             }
             self.native.N = n.cast<int>();
           })
-      .def("every_step",
-           [](const BoundADCSSubsystem &self, std::uint64_t tick) {
-             return self.native.every_step(tick);
-           })
+      .def(
+          "every_step",
+          [](const BoundADCSSubsystem &self, std::uint64_t tick) {
+            return self.native.every_step(tick);
+          },
+          py::arg("tick"), "Return True when tick is an ADCS tick, that is a multiple of N.")
       .def_property(
           "reaction_wheels",
           [](BoundADCSSubsystem &self) { return self.reaction_wheels; },

@@ -100,7 +100,7 @@ its own final state. The GenADCS 2.x position error in this run is about
     </td>
     <td valign="top">
       <b>Design attitude controllers</b><br>
-      B-dot and B-cross detumbling, Lovera, Wisniewski and MagSpin magnetic control, and a modular controller with MRP feedback linearization or quaternion PD, L2, L∞, LP or QP allocation and optional Hogan–Schaub momentum management.<br>
+      B-dot and B-cross detumbling, Lovera, Wisniewski (sliding mode), WisniewskiPD and MagSpin magnetic control, and a modular controller with MRP feedback linearization or quaternion PD, L2, L∞, LP or QP allocation and optional Hogan–Schaub momentum management.<br>
       <a href="docs/source/backends/hardware/goals.md">Goals</a> include nadir, zenith, along-track, cross-track, velocity, Sun, parallel, antiparallel or perpendicular magnetic field, ground coordinates with or without forward motion compensation, one or two vectors, quaternion, angular rate and no goal.<br>
       <a href="https://nscheuer.github.io/Generalized_ADCS/backends/hardware/controllers/index.html">Controllers API</a> · <a href="GenADCS/examples/hardware/ADCS_subsystem/controllers/example_4rw_linf_desat.py">Example</a>
     </td>
@@ -145,13 +145,13 @@ its own final state. The GenADCS 2.x position error in this run is about
 | **Estimators** | EKF, MEKF, sequential UKF, sequential square-root UKF, batched UKF, augmented MEKF, UKF and square-root UKF, TRIAD, QUEST, REQUEST, orbit EKF and GNSS orbit fix | ✅ |
 | **Custom estimators** | User-defined Numba updates and ordinary Python callbacks | Python backend only |
 | **Environment** | IGRF-14, WMM and CHAOS-8 magnetic fields, NRLMSISE-00 atmosphere (fixed or recorded space-weather indices) and tabulated SMAD atmosphere, DE421 ephemeris, J2&ndash;J6 gravity | ✅ |
-| **Forces and torques** | zonal gravity, drag, solar radiation pressure, lunisolar third-body, gravity gradient, residual dipole | ✅ |
+| **Forces and torques** | zonal gravity, drag, solar radiation pressure, lunisolar third-body, gravity gradient, residual dipole, constant torque and body-fixed force | ✅ |
 | **Propagation** | coupled RK4 and DOP853, Keplerian and SGP4 orbits | ✅ |
 | **Bias** | fixed, linear-drift, random-walk and scale-factor bias, per sensor | ✅ |
-| **Noise** | zero-mean Gaussian white noise on every sensor, set by a covariance matrix (Gauss-Markov, flicker, quantization and uniform noise are not simulated in any backend) | ✅ |
-| **Control** | B-dot, B-cross, MagSpin, Lovera, Wisniewski, modular feedback + feedforward + allocation, momentum desaturation | ✅ |
+| **Noise** | Gaussian white noise on sensors, specified by variance or covariance. The sensor sampler does not simulate flicker, Gauss-Markov, quantization or uniform noise. | ✅ |
+| **Control** | B-dot, B-cross, MagSpin, Lovera, Wisniewski, WisniewskiPD, AttitudeController with QuaternionPD and MRPFeedbackLinearized feedback, feedforward, L2, L∞, LP and QP allocation, Hogan–Schaub momentum desaturation | ✅ |
 | **Custom control** | User-defined Numba laws and ordinary Python callbacks | Python backend only |
-| **Goals** | Sun, nadir, zenith, velocity, along- and cross-track, magnetic field, ground coordinate, quaternion, vector, two-vector, angular rate | ✅ |
+| **Goals** | Sun, nadir, zenith, velocity, along- and cross-track, parallel, antiparallel or perpendicular to the magnetic field, ground coordinate with or without forward motion compensation, quaternion, vector, two-vector, angular rate | ✅ |
 | **Mission logic** | ADCS and on-board-computer state machines, mode timelines, telecommands, FDIR monitors | ✅ |
 
 </details>

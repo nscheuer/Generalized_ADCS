@@ -17,9 +17,19 @@ significant digits, and solving with it amplifies rounding error by more than
 """
 
 import numpy as np
-from numba import njit
+from numba import njit, objmode
+
+from GenADCS.backends.shared.skipped_updates import warn_skipped_update
 
 INNOVATION_PIVOT_TOLERANCE = 1e-12
+
+
+# Not nogil: the warning needs the GIL. A simulation counts skips instead.
+@njit(cache=True)
+def report_skipped_update(sensor: int) -> None:
+    """Warn that a direct filter step could not use the reading of ``sensor``."""
+    with objmode():
+        warn_skipped_update(sensor)
 
 
 @njit(cache=True, nogil=True)
@@ -102,6 +112,21 @@ def sqrt_factor_singular(s_z: np.ndarray) -> bool:
         if not s_z[i, i] * s_z[i, i] / diagonal > INNOVATION_PIVOT_TOLERANCE:
             return True
     return False
+
+
+@njit(cache=True, nogil=True, inline="always")
+def whiten_in_place(s_z: np.ndarray, rhs: np.ndarray) -> None:
+    """Solve S_z x = rhs in place after the lower factor passes sqrt_factor_singular.
+
+    Plain forward substitution with no test of ``rhs``: a non-finite entry
+    gives a non-finite result, with Numba on and off. ``srukf_gain`` tests the
+    finished gain once.
+    """
+    for i in range(s_z.shape[0]):
+        value = rhs[i]
+        for j in range(i):
+            value -= s_z[i, j] * rhs[j]
+        rhs[i] = value / s_z[i, i]
 
 
 @njit(cache=True, nogil=True)

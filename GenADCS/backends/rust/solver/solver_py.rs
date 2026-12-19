@@ -3,6 +3,14 @@ use pyo3::prelude::*;
 
 use super::solver::SolverConfig;
 
+/// Top-level simulation solver configuration: one coupled solver, or an orbital and an attitude
+/// solver for split propagation.
+///
+/// Create the configuration from coupled, or from orbital and attitude with tf, the final time in
+/// elapsed seconds (split mode needs a finite nonnegative tf). progress turns the progress display
+/// on and progress_chunk_steps is the positive number of steps between its updates.
+/// ignore_thruster_force (split mode only) applies thruster torque to the attitude and leaves the
+/// thruster force out of the two-body orbit. dynamics defaults to a new DynamicsConfig.
 #[pyclass(name = "Solver")]
 pub struct PySolver {
     #[pyo3(get, set)]
@@ -13,8 +21,10 @@ pub struct PySolver {
     attitude: PyObject,
     #[pyo3(get, set)]
     coupled: PyObject,
+    /// Final time in elapsed seconds; None when it was left out in coupled mode, where the
+    /// CoupledSolver's own tf is the one used.
     #[pyo3(get, set)]
-    tf: f64,
+    tf: Option<f64>,
     #[pyo3(get, set)]
     progress: bool,
     #[pyo3(get, set)]
@@ -66,9 +76,8 @@ impl PySolver {
                 .getattr("check_coupled_settings")?
                 .call1((coupled.as_ref(py), tf, progress, progress_chunk_steps))?;
         }
-        let final_time = tf.unwrap_or(0.0);
         if config.mode == super::solver::SolverMode::Split {
-            if tf.is_none() || !final_time.is_finite() || final_time < 0.0 {
+            if !tf.is_some_and(|final_time| final_time.is_finite() && final_time >= 0.0) {
                 return Err(PyValueError::new_err(
                     "separate solvers require a finite nonnegative tf",
                 ));
@@ -94,7 +103,7 @@ impl PySolver {
             orbital,
             attitude,
             coupled,
-            tf: final_time,
+            tf,
             progress,
             progress_chunk_steps,
             ignore_thruster_force,

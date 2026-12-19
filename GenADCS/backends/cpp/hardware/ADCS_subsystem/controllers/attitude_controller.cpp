@@ -10,16 +10,16 @@
 #include "feedforward/passthrough.hpp"
 
 #include <Eigen/Geometry>
+#include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
 namespace omni::hardware::controllers {
 
-std::tuple<Eigen::Vector3d, Eigen::Vector4d, Eigen::Vector3d, Eigen::Vector3d>
-attitude_controller_step(
-    const Eigen::Vector4d &q, const Eigen::Vector3d &omega,
-    const Eigen::Vector4d &q_goal, const Eigen::Vector3d &w_goal,
-    const Eigen::Ref<const Eigen::VectorXd> &wheel_momenta,
+ControllerOutput attitude_controller_step(
+    const Eigen::Vector4d &q, const Eigen::Vector3d &omega, const Eigen::Vector4d &q_goal,
+    const Eigen::Vector3d &w_goal, const Eigen::Ref<const Eigen::VectorXd> &wheel_momenta,
     const Eigen::Matrix3d &total_inertia, const Eigen::Matrix3d &bus_inertia,
     const Eigen::Ref<const Eigen::MatrixXd> &wheel_axes,
     const Eigen::Ref<const Eigen::VectorXd> &wheel_max_torque,
@@ -53,7 +53,17 @@ attitude_controller_step(
 
   // 2. Feedback
   Eigen::Vector3d tau_c;
-  if (fb_kind == FB_MRP_FEEDBACK_LINEARIZED) {
+  if (fb_kind == FB_MRP_FEEDBACK_LINEARIZED && std::isnan(q_goal[0])) {
+    // Without an attitude target, track the body rate directly. The MRP
+    // kinematic terms would depend on the current attitude even with q_d = q.
+    q_d.setConstant(std::numeric_limits<double>::quiet_NaN());
+    const Eigen::Vector3d nu = kd * (w_d - omega) + w_d_dot;
+    Eigen::Vector3d momentum = total_inertia * omega;
+    for (Eigen::Index w = 0; w < wheel_axes.rows(); ++w) {
+      momentum += wheel_axes.row(w).transpose() * wheel_momenta[w];
+    }
+    tau_c = omega.cross(momentum) + bus_inertia * nu + ff_torque;
+  } else if (fb_kind == FB_MRP_FEEDBACK_LINEARIZED) {
     tau_c = mrp_feedback_linearized_step(
         q, omega, q_d, w_d, w_d_dot, ff_torque, wheel_momenta, total_inertia,
         bus_inertia, wheel_axes, kp, kd);

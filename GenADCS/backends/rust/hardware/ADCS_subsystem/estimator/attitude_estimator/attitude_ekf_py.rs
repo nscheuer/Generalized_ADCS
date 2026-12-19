@@ -3,8 +3,9 @@ use pyo3::prelude::*;
 use pyo3::pyclass_init::PyClassInitializer;
 
 use super::attitude_ekf::{self, AttitudeEKF, Mat7};
-use super::attitude_mekf_py::parse_sensor_config;
+use super::attitude_mekf_py::{parse_sensor_config, warn_skipped};
 use super::base::{AttitudeEstimator, Mat3};
+use super::base_py::quaternion;
 use super::base_py::PyAttitudeEstimator;
 use super::handoff::EstimateHandoff;
 use super::handoff_py;
@@ -69,6 +70,17 @@ fn parse_psd(py: Python<'_>, acceleration_psd: &PyAny) -> PyResult<Mat3> {
     }
 }
 
+/// Extended Kalman filter on the full state of quaternion (scalar first) and body rate, with a 7 x
+/// 7 covariance.
+///
+/// Create the filter. quaternion is the scalar-first Hamilton quaternion (w, x, y, z) from GCRF to
+/// body axes, rate the body angular velocity in body axes (rad/s), covariance the 7 x 7 covariance
+/// of the quaternion components and the rate, and acceleration_psd the white angular-acceleration
+/// spectral density in rad^2/s^3 (a scalar or a 3 x 3 matrix). record names the diagnostic fields
+/// to record. propagation, inertia, disturbance_torques and control_noise set the process model as
+/// in AttitudeEstimator.
+///
+#[doc = super::base_py::saturation_help!()]
 #[pyclass(name = "AttitudeEKF", extends = PyAttitudeEstimator)]
 pub struct PyAttitudeEKF {
     pub(crate) inner: AttitudeEKF,
@@ -117,7 +129,7 @@ impl PyAttitudeEKF {
     }
 
     #[new]
-    #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, record=None, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None))]
+    #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, record=None, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None, saturation_policy="discard", saturation_inflation=None))]
     fn new(
         py: Python<'_>,
         quaternion: &PyAny,
@@ -129,14 +141,19 @@ impl PyAttitudeEKF {
         inertia: Option<&PyAny>,
         disturbance_torques: Option<&PyAny>,
         control_noise: Option<&PyAny>,
+        saturation_policy: &str,
+        saturation_inflation: Option<f64>,
     ) -> PyResult<(Self, PyAttitudeEstimator)> {
-        let options = super::base_py::propagation_options(
+        let mut options = super::base_py::propagation_options(
             py,
             propagation,
             inertia,
             disturbance_torques,
             control_noise,
         )?;
+        options.saturation =
+            super::process_model::SaturationSettings::new(saturation_policy, saturation_inflation)
+                .map_err(PyValueError::new_err)?;
         let q = vector(py, quaternion, "quaternion")?;
         let w = vector(py, rate, "rate")?;
         let p = matrix::<7, 7>(py, covariance, "covariance")?;
@@ -203,6 +220,8 @@ impl PyAttitudeEKF {
         self.inner.record = value.extract::<Vec<String>>()?;
         Ok(())
     }
+    /// Return (quaternion, rate, covariance, acceleration_psd) of the configured initial estimate,
+    /// with the 7 x 7 covariance, as independent arrays for one simulation run.
     fn prepare(&self, py: Python<'_>) -> PyResult<PyObject> {
         let (q, w, p, a) = self.inner.prepare();
         let values = [
@@ -215,6 +234,29 @@ impl PyAttitudeEKF {
     }
 }
 
+/// Mean and exact 7 x 7 transition of the constant-rate EKF prediction over dt seconds: the
+/// propagated scalar-first quaternion (GCRF to body) and the derivative of the propagated
+/// (quaternion, rate) with respect to the prior ones, for body rate `rate` in rad/s.
+#[pyfunction]
+fn ekf_constant_rate_transition(
+    py: Python<'_>,
+    quaternion: &PyAny,
+    rate: &PyAny,
+    dt: f64,
+) -> PyResult<PyObject> {
+    let (q, f) = attitude_ekf::constant_rate_transition(
+        vector(py, quaternion, "quaternion")?,
+        vector(py, rate, "rate")?,
+        dt,
+    );
+    let values = [out(py, q.to_vec())?, out(py, f.to_vec())?];
+    Ok(pyo3::types::PyTuple::new(py, values).into())
+}
+
+/// Propagate an EKF state over dt seconds at constant body rate and return (q, w, p). q is the
+/// scalar-first quaternion from GCRF to body axes, w the body rate in body axes (rad/s), p the 7 x
+/// 7 covariance of the quaternion components and the rate, and acceleration_psd the 3 x 3 white
+/// angular-acceleration spectral density in rad^2/s^3.
 #[pyfunction]
 fn ekf_predict(
     py: Python<'_>,
@@ -225,7 +267,7 @@ fn ekf_predict(
     dt: f64,
 ) -> PyResult<PyObject> {
     let state = attitude_ekf::predict(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix::<7, 7>(py, p, "covariance")?,
         parse_psd(py, acceleration_psd)?,
@@ -235,6 +277,10 @@ fn ekf_predict(
     tuple3(py, state.0, state.1, state.2)
 }
 
+/// Apply one Kalman correction to an EKF state and return (q, w, p). residual is the 3-vector
+/// measurement residual, h its 3 x 7 Jacobian with respect to the quaternion and the rate and
+/// covariance the 3 x 3 measurement noise covariance. The update uses the Joseph form and
+/// normalizes the quaternion.
 #[pyfunction]
 fn ekf_correct(
     py: Python<'_>,
@@ -246,7 +292,7 @@ fn ekf_correct(
     covariance: &PyAny,
 ) -> PyResult<PyObject> {
     let state = attitude_ekf::correct(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix::<7, 7>(py, p, "covariance")?,
         vector(py, residual, "residual")?,
@@ -257,6 +303,9 @@ fn ekf_correct(
     tuple3(py, state.0, state.1, state.2)
 }
 
+/// Correct an EKF state with a gyroscope reading and return (q, w, p). measured_rate is the rate in
+/// sensor axes (rad/s), mounting the 3 x 3 rotation matrix from body to sensor axes and covariance
+/// the 3 x 3 rate noise covariance in sensor axes.
 #[pyfunction]
 fn ekf_correct_gyro(
     py: Python<'_>,
@@ -268,7 +317,7 @@ fn ekf_correct_gyro(
     covariance: &PyAny,
 ) -> PyResult<PyObject> {
     let state = attitude_ekf::correct_gyro(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix::<7, 7>(py, p, "covariance")?,
         vector(py, measured_rate, "measured_rate")?,
@@ -279,6 +328,10 @@ fn ekf_correct_gyro(
     tuple3(py, state.0, state.1, state.2)
 }
 
+/// Correct an EKF state with a star tracker reading and return (q, w, p). measured_quaternion is
+/// the scalar-first quaternion from GCRF to sensor axes, mounting_quaternion the scalar-first
+/// quaternion from body to sensor axes and covariance the 3 x 3 rotation-vector noise covariance in
+/// sensor axes (rad^2).
 #[pyfunction]
 fn ekf_correct_star_tracker(
     py: Python<'_>,
@@ -290,7 +343,7 @@ fn ekf_correct_star_tracker(
     covariance: &PyAny,
 ) -> PyResult<PyObject> {
     let state = attitude_ekf::correct_star_tracker(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix::<7, 7>(py, p, "covariance")?,
         vector(py, measured_quaternion, "measured quaternion")?,
@@ -301,6 +354,12 @@ fn ekf_correct_star_tracker(
     tuple3(py, state.0, state.1, state.2)
 }
 
+/// Predict an EKF state over dt seconds at constant body rate, then apply each valid reading in
+/// sensor order, and return (q, w, p). readings is the flat reading vector, sensor_config the
+/// sensor configuration arrays of the Python backend and references an array of shape (3, 3) whose
+/// rows are the inertial magnetic field (tesla), the vector to the Sun and the vector to the Earth
+/// centre. A fourth row, as attitude_references of the Python backend returns, is accepted and not
+/// read. A non-finite reading is skipped; a finite reading that cannot be used raises a warning.
 #[pyfunction]
 #[pyo3(signature=(q, w, p, acceleration_psd, dt, readings, sensor_config, references=None))]
 fn ekf_step(
@@ -319,25 +378,64 @@ fn ekf_step(
         .call_method1("asarray", (readings, "float64"))?
         .call_method0("ravel")?
         .extract()?;
+    let config = parse_sensor_config(py, sensor_config, references)?;
     let state = attitude_ekf::step(
-        vector(py, q, "quaternion")?,
+        quaternion(py, q)?,
         vector(py, w, "rate")?,
         matrix::<7, 7>(py, p, "covariance")?,
         parse_psd(py, acceleration_psd)?,
         dt,
         &reading,
-        &parse_sensor_config(py, sensor_config, references)?,
+        &config,
     )
     .map_err(PyValueError::new_err)?;
+    warn_skipped(py, &config)?;
     tuple3(py, state.0, state.1, state.2)
+}
+
+/// Star-tracker residual `Log(z (M q)*)` of the EKF.
+#[pyfunction]
+fn ekf_tracker_residual(
+    py: Python<'_>,
+    quaternion: &PyAny,
+    measured: &PyAny,
+    mounting_quaternion: &PyAny,
+) -> PyResult<PyObject> {
+    let mount: [f64; 4] = vector(py, mounting_quaternion, "mounting quaternion")?;
+    let residual = attitude_ekf::tracker_residual(
+        vector(py, quaternion, "quaternion")?,
+        vector(py, measured, "measured quaternion")?,
+        math_native::qnormalize_unchecked(mount),
+    );
+    out(py, residual.to_vec())
+}
+
+/// `H = -d residual / d q` of `ekf_tracker_residual` in the raw components.
+#[pyfunction]
+fn ekf_tracker_jacobian(
+    py: Python<'_>,
+    quaternion: &PyAny,
+    residual: &PyAny,
+    mounting_quaternion: &PyAny,
+) -> PyResult<PyObject> {
+    let mount: [f64; 4] = vector(py, mounting_quaternion, "mounting quaternion")?;
+    let h = attitude_ekf::tracker_jacobian(
+        vector(py, quaternion, "quaternion")?,
+        vector(py, residual, "residual")?,
+        math_native::qnormalize_unchecked(mount),
+    );
+    out(py, h.to_vec())
 }
 
 pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_class::<PyAttitudeEKF>()?;
     module.add_function(wrap_pyfunction!(ekf_predict, module)?)?;
+    module.add_function(wrap_pyfunction!(ekf_constant_rate_transition, module)?)?;
     module.add_function(wrap_pyfunction!(ekf_correct, module)?)?;
     module.add_function(wrap_pyfunction!(ekf_correct_gyro, module)?)?;
     module.add_function(wrap_pyfunction!(ekf_correct_star_tracker, module)?)?;
     module.add_function(wrap_pyfunction!(ekf_step, module)?)?;
+    module.add_function(wrap_pyfunction!(ekf_tracker_residual, module)?)?;
+    module.add_function(wrap_pyfunction!(ekf_tracker_jacobian, module)?)?;
     Ok(())
 }

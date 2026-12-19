@@ -1,3 +1,8 @@
+use super::noise_py::no_standalone_sampling;
+/// Parameters of 1/f flicker (pink) noise. This is a parameter object: apply raises
+/// NotImplementedError.
+///
+/// Create the parameters with the characteristic noise amplitude.
 #[pyclass(name = "FlickerNoise")]
 pub struct PyFlickerNoise {
     inner: FlickerNoise,
@@ -20,6 +25,13 @@ impl PyFlickerNoise {
     #[setter]
     fn set_amplitude(&mut self, amplitude: f64) {
         self.inner.amplitude = amplitude;
+    }
+
+    /// Parameter object only: raises ``NotImplementedError`` like Python.
+    #[pyo3(signature=(value, dt, rng=None))]
+    fn apply(&self, value: &PyAny, dt: f64, rng: Option<&PyAny>) -> PyResult<PyObject> {
+        let _ = (value, dt, rng);
+        Err(no_standalone_sampling("FlickerNoise"))
     }
 }
 use super::flicker_noise::FlickerNoise;

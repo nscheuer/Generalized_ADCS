@@ -1,4 +1,4 @@
-"""Lovera and Wisniewski accept scalar, 3-vector and 3x3 gains on every backend.
+"""Lovera and WisniewskiPD accept scalar, 3-vector and 3x3 gains on every backend.
 
 A scalar gain ``k`` means ``k * I``, a 3-vector ``v`` means ``diag(v)`` and a
 3x3 matrix is used as given. Each case below lists the gain as the user passes
@@ -12,10 +12,10 @@ rate ``w``. The laws are
 
 - Lovera: ``tau = -(eps^2 Kp e_q + eps Kd w)``, ``m = (B x tau) / |B|^2``;
   the magnetic torque ``m x B`` is ``tau`` minus its part along ``B``.
-- Wisniewski: ``tau = -(Kp e_q + Kd w)``, ``m = (B / |B|) x tau``; the
+- WisniewskiPD: ``tau = -(Kp e_q + Kd w)``, ``m = (B / |B|) x tau``; the
   magnetic torque ``m x B`` is ``|B|`` times ``tau`` minus its part along ``B``.
 
-With ``gyro_compensation``, Lovera adds ``w x (J w)`` to ``tau`` and Wisniewski
+With ``gyro_compensation``, Lovera adds ``w x (J w)`` to ``tau`` and WisniewskiPD
 adds ``w x (J w) / |B|``.
 
 ``B`` is the magnetometer reading that the same run records at the first tick
@@ -36,6 +36,7 @@ from GenADCS import (
     Environment,
     IGRF14,
     Magnetorquer,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -47,7 +48,7 @@ from GenADCS.backends.python.hardware import (
     ADCSMode,
     ADCSStateMachine,
     Lovera,
-    Wisniewski,
+    WisniewskiPD,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import QuaternionGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Magnetometer
@@ -170,6 +171,7 @@ def _first_tick(backend: str, controller: object) -> tuple[np.ndarray, np.ndarra
         resultsformat=ResultsFormat(
             N=1, commanded_magnetic_dipole=True, magnetometer_reading=True
         ),
+        onboard_inputs=OnboardInputs(attitude="ideal", angular_rate="ideal"),
     ).satellites["sat_000"]
     dipole = np.asarray(sat.commanded_magnetic_dipole, dtype=np.float64)
     field = np.asarray(sat.magnetometer_reading, dtype=np.float64).reshape(
@@ -184,7 +186,7 @@ def _perpendicular(tau: np.ndarray, field: np.ndarray) -> np.ndarray:
 
 
 @pytest.mark.parametrize("backend", ("Python", "C", "Rust"))
-@pytest.mark.parametrize("law", ("Lovera", "Wisniewski"))
+@pytest.mark.parametrize("law", ("Lovera", "WisniewskiPD"))
 @pytest.mark.parametrize("compensate", (False, True))
 @pytest.mark.parametrize(
     ("kp", "kd", "kp_matrix", "kd_matrix"),
@@ -203,7 +205,7 @@ def test_gain_form_gives_hand_computed_command(
     if law == "Lovera":
         controller = Lovera(kp=kp, kd=kd, epsilon=EPSILON, gyro_compensation=compensate)
     else:
-        controller = Wisniewski(kp=kp, kd=kd, gyro_compensation=compensate)
+        controller = WisniewskiPD(kp=kp, kd=kd, gyro_compensation=compensate)
     field, dipole = _first_tick(backend, controller)
 
     b_norm = float(np.linalg.norm(field))
@@ -232,7 +234,7 @@ def test_gain_form_gives_hand_computed_command(
 
 
 @pytest.mark.parametrize("backend", ("Python", "C", "Rust"))
-@pytest.mark.parametrize("law", (Lovera, Wisniewski), ids=("Lovera", "Wisniewski"))
+@pytest.mark.parametrize("law", (Lovera, WisniewskiPD), ids=("Lovera", "WisniewskiPD"))
 def test_equivalent_gain_forms_give_the_same_command(backend: str, law: type) -> None:
     scalar = _first_tick(backend, law(kp=3.0e-6, kd=5.0e-4))
     vector = _first_tick(backend, law(kp=[3.0e-6] * 3, kd=[5.0e-4] * 3))
@@ -244,7 +246,7 @@ def test_equivalent_gain_forms_give_the_same_command(backend: str, law: type) ->
 
 
 @pytest.mark.parametrize("backend", ("Python", "C", "Rust"))
-@pytest.mark.parametrize("law", (Lovera, Wisniewski), ids=("Lovera", "Wisniewski"))
+@pytest.mark.parametrize("law", (Lovera, WisniewskiPD), ids=("Lovera", "WisniewskiPD"))
 @pytest.mark.parametrize(
     "kp",
     ([1.0e-6, 2.0e-6], np.full((2, 2), 1.0e-6), np.full((3, 3, 1), 1.0e-6)),
@@ -261,7 +263,7 @@ def test_gain_of_another_shape_is_rejected(backend: str, law: type, kp: object) 
 
 
 @pytest.mark.parametrize("backend", ("Python", "C", "Rust"))
-@pytest.mark.parametrize("law", (Lovera, Wisniewski))
+@pytest.mark.parametrize("law", (Lovera, WisniewskiPD))
 def test_gain_edits_before_simulation_reach_the_first_command(backend: str, law: type) -> None:
     """A parameter sweep can assign kp and edit the original kd vector in place."""
     damping = np.zeros(3)
@@ -276,7 +278,7 @@ def test_gain_edits_before_simulation_reach_the_first_command(backend: str, law:
 
 
 @pytest.mark.parametrize("backend", ("Python", "C", "Rust"))
-@pytest.mark.parametrize("law", ("Lovera", "Wisniewski"))
+@pytest.mark.parametrize("law", ("Lovera", "WisniewskiPD"))
 @pytest.mark.parametrize("strength", [25e-6, 50e-6])
 def test_gyroscopic_torque_projection_through_rate_goal(
     backend: str, law: str, strength: float
@@ -315,7 +317,7 @@ def test_gyroscopic_torque_projection_through_rate_goal(
             # Keep epsilon * kd fixed so a scaled gyro term is detectable.
             controller = Lovera(kp=1e-6, kd=2e-4, epsilon=0.5, gyro_compensation=enabled)
         else:
-            controller = Wisniewski(kp=1e-6, kd=10.0, gyro_compensation=enabled)
+            controller = WisniewskiPD(kp=1e-6, kd=10.0, gyro_compensation=enabled)
         active_sensor = sensor
         if dark:
             active_sensor = Magnetometer(
@@ -344,6 +346,9 @@ def test_gyroscopic_torque_projection_through_rate_goal(
             backend=backend,
             resultsformat=ResultsFormat(
                 N=1, magnetometer_reading=True, commanded_magnetic_dipole=True
+            ),
+            onboard_inputs=OnboardInputs(
+                attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
             ),
         ).satellites["sat_000"]
         np.testing.assert_allclose(
@@ -378,7 +383,7 @@ def test_gyroscopic_torque_projection_through_rate_goal(
 
 
 @pytest.mark.parametrize("backend", ("Python", "C", "Rust"))
-@pytest.mark.parametrize("name", ("Lovera", "Wisniewski"))
+@pytest.mark.parametrize("name", ("Lovera", "WisniewskiPD"))
 def test_gyro_compensation_settings(backend: str, name: str) -> None:
     from importlib import import_module
 

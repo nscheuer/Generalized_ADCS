@@ -25,12 +25,35 @@ C++ and Rust) with the same behavior. The conformance and differential tests
 compare the backends only for the models and cases written into them, so add
 your model there.
 
+Actuator inputs
+---------------
+
+When an actuator needs a new dynamics input, define it in the public
+constructors and the corresponding record in
+``GenADCS/backends/shared/actuator_records.py``. Register new built-in classes
+there by their exported names. All three propagation adapters use
+``prepare_actuators`` to pack the resolved fields into arrays once at setup.
+Keep controller limits, device masks and native equations in sync separately.
+Add an independent physical check to ``test_actuator_records.py`` and exercise
+each supported combination of source class and simulator.
+
 Development setup
 -----------------
 
-Follow the :doc:`installation guide <../installation/index>` to set up a
-source checkout. Build the C++ and Rust backends as well if your change touches
-them. See :doc:`dependencies` for locked installs and version checks.
+Follow the :doc:`installation guide <../installation/index>` to create a
+checkout and activate its virtual environment. For all three backends, use
+CPython 3.12 and the tools in :doc:`../local_build`. From the checkout root,
+install the pinned dependencies and editable package, then compile the
+extensions in that same environment.
+
+.. code-block:: bash
+
+   just -f build.python.just build
+   just -f build.cpp.just build
+   just -f build.rust.just build
+
+See :doc:`dependencies` for locked installs and version checks. To work on
+the documentation, also run ``python -m pip install -r docs/requirements.txt``.
 
 Tests
 -----

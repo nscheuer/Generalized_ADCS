@@ -7,6 +7,7 @@ numerically and from the import rules, never from the code under test.
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS.backends.python.hardware.ADCS_subsystem import (
     AttitudeEKF,
     AttitudeMEKF,
@@ -17,6 +18,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimato
     carry_estimate_arrays,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
+    GYRO_VALID,
     EstimatorTable,
     live_trace,
     new_estimator_work,
@@ -278,7 +280,21 @@ def _quest_table():
     assert switch_estimator(i_quest, 0, True, work, runtime, live) == 9
     live.q[:] = Q_HAT
     live.w[:] = W_HAT
+    work[GYRO_VALID] = 1  # This fixture supplies a fresh W_HAT.
     return i_quest, i_mekf, prior, runtime, live, work
+
+
+@pytest.mark.parametrize("via_disabled", [True, False])
+def test_missing_determination_rate_uses_filter_prior(via_disabled: bool) -> None:
+    _, i_mekf, prior, runtime, live, work = _quest_table()
+    # A held nonzero rate must not enter the filter as a fresh measurement.
+    work[GYRO_VALID] = 0
+    if via_disabled:
+        switch_estimator(0, 1, False, work, runtime, live)
+    switch_estimator(i_mekf, 2, False, work, runtime, live)
+    np.testing.assert_array_equal(live.q, Q_HAT)
+    np.testing.assert_array_equal(live.w, np.zeros(3))
+    np.testing.assert_array_equal(live.p[:36].reshape(6, 6)[3:, 3:], prior[3:, 3:])
 
 
 def test_quest_to_mekf_carries_the_attitude_block_only() -> None:
@@ -358,18 +374,26 @@ def test_simulate_switches_on_the_mode_tick_and_records_each_size() -> None:
         AttitudeState(Q_HAT, (0.0, 0.0, 0.0)),
         OrbitalState.from_cartesian((radius, 0.0, 0.0), (0.0, 7612.0, 0.0), 2_461_000.5),
     )
-    fields = simulate(
-        satellite,
-        Environment(planetary_body=Earth(), magnetic_field=IGRF14(), ephemeris=DE421()),
-        DynamicsConfig(forces=[], torques=[]),
-        state,
-        CoupledSolver(CoupledRK4Propagator(1.0), tf=9.0),
-        resultsformat=ResultsFormat(
-            N=1, estimated_attitude=True, estimated_covariance=True,
-            estimated_sensor_biases=True, adcs_mode=True,
-        ),
-        seed=1,
-    ).satellites["sat_000"].fields
+    fields = (
+        simulate(
+            satellite,
+            Environment(planetary_body=Earth(), magnetic_field=IGRF14(), ephemeris=DE421()),
+            DynamicsConfig(forces=[], torques=[]),
+            state,
+            CoupledSolver(CoupledRK4Propagator(1.0), tf=9.0),
+            resultsformat=ResultsFormat(
+                N=1,
+                estimated_attitude=True,
+                estimated_covariance=True,
+                estimated_sensor_biases=True,
+                adcs_mode=True,
+            ),
+            seed=1,
+            onboard_inputs=OnboardInputs(orbit="ideal"),
+        )
+        .satellites["sat_000"]
+        .fields
+    )
     modes = fields["adcs_mode"][:, 0].astype(int)
     np.testing.assert_array_equal(modes, [0, 0, 0, 1, 1, 2, 2, 3, 3, 3])
     covariance = fields["estimated_covariance"]

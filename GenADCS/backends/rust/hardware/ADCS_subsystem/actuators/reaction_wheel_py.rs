@@ -19,13 +19,25 @@ pub struct ReactionWheel {
     enabled: bool,
     #[pyo3(get, set)]
     name: Option<String>,
+    #[pyo3(get)]
+    speed_sensor: Option<PyObject>,
     native: ReactionWheelData,
+}
+
+fn owned_speed_sensor(py: Python<'_>, sensor: Option<PyObject>) -> PyResult<Option<PyObject>> {
+    sensor
+        .map(|value| {
+            py.import("GenADCS.backends.shared.wheel_speed")?
+                .call_method1("owned_speed_sensor", (value,))
+                .map(|copy| copy.into_py(py))
+        })
+        .transpose()
 }
 
 #[pymethods]
 impl ReactionWheel {
     #[new]
-    #[pyo3(signature = (position, orientation, rotational_inertia, max_torque, max_momentum, misalignment=None, noise=0.0, bias=0.0, enabled=true, name=None))]
+    #[pyo3(signature = (position, orientation, rotational_inertia, max_torque, max_momentum, misalignment=None, noise=0.0, bias=0.0, enabled=true, name=None, speed_sensor=None))]
     fn new(
         py: Python<'_>,
         position: PyObject,
@@ -38,6 +50,7 @@ impl ReactionWheel {
         bias: f64,
         enabled: bool,
         name: Option<String>,
+        speed_sensor: Option<PyObject>,
     ) -> PyResult<Self> {
         let misalignment = misalignment.unwrap_or_else(|| (0.0, 0.0, 0.0).into_py(py));
         let native = ReactionWheelData::new(
@@ -63,8 +76,15 @@ impl ReactionWheel {
             bias,
             enabled,
             name,
+            speed_sensor: owned_speed_sensor(py, speed_sensor)?,
             native,
         })
+    }
+
+    #[setter]
+    fn set_speed_sensor(&mut self, py: Python<'_>, value: Option<PyObject>) -> PyResult<()> {
+        self.speed_sensor = owned_speed_sensor(py, value)?;
+        Ok(())
     }
 
     #[getter]
@@ -260,7 +280,8 @@ fn python_vector(py: Python<'_>, value: &PyObject) -> PyResult<Vec<f64>> {
     Ok(values)
 }
 
-/// Python entry point for [`reaction_wheel_axis`].
+/// Return the unit spin axis in body axes for a wheel orientation. Raises ValueError for a zero or
+/// non-finite vector.
 #[pyfunction]
 #[pyo3(name = "reaction_wheel_axis")]
 fn reaction_wheel_axis_py(py: Python<'_>, orientation: PyObject) -> PyResult<[f64; 3]> {

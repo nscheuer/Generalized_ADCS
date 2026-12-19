@@ -21,7 +21,7 @@ A `Satellite` has three parts:
 ## Structure in detail
 
 - **Body (`SatelliteGeometry`).** Only `mass` and `inertia` are required. Add `SatellitePanel` entries when flying with aerodynamic drag or solar radiation pressure models (`ProjectedAreaDrag*`, `ProjectedAreaSRP*`).
-- **ADCS (`ADCSSubsystem`).** Holds the hardware lists (`sensors`, `reaction_wheels`, `magnetorquers`, `thrusters`), an optional `AttitudeEstimator` (such as `AttitudeMEKF`, `AttitudeEKF`, or `AttitudeBatchedUKF`), and either a single `Controller` (`BDot`, `BCross`, `Lovera`, `MagSpin`, `Wisniewski`, or the 4-stage `AttitudeController` combining `Feedforward`, `Feedback`, `Allocator`, and `Desaturation`) or an `ADCSStateMachine` of `ADCSMode`s.
+- **ADCS (`ADCSSubsystem`).** Holds the hardware lists (`sensors`, `reaction_wheels`, `magnetorquers`, `thrusters`), an optional `AttitudeEstimator` (such as `AttitudeMEKF`, `AttitudeEKF`, or `AttitudeBatchedUKF`), and either a single `Controller` (`BDot`, `BCross`, `Lovera`, `MagSpin`, `Wisniewski`, `WisniewskiPD`, or the 4-stage `AttitudeController` combining `Feedforward`, `Feedback`, `Allocator`, and `Desaturation`) or an `ADCSStateMachine` of `ADCSMode`s.
 - **OBC (`OBCSubsystem`).** Optional mission supervisor running every `obc.N` steps. Its `OBCStateMachine` switches `Mode`s via `Transition` triggers (`Telecommand`, `InFOV`, `Completion`, `After`, `FDIRTriggered`), while `FDIR` monitors faults such as `AngularRateMonitor`.
 
 Forces and torques from the environment are **not** part of the satellite.

@@ -145,6 +145,8 @@ FIELD_SPECS = MappingProxyType(
         **_sensor("fine_earth_sensor", "rad", "sensor"),
         **_sensor("gnss", "m, m/s", "GCRF"),
         **_sensor("accelerometer", "m/s^2", "sensor"),
+        "wheel_speed_reading": FieldSpec("encoder", "wheels", "rad/s", "wheel axis"),
+        "sensor_biases": FieldSpec("sensor bias", "bias components", "sensor dependent", "sensor"),
         "obc_mode": FieldSpec("mode", 1, "1"),
         "adcs_mode": FieldSpec("mode", 1, "1"),
         "adcs_goal": FieldSpec("mode", 1, "1"),

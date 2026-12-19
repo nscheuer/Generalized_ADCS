@@ -1,13 +1,18 @@
 #pragma once
-#include "../../environment/atmosphere/SMAD/smad.hpp"
-#include "../../environment/native_models.hpp"
-#include "../../environment/atmosphere/space_weather/space_weather.hpp"
 #include "../../dynamics/drag_model/sentman.hpp"
+#include "../../environment/atmosphere/SMAD/smad.hpp"
+#include "../../environment/atmosphere/space_weather/space_weather.hpp"
+#include "../../environment/native_models.hpp"
+#include "../../hardware/ADCS_subsystem/runtime_codes.hpp"
+#include "../../hardware/ADCS_subsystem/sensors/wheel_speed.hpp"
 #include <Eigen/Dense>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
+#include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 namespace omni::environment {
@@ -27,8 +32,20 @@ private:
            std::shared_ptr<const omni::environment::DE421>> models_;
 };
 
+// A missing policy preserves the legacy input selection for native callers.
+struct OnboardInputs {
+  bool ideal_attitude, ideal_rate, ideal_orbit, inhibit;
+  std::size_t member;
+
+  [[noreturn]] void missing(double time, const char *subsystem, const std::string &mode,
+                            const std::string &reason) const;
+};
+
 struct Runtime {
   double mu = 0, radius = 0, mass = 1;
+  /// Called at the first reading an attitude filter could not use in a run,
+  /// with the sensor index and the time. Python sets it to raise a warning.
+  std::function<void(std::size_t, double)> report_first_skip;
   Eigen::Matrix3d inertia = Eigen::Matrix3d::Identity(),
                   inverse_inertia = Eigen::Matrix3d::Identity(),
                   inverse_bus_inertia = Eigen::Matrix3d::Identity();
@@ -54,12 +71,12 @@ struct Runtime {
   omni::dynamics::SentmanParameters sentman;
   Eigen::Vector3d dipole = Eigen::Vector3d::Zero();
   // Drag atmosphere: 1 NRLMSISE-00 (default), 2 tabulated SMAD (`smad`).
-  int atmosphere_kind = 1;
+  int atmosphere_kind = hardware::ATMOSPHERE_NRLMSISE00;
   std::shared_ptr<const omni::environment::SMADAtmosphere> smad;
   bool drag_force = false, drag_torque = false, srp_force = false,
        srp_torque = false, gravity_gradient = false, residual_dipole = false,
        third_body = false, magnetic_include_static = false;
-  int magnetic_kind = 0;
+  int magnetic_kind = hardware::MAGNETIC_NONE;
   // NRLMSISE-00 indices; the default is the fixed 150/150/4 case.
   omni::environment::SpaceWeatherIndices space_weather;
   // Constant torques and body-fixed forces: noise-free sums, one noise row
@@ -85,6 +102,9 @@ struct Runtime {
   std::unique_ptr<omni::environment::IGRF14> igrf;
   std::unique_ptr<omni::environment::CHAOS8> chaos;
   std::unique_ptr<omni::environment::WMM> wmm;
+  std::optional<OnboardInputs> onboard_inputs;
+  // Empty for ideal/legacy wheel inputs. Otherwise one encoder per rotor.
+  std::vector<omni::hardware::sensors::WheelSpeedSensor> wheel_speed_sensors;
   Runtime() = default;
   void initialize_models();
 };
@@ -93,7 +113,7 @@ Vector derivative(const Vector &y, double jd, const Runtime &runtime);
 /// allocate once @p dy has the size of the state.
 /// An RK4 trial supplies @p step_start to distinguish existing wheel stops.
 void derivative(const Vector &y, double jd, const Runtime &runtime, Vector &dy,
-                const Vector *step_start = nullptr);
+                const Vector *step_start = nullptr, bool ignore_thruster_force = false);
 void project(Vector &y, const Runtime &runtime);
 /// Draw the constant-torque and body-fixed force noise for plant step @p tick
 /// with the runtime's disturbance_seed. The held values stay fixed until the

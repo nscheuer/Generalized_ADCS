@@ -139,6 +139,38 @@ pub fn scalar_sun_measurement_with_earthshine(
     noise: MeasurementNoise<f64>,
     earthshine: f64,
 ) -> f64 {
+    scalar_sun_measurement_with_earthshine_in_cone(
+        sun,
+        attitude,
+        orientation,
+        misalignment,
+        normal,
+        sensitivity,
+        bias,
+        noise_std,
+        saturation,
+        with_bias,
+        noise,
+        earthshine,
+        0.,
+    )
+}
+
+pub fn scalar_sun_measurement_with_earthshine_in_cone(
+    sun: Vec3,
+    attitude: [f64; 4],
+    orientation: [f64; 4],
+    misalignment: [f64; 4],
+    normal: Vec3,
+    sensitivity: f64,
+    bias: f64,
+    noise_std: f64,
+    saturation: f64,
+    with_bias: bool,
+    noise: MeasurementNoise<f64>,
+    earthshine: f64,
+    half_angle: f64,
+) -> f64 {
     let sun_norm = dot(sun, sun).sqrt();
     let projection = if sun_norm > 0. {
         let body = rotate(attitude, sun);
@@ -147,7 +179,11 @@ pub fn scalar_sun_measurement_with_earthshine(
     } else {
         0.
     };
-    let mut out = sensitivity * projection;
+    let mut out = if outside_coarse_cone(projection, half_angle) {
+        0.
+    } else {
+        sensitivity * projection
+    };
     if earthshine != 0. {
         out += earthshine
     }
@@ -220,7 +256,7 @@ pub fn star_tracker_available(
     fov_half_angle: f64,
     earth_limb_margin: f64,
 ) -> bool {
-    const EARTH_RADIUS_M: f64 = 6_378_137.0;
+    const EARTH_RADIUS_M: f64 = crate::earth_constants::EARTH_EQUATORIAL_RADIUS_M;
     // Include roundoff at tangency in the exclusion.
     const LIMB_TOLERANCE_RAD: f64 = 1e-14;
     let angle = |v: Vec3| {
@@ -280,7 +316,7 @@ pub fn star_tracker_mrp_jacobian(d: Vec3) -> Mat3 {
 }
 pub fn star_tracker_information(cov: Mat3, orientation: [f64; 4], misalignment: [f64; 4]) -> Mat3 {
     let m = mounting(orientation, misalignment);
-    matmul(transpose(m), solve3(cov, m))
+    information_from_covariance(cov, m)
 }
 pub fn magnetometer_information(
     field: Vec3,
@@ -301,10 +337,7 @@ pub fn magnetometer_information(
         ),
     );
     let k = skew(f);
-    matmul(
-        matmul(matmul(matmul(transpose(m), transpose(k)), inverse3(c)), k),
-        m,
-    )
+    information_from_covariance(c, matmul(k, m))
 }
 /// Attitude-free earthshine factor a (R/|r|)^2 max(r_hat . s_hat_earth, 0):
 /// a Lambertian Earth seen as a point at the sub-satellite point (GenADCS
@@ -338,12 +371,38 @@ pub fn earthshine_measurement(
     albedo: f64,
     earth_radius: f64,
 ) -> f64 {
+    earthshine_measurement_in_cone(
+        sun_from_earth,
+        position,
+        attitude,
+        orientation,
+        misalignment,
+        normal,
+        sensitivity,
+        albedo,
+        earth_radius,
+        0.,
+    )
+}
+
+pub fn earthshine_measurement_in_cone(
+    sun_from_earth: Vec3,
+    position: Vec3,
+    attitude: [f64; 4],
+    orientation: [f64; 4],
+    misalignment: [f64; 4],
+    normal: Vec3,
+    sensitivity: f64,
+    albedo: f64,
+    earth_radius: f64,
+    half_angle: f64,
+) -> f64 {
     let factor = earthshine_scale(sun_from_earth, position, albedo, earth_radius);
     if factor == 0. {
         return 0.;
     }
     factor
-        * scalar_sun_measurement(
+        * scalar_sun_measurement_with_earthshine_in_cone(
             position.map(|x| -x),
             attitude,
             orientation,
@@ -355,8 +414,17 @@ pub fn earthshine_measurement(
             f64::INFINITY,
             false,
             MeasurementNoise::Off,
+            0.,
+            half_angle,
         )
 }
+
+// A zero angle is an unconfigured low-level slot. A full hemisphere
+// retains the signed latent cosine in the censored prediction.
+pub fn outside_coarse_cone(cosine: f64, half_angle: f64) -> bool {
+    half_angle > 0. && half_angle < std::f64::consts::FRAC_PI_2 && cosine < half_angle.cos()
+}
+
 pub fn coarse_sun_available(
     sun: Vec3,
     attitude: [f64; 4],
@@ -588,29 +656,22 @@ fn dot(a: Vec3, b: Vec3) -> f64 {
 fn addm(a: Mat3, b: Mat3) -> Mat3 {
     std::array::from_fn(|i| std::array::from_fn(|j| a[i][j] + b[i][j]))
 }
-fn solve3(a: Mat3, b: Mat3) -> Mat3 {
-    matmul(inverse3(a), b)
-}
-fn inverse3(a: Mat3) -> Mat3 {
-    let det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
-        - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
-        + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
-    [
-        [
-            a[1][1] * a[2][2] - a[1][2] * a[2][1],
-            a[0][2] * a[2][1] - a[0][1] * a[2][2],
-            a[0][1] * a[1][2] - a[0][2] * a[1][1],
-        ],
-        [
-            a[1][2] * a[2][0] - a[1][0] * a[2][2],
-            a[0][0] * a[2][2] - a[0][2] * a[2][0],
-            a[0][2] * a[1][0] - a[0][0] * a[1][2],
-        ],
-        [
-            a[1][0] * a[2][1] - a[1][1] * a[2][0],
-            a[0][1] * a[2][0] - a[0][0] * a[2][1],
-            a[0][0] * a[1][1] - a[0][1] * a[1][0],
-        ],
-    ]
-    .map(|r| r.map(|x| x / det))
+
+/// Compute Hᵀ C⁻¹ H without forming a determinant or an inverse. The measurement
+/// covariance includes the rotated field uncertainty for a magnetometer.
+fn information_from_covariance(covariance: Mat3, design: Mat3) -> Mat3 {
+    let c = nalgebra::Matrix3::from_fn(|i, j| covariance[i][j]);
+    let h = nalgebra::Matrix3::from_fn(|i, j| design[i][j]);
+    let solved = if let Some(factor) = c.cholesky() {
+        factor.solve(&h)
+    } else {
+        // Low-level callers can supply a non-physical field covariance. Preserve
+        // the general solve for invertible inputs and never panic on a singular one.
+        let Some(solution) = c.lu().solve(&h) else {
+            return [[f64::NAN; 3]; 3];
+        };
+        solution
+    };
+    let info = h.transpose() * solved;
+    std::array::from_fn(|i| std::array::from_fn(|j| info[(i, j)]))
 }

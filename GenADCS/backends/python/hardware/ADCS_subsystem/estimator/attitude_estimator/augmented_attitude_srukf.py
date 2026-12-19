@@ -1,6 +1,16 @@
 """Augmented square-root unscented Kalman filter with optional sensor bias, inertia, dipole, and torque estimation."""
 
 import numpy as np
+from GenADCS.backends.shared._runtime_spec import (
+    SENSOR_WIDTHS,
+    SENSOR_RESIDUAL_WIDTHS,
+    SENSOR_AUTONOMOUS_STAR_TRACKER,
+    SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR,
+    SENSOR_FINE_SUN_SENSOR,
+    SENSOR_GYROSCOPE,
+    SENSOR_MAGNETOMETER,
+)
 from numba import njit
 
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
@@ -32,17 +42,20 @@ from . import augmented_process
 from .augmented_attitude_mekf import (
     _check_augmented_layout,
     _check_bias_map,
+    clamp_inertia_augmented,
 )
 from .augmented_attitude_ukf import (
     _AugmentedUKFBase,
     _augmented_post_residual,
     _build_process_noise_augmented,
-    _clamp_inertia_augmented,
     _propagate_sigma_points_augmented,
     _sigma_points_from_factor_augmented,
     _state_deviations_augmented,
     _ungated_direction_measurement,
 )
+from .innovation import report_skipped_update, whiten_in_place
+from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
+from .saturated_updates import mask_discarded, saturated, square_root_observation, use_latent_field
 
 
 class AugmentedAttitudeSRUKF(_AugmentedUKFBase):
@@ -100,6 +113,7 @@ def _predict_sqrt_augmented(
     if not np.isfinite(dt) or dt < 0.0:
         raise ValueError("dt must be finite and nonnegative")
     if dt == 0.0:
+        normalize_quaternion(q)  # reject a zero quaternion, as dt > 0 does
         _ukf_scale(alpha, beta, kappa, s_mat.shape[0])
         return q.copy(), w.copy(), aug_state.copy(), s_mat.copy()
     n_total = s_mat.shape[0]
@@ -123,7 +137,7 @@ def _predict_sqrt_augmented(
     if dynamics is None:
         noise = _build_process_noise_augmented(acceleration_psd, aug_psd, dt)
     else:
-        _, noise = augmented_process.process_noise(
+        noise = augmented_process.process_noise(
             q, w, aug_state, aug_meta, acceleration_psd, aug_psd, dynamics[0], dynamics[1], dt
         )
 
@@ -218,7 +232,7 @@ def _correct_srukf_augmented(
     q_next = normalize_quaternion(multiply(rotation_vector_to_quaternion(delta[:3]), q))
     w_next = w + delta[3:6]
     aug_next = aug_state + delta[6:]
-    _clamp_inertia_augmented(aug_next, aug_meta)
+    clamp_inertia_augmented(aug_next, aug_meta)
 
     u_mat = gain @ s_z
     s_raw = s_mat.copy()
@@ -356,11 +370,18 @@ def _step_augmented_srukf(
 
     for i in range(code.size):
         kind = code[i]
-        if not enabled[i] or kind not in (0, 1, 2, 3, 4, 5):
+        if not enabled[i] or kind not in (
+            SENSOR_GYROSCOPE,
+            SENSOR_MAGNETOMETER,
+            SENSOR_AUTONOMOUS_STAR_TRACKER,
+            SENSOR_COARSE_SUN_SENSOR,
+            SENSOR_FINE_SUN_SENSOR,
+            SENSOR_FINE_EARTH_SENSOR,
+        ):
             continue
-        obs_width = 4 if kind == 2 else (3 if kind in (0, 1) else (1 if kind == 3 else 2))
+        obs_width = SENSOR_WIDTHS[kind]
         observed = readings[offsets[i] : offsets[i] + obs_width]
-        if kind == 2 and observed.size == 4 and not np.any(observed):
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER and observed.size == 4 and not np.any(observed):
             continue
         if not np.all(np.isfinite(observed)):
             continue
@@ -372,10 +393,12 @@ def _step_augmented_srukf(
         dx_pts = _state_deviations_augmented(
             q_pts, w_pts, aug_pts, q, w, aug_state
         )
-        meas_width = 3 if kind in (0, 1, 2) else obs_width
+        meas_width = SENSOR_RESIDUAL_WIDTHS[kind]
         s_r = _sensor_noise_sqrt(kind, meas_width, chol[i], scalars[i])
 
-        if kind == 0:
+        on_rail = saturated(kind, observed, scalars[i])
+        latent_magnetic = use_latent_field(kind, scalars[i])
+        if kind == SENSOR_GYROSCOPE:
             mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
             mount = quaternion_to_dcm(mount_q)
             b_off = sensor_bias_map[i, 0]
@@ -386,7 +409,7 @@ def _step_augmented_srukf(
             z_mean = w_m @ z_pts
             dz_pts = z_pts - z_mean
             residual = observed - z_mean
-        elif kind == 2:
+        elif kind == SENSOR_AUTONOMOUS_STAR_TRACKER:
             mount_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
             z_pts = np.empty((count, 4))
             for k in range(count):
@@ -418,7 +441,7 @@ def _step_augmented_srukf(
                 )
                 # No field-of-view test on sigma points: the finite reading is the gate.
                 z_k = _ungated_direction_measurement(
-                    q_pts[k], i, sensor_config, references, b_k, use_override
+                    q_pts[k], i, sensor_config, references, b_k, use_override, latent_magnetic
                 )
                 if not np.all(np.isfinite(z_k)):
                     all_finite = False
@@ -428,13 +451,9 @@ def _step_augmented_srukf(
                 if skipped is not None:
                     skipped[i] += 1.0
                 else:
-                    print(
-                        "WARNING: augmented SRUKF sensor",
-                        i,
-                        "update skipped (predicted measurement is not finite)",
-                    )
+                    report_skipped_update(i)
                 continue
-            if kind == 4 or kind == 5:
+            if kind == SENSOR_FINE_SUN_SENSOR or kind == SENSOR_FINE_EARTH_SENSOR:
                 dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
                 if extra[0, 0] > 0.0 or extra[1, 1] > 0.0:
                     s_r = _noise_sqrt_plus(s_r, extra)
@@ -443,6 +462,16 @@ def _step_augmented_srukf(
                 dz_pts = z_pts - z_mean
                 residual = observed - z_mean
 
+        keep = None
+        effective = observed
+        if on_rail:
+            raw_residual = residual
+            residual, s_r, keep = square_root_observation(
+                observed, scalars[i], residual, s_r, dz_pts, w_c
+            )
+            if not np.any(keep):
+                continue
+            effective = observed + (residual - raw_residual)
         correction = _correct_srukf_augmented(
             q, w, aug_state, s_mat, dx_pts, dz_pts, w_c, s_r, residual, aug_meta
         )
@@ -450,25 +479,39 @@ def _step_augmented_srukf(
             if skipped is not None:
                 skipped[i] += 1.0
             else:
-                print(
-                    "WARNING: augmented SRUKF measurement update skipped (innovation covariance is singular)"
-                )
+                report_skipped_update(i)
             continue
         q, w, aug_state, s_mat, s_z, gain = correction
-        if diagnostics is not None and flags & 0x370:
+        if diagnostics is not None and flags & log_fields.MEASUREMENT_MASK:
             post = residual
-            if flags & 256:
+            if flags & log_fields.LOG_RESIDUAL:
                 post = _augmented_post_residual(
-                    q, w, aug_state, i, observed, sensor_config, sensor_bias_map, references
+                    q,
+                    w,
+                    aug_state,
+                    i,
+                    effective,
+                    sensor_config,
+                    sensor_bias_map,
+                    references,
+                    latent_magnetic,
                 )
-            if flags & 64:
+            if flags & log_fields.LOG_NIS:
                 # The accepted lower factor already passed the scaled pivot test.
-                whitened = np.linalg.solve(s_z, residual)
-                diagnostics[12] = np.dot(whitened, whitened)
-            innovation = s_z @ s_z.T if flags & 32 else s_z
+                whitened = residual.copy()
+                whiten_in_place(s_z, whitened)
+                diagnostics[log_fields.NIS] = np.dot(whitened, whitened)
+            innovation = s_z @ s_z.T if flags & log_fields.LOG_INNOVATION_COV else s_z
             _record_measurement_diagnostics(
-                diagnostics, flags & ~64, meas_width, residual, innovation, post, gain[:6]
+                diagnostics,
+                flags & ~log_fields.LOG_NIS,
+                meas_width,
+                residual,
+                innovation,
+                post,
+                gain[:6],
             )
+            mask_discarded(diagnostics, flags, keep)
 
     p_out = s_mat @ s_mat.T
     return q, w, aug_state, 0.5 * (p_out + p_out.T)

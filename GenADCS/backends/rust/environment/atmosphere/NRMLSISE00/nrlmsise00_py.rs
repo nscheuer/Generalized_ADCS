@@ -1,3 +1,8 @@
+/// Return the NRLMSISE-00 mass density (kg/m^3) at a geodetic point and a UTC time. day_of_year_utc
+/// counts from 1 and seconds_utc is the second of that day. altitude_km is the geodetic altitude in
+/// km; latitude_deg and longitude_deg are in degrees. f107 is the F10.7 flux of the previous day
+/// and f107a its centered 81-day mean (sfu); ap is the daily Ap index. effective_density includes
+/// anomalous oxygen (the drag density).
 #[pyfunction]
 #[pyo3(signature = (day_of_year_utc, seconds_utc, altitude_km, latitude_deg, longitude_deg, f107=150.0, f107a=150.0, ap=4.0, effective_density=true))]
 fn nrlmsise00_density_geodetic(
@@ -10,8 +15,8 @@ fn nrlmsise00_density_geodetic(
     f107a: f64,
     ap: f64,
     effective_density: bool,
-) -> f64 {
-    density_geodetic(
+) -> PyResult<f64> {
+    checked_nrlmsise_density(density_geodetic(
         day_of_year_utc,
         seconds_utc,
         altitude_km,
@@ -21,9 +26,14 @@ fn nrlmsise00_density_geodetic(
         f107a,
         ap,
         effective_density,
-    )
+    ))
+    .map_err(PyValueError::new_err)
 }
 
+/// Return the NRLMSISE-00 mass density (kg/m^3) at a GCRF position (m) and a Julian date (UTC).
+/// f107 is the F10.7 flux of the previous day and f107a its centered 81-day mean (sfu); ap is the
+/// daily Ap index. effective_density includes anomalous oxygen (the drag density). A seven-value
+/// ap_array selects the storm-time Ap history.
 #[pyfunction]
 #[pyo3(signature = (position_inertial_m, epoch_jd, f107=150.0, f107a=150.0, ap=4.0, effective_density=true, ap_array=None))]
 fn nrlmsise00_density(
@@ -66,7 +76,13 @@ fn nrlmsise00_density(
     .map_err(PyValueError::new_err)
 }
 
-/// NRLMSISE-00 with pinned, recorded or fallback F10.7, F10.7A and Ap.
+/// NRLMSISE-00 atmospheric density model with pinned, recorded or fallback F10.7, F10.7A and Ap
+/// indices.
+///
+/// Choose how the solar and geomagnetic indices are found; all arguments are keyword-only. f107 and
+/// f107a (sfu) and ap pin single indices. space_weather is a SpaceWeather record that supplies the
+/// indices of the UTC day. An index that is neither pinned nor recorded falls back to 150 sfu for
+/// F10.7 and F10.7A and to 4 for Ap.
 #[pyclass(name = "NRLMSISE00")]
 struct NRLMSISE00 {
     settings: SpaceWeatherIndices,
@@ -160,6 +176,11 @@ impl NRLMSISE00 {
         (f107, f107a, ap)
     }
 
+    /// Return the NRLMSISE-00 mass density (kg/m^3) at a GCRF position (m) and a Julian date (UTC)
+    /// with the indices of this model. f107, f107a or ap given here replace the model value for
+    /// this call only. effective_density includes anomalous oxygen (the drag density) and a
+    /// seven-value ap_array selects the storm-time Ap history. With a space-weather record the call
+    /// can warn about indices that are outside the record or estimated.
     #[pyo3(signature = (position_inertial_m, epoch_jd, f107=None, f107a=None, ap=None, effective_density=true, ap_array=None))]
     fn density(
         slf: PyRef<'_, Self>,
@@ -213,7 +234,7 @@ impl NRLMSISE00 {
         ap: f64,
         effective_density: bool,
     ) -> PyResult<f64> {
-        Ok(nrlmsise00_density_geodetic(
+        nrlmsise00_density_geodetic(
             day_of_year_utc,
             seconds_utc,
             altitude_km,
@@ -223,9 +244,13 @@ impl NRLMSISE00 {
             f107a,
             ap,
             effective_density,
-        ))
+        )
     }
 
+    /// Return the velocity of an atmosphere that rotates rigidly with the Earth, in inertial
+    /// coordinates (m/s): the cross product of angular_velocity_inertial_rad_s and the
+    /// Earth-centered inertial position (m). The default angular velocity is the Earth rotation
+    /// rate about the inertial z axis. epoch_jd is not used.
     #[staticmethod]
     #[pyo3(signature = (position_inertial_m, epoch_jd, angular_velocity_inertial_rad_s=None))]
     fn velocity(

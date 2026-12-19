@@ -16,24 +16,12 @@ use crate::goals::{Goal, NoGoal, DEFAULT_MU};
 mod time_grid;
 use self::time_grid::time_reached;
 
-pub const GOAL_NONE: i32 = 0;
-pub const GOAL_NADIR: i32 = 1;
-pub const GOAL_ZENITH: i32 = 2;
-pub const GOAL_ALONG_TRACK: i32 = 3;
-pub const GOAL_CROSS_TRACK: i32 = 4;
-pub const GOAL_VELOCITY: i32 = 5;
-pub const GOAL_SUN: i32 = 6;
-pub const GOAL_COORDINATE: i32 = 7;
-pub const GOAL_COORDINATE_FMC: i32 = 8;
-pub const GOAL_QUATERNION: i32 = 9;
-pub const GOAL_ANGULAR_RATE: i32 = 10;
-pub const GOAL_VECTOR: i32 = 11;
-pub const GOAL_TWO_VECTOR: i32 = 12;
-pub const GOAL_BFIELD: i32 = 13;
-pub const GOAL_ANTI_BFIELD: i32 = 14;
-pub const GOAL_PERP_BFIELD: i32 = 15;
-
-pub const GOAL_PARAM_WIDTH: usize = 4;
+pub use crate::runtime_codes::{
+    GOAL_ALONG_TRACK, GOAL_ANGULAR_RATE, GOAL_ANTI_BFIELD, GOAL_BFIELD, GOAL_COORDINATE,
+    GOAL_COORDINATE_FMC, GOAL_CROSS_TRACK, GOAL_NADIR, GOAL_NONE, GOAL_PARAM_WIDTH,
+    GOAL_PERP_BFIELD, GOAL_QUATERNION, GOAL_SUN, GOAL_TWO_VECTOR, GOAL_VECTOR, GOAL_VELOCITY,
+    GOAL_ZENITH,
+};
 
 pub type DeviceMaskSpec = BTreeMap<String, bool>;
 

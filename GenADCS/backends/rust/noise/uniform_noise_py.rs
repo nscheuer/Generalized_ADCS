@@ -1,8 +1,14 @@
+use super::noise_py::no_standalone_sampling;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use super::uniform_noise::UniformNoise as NativeUniformNoise;
 
+/// Parameters of uniform noise on the closed interval from lower to upper. This is a parameter
+/// object: apply raises NotImplementedError.
+///
+/// Create the parameters. Raises ValueError when a bound is not finite or lower is greater than
+/// upper.
 #[pyclass(name = "UniformNoise")]
 pub struct UniformNoise {
     inner: NativeUniformNoise,
@@ -39,5 +45,12 @@ impl UniformNoise {
         self.inner =
             NativeUniformNoise::new(self.inner.lower, upper).map_err(PyValueError::new_err)?;
         Ok(())
+    }
+
+    /// Parameter object only: raises ``NotImplementedError`` like Python.
+    #[pyo3(signature=(value, dt, rng=None))]
+    fn apply(&self, value: &PyAny, dt: f64, rng: Option<&PyAny>) -> PyResult<PyObject> {
+        let _ = (value, dt, rng);
+        Err(no_standalone_sampling("UniformNoise"))
     }
 }

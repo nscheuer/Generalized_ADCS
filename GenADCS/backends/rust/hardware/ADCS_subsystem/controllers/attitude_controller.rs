@@ -7,7 +7,10 @@ use super::allocator::{
     allocate_l2, allocate_linfinity, allocate_lp, allocate_qp, desaturate_nullspace, Allocator,
     L2Allocator, ALLOC_L2, ALLOC_LP, ALLOC_QP,
 };
-use super::controller::{cross3, read_first_sensor_body, Controller, SensorConfig, CTRL_ATTITUDE};
+use super::controller::{
+    cross3, mat3_vec, read_first_sensor_body, Controller, ControllerOutput, SensorConfig,
+    CTRL_ATTITUDE,
+};
 use super::desaturation::{
     add_leftover_mtq_dump, hogan_schaub_mtq_dump, hogan_schaub_u0, Desaturation, NoDesaturation,
     DESAT_HOGAN_SCHAUB,
@@ -47,14 +50,29 @@ pub fn step(
     mtq_max_dipole: &[f64],
     wheel_commands: &mut [f64],
     dipole_commands: &mut [f64],
-) -> ([f64; 3], [f64; 4], [f64; 3], [f64; 3]) {
-    let (q_d, w_d, w_d_dot, ff_torque) = if ff_kind == FF_PASSTHROUGH {
+) -> ControllerOutput {
+    let (mut q_d, w_d, w_d_dot, ff_torque) = if ff_kind == FF_PASSTHROUGH {
         passthrough_step(q_goal, w_goal, q)
     } else {
         (q, [0.0; 3], [0.0; 3], [0.0; 3])
     };
 
-    let tau_c = if fb_kind == FB_MRP_FEEDBACK_LINEARIZED {
+    let tau_c = if fb_kind == FB_MRP_FEEDBACK_LINEARIZED && q_goal[0].is_nan() {
+        // Without an attitude target, track the body rate directly. The MRP
+        // kinematic terms would depend on the current attitude even with q_d = q.
+        q_d = [f64::NAN; 4];
+        let correction = mat3_vec(kd, std::array::from_fn(|i| w_d[i] - omega[i]));
+        let nu = std::array::from_fn(|i| correction[i] + w_d_dot[i]);
+        let mut momentum = mat3_vec(total_inertia, omega);
+        for (axis, &h) in wheel_axes.iter().zip(wheel_momenta) {
+            for i in 0..3 {
+                momentum[i] += axis[i] * h;
+            }
+        }
+        let gyro = cross3(omega, momentum);
+        let torque = mat3_vec(bus_inertia, nu);
+        std::array::from_fn(|i| gyro[i] + torque[i] + ff_torque[i])
+    } else if fb_kind == FB_MRP_FEEDBACK_LINEARIZED {
         mrp_feedback_linearized_step(
             q,
             omega,
@@ -92,7 +110,12 @@ pub fn step(
     {
         wheel_commands.fill(0.0);
         dipole_commands.fill(0.0);
-        return (ff_torque, q_d, w_d, tau_c);
+        return ControllerOutput {
+            feedforward_torque: ff_torque,
+            feedforward_attitude: q_d,
+            feedforward_rate: w_d,
+            reference_torque: tau_c,
+        };
     }
 
     // LP and QP point with the magnetorquers first and dump afterwards.
@@ -204,7 +227,12 @@ pub fn step(
         wheel_commands.copy_from_slice(&u_rw);
     };
 
-    (ff_torque, q_d, w_d, tau_c)
+    ControllerOutput {
+        feedforward_torque: ff_torque,
+        feedforward_attitude: q_d,
+        feedforward_rate: w_d,
+        reference_torque: tau_c,
+    }
 }
 
 #[derive(Clone)]

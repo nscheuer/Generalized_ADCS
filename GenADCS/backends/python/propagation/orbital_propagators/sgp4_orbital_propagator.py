@@ -19,6 +19,7 @@ from GenADCS.backends.python.propagation.coupled_propagators._state_layout impor
     pack_state,
 )
 from GenADCS.backends.python.state import OrbitalState, State
+from GenADCS.backends.shared import _runtime_spec as layout
 from GenADCS.backends.shared._sgp4_time import advance_epoch, start_epoch
 
 from ._sgp4_kernel import (
@@ -58,8 +59,8 @@ def _integrate_sgp4(
         )
         if err != 0:
             return err
-        y[7:10] = position
-        y[10:13] = velocity
+        y[layout.POSITION] = position
+        y[layout.VELOCITY] = velocity
         if completed % record_every == 0:
             output[completed // record_every] = y
         elif completed == total_steps:
@@ -287,8 +288,8 @@ class SGP4OrbitalPropagator:
         code, position, velocity = sgp4_gcrf_tsince(record, offset + residual_s / 60.0, jd)
         if code:
             raise ValueError(error_message(code))
-        y[7:10] = position
-        y[10:13] = velocity
+        y[layout.POSITION] = position
+        y[layout.VELOCITY] = velocity
 
     def step(
         self, state: State, environment: Environment, dynamics: DynamicsConfig

@@ -1,17 +1,42 @@
 //! Augmented multiplicative EKF with optional sensor bias, inertia, dipole, and torque estimation.
 
+use crate::runtime_codes::{
+    sensor_width, SENSOR_AUTONOMOUS_STAR_TRACKER, SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR, SENSOR_FINE_SUN_SENSOR, SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER,
+};
 use std::f64::consts::PI;
 
-use super::innovation::innovation_solve;
-use super::attitude_mekf::SensorConfig;
+use super::attitude_mekf::{tracker_jacobian, tracker_residual, SensorConfig};
 use super::base::{close, is_psd, symmetric3, Mat3, DIAGNOSTIC_FIELDS};
-use super::direction_correction::{direction_prediction, direction_prediction_ungated, magnetic_projection};
-pub(crate) use math_native::{mv3 as mul3v, qmul as mul, qnormalize_or_identity as normalize};
+use super::direction_correction::{
+    direction_bias_jacobian, direction_prediction, magnetic_projection, measurement_jacobian,
+    raw_magnetic_prediction,
+};
+use super::innovation::innovation_solve;
 use math_native::qnorm as norm4;
 use math_native::{
-    cross3 as cross, quaternion_derivative_native as quaternion_derivative, dot3, qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector,
-    rotvec_to_quat as rotation_to_q, skew3 as skew, so3_left_jacobian,
+    cross3 as cross, dot3, matmul3, quat_to_mat3 as dcm,
+    quaternion_derivative_native as quaternion_derivative, rotvec_to_quat as rotation_to_q,
+    skew3 as skew, so3_left_jacobian,
 };
+pub(crate) use math_native::{mv3 as mul3v, qmul as mul, qnormalize_or_identity as normalize};
+
+use super::saturation::{mask_diagnostics, Saturation};
+
+// kg m^2. Keep estimated diagonal moments away from zero in the rate
+// dynamics. The floor alone cannot ensure a positive definite tensor.
+const INERTIA_FLOOR: f64 = 1e-5;
+
+#[inline]
+pub(crate) fn clamp_inertia_augmented(state: &mut [f64], meta: &AugmentedMeta) {
+    if meta.estimate_inertia {
+        for moment in &mut state[meta.idx_inertia..meta.idx_inertia + 3] {
+            if *moment < INERTIA_FLOOR {
+                *moment = INERTIA_FLOOR;
+            }
+        }
+    }
+}
 
 pub const AUGMENTED_DIAGNOSTIC_FIELDS: [&str; 4] = [
     "estimated_sensor_biases",
@@ -412,7 +437,10 @@ pub fn build_inertia(j6: &[f64]) -> Mat3 {
     ]
 }
 
-fn omega_dot(
+/// Angular acceleration of the standalone augmented prediction:
+/// `J^-1 (applied + m x B_b + tau_aug - w x (J w + h))`, with the estimated
+/// inertia, dipole and torque when they are states.
+pub fn omega_dot(
     q: [f64; 4],
     w: [f64; 3],
     aug_state: &[f64],
@@ -422,12 +450,30 @@ fn omega_dot(
     wheel_momentum: [f64; 3],
     mag_field_i: [f64; 3],
 ) -> Result<[f64; 3], &'static str> {
-    let j = if aug_meta.estimate_inertia {
-        build_inertia(&aug_state[aug_meta.idx_inertia..aug_meta.idx_inertia + 6])
-    } else {
-        nominal_inertia
-    };
+    let factor = InertiaSolve::new(aug_state, aug_meta, nominal_inertia)?;
+    Ok(stage_acceleration(
+        q,
+        w,
+        aug_state,
+        aug_meta,
+        &factor,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+    ))
+}
 
+fn stage_acceleration(
+    q: [f64; 4],
+    w: [f64; 3],
+    aug_state: &[f64],
+    aug_meta: &AugmentedMeta,
+    factor: &InertiaSolve,
+    applied_torque: [f64; 3],
+    wheel_momentum: [f64; 3],
+    mag_field_i: [f64; 3],
+) -> [f64; 3] {
+    let j = factor.matrix;
     let mut torque = applied_torque;
     if aug_meta.estimate_residual_dipole && mag_field_i.iter().all(|x| x.is_finite()) {
         let idx_d = aug_meta.idx_dipole;
@@ -458,10 +504,14 @@ fn omega_dot(
         torque[1] - wx_h[1],
         torque[2] - wx_h[2],
     ];
-    solve3(j, rhs).ok_or("inertia matrix is singular")
+    factor.solve(rhs)
 }
 
-pub(crate) fn rk4_propagate_state(
+/// `d omega_dot / d [dtheta, w, aug_state]`, 3 x (6 + n) row-major, in the
+/// left attitude error: attitude `-J^-1 [m]x [B_b]x`; rate
+/// `J^-1 ([J w + h]x - [w]x J)`; inertia `J^-1 (-E_k omega_dot - w x E_k w)`;
+/// dipole `-J^-1 [B_b]x`; torque `J^-1`; sensor biases zero.
+pub fn omega_dot_jacobian(
     q: [f64; 4],
     w: [f64; 3],
     aug_state: &[f64],
@@ -470,19 +520,115 @@ pub(crate) fn rk4_propagate_state(
     applied_torque: [f64; 3],
     wheel_momentum: [f64; 3],
     mag_field_i: [f64; 3],
-    dt: f64,
-) -> Result<([f64; 4], [f64; 3]), &'static str> {
-    let k1_q = quaternion_derivative(q, w);
-    let k1_w = omega_dot(
+) -> Result<Vec<f64>, &'static str> {
+    let factor = InertiaSolve::new(aug_state, aug_meta, nominal_inertia)?;
+    let wdot = if aug_meta.estimate_inertia {
+        stage_acceleration(
+            q,
+            w,
+            aug_state,
+            aug_meta,
+            &factor,
+            applied_torque,
+            wheel_momentum,
+            mag_field_i,
+        )
+    } else {
+        [0.0; 3]
+    };
+    Ok(stage_jacobian(
         q,
         w,
         aug_state,
         aug_meta,
-        nominal_inertia,
+        &factor,
+        wdot,
+        wheel_momentum,
+        mag_field_i,
+    ))
+}
+
+fn stage_jacobian(
+    q: [f64; 4],
+    w: [f64; 3],
+    aug_state: &[f64],
+    aug_meta: &AugmentedMeta,
+    factor: &InertiaSolve,
+    wdot: [f64; 3],
+    wheel_momentum: [f64; 3],
+    mag_field_i: [f64; 3],
+) -> Vec<f64> {
+    let j = factor.matrix;
+    let cols = 6 + aug_state.len();
+    // Columns of the right-hand side, solved against J below.
+    let mut rhs = vec![[0.0; 3]; cols];
+    if aug_meta.estimate_residual_dipole && mag_field_i.iter().all(|x| x.is_finite()) {
+        let idx_d = aug_meta.idx_dipole;
+        let dipole_b = [aug_state[idx_d], aug_state[idx_d + 1], aug_state[idx_d + 2]];
+        let field_cross = skew(mul3v(dcm(q), mag_field_i));
+        let attitude = matmul3(skew(dipole_b), field_cross);
+        for k in 0..3 {
+            rhs[k] = std::array::from_fn(|i| -attitude[i][k]);
+            rhs[6 + idx_d + k] = std::array::from_fn(|i| -field_cross[i][k]);
+        }
+    }
+    let jw = mul3v(j, w);
+    let momentum = skew([
+        jw[0] + wheel_momentum[0],
+        jw[1] + wheel_momentum[1],
+        jw[2] + wheel_momentum[2],
+    ]);
+    let gyro = matmul3(skew(w), j);
+    for k in 0..3 {
+        rhs[3 + k] = std::array::from_fn(|i| momentum[i][k] - gyro[i][k]);
+    }
+    if aug_meta.estimate_inertia {
+        for k in 0..6 {
+            let mut unit = [0.0; 6];
+            unit[k] = 1.0;
+            let e = build_inertia(&unit);
+            let ew = mul3v(e, wdot);
+            let turn = cross(w, mul3v(e, w));
+            rhs[6 + aug_meta.idx_inertia + k] = std::array::from_fn(|i| -ew[i] - turn[i]);
+        }
+    }
+    if aug_meta.estimate_external_torque {
+        for k in 0..3 {
+            rhs[6 + aug_meta.idx_torque + k][k] = 1.0;
+        }
+    }
+    let mut jacobian = vec![0.0; 3 * cols];
+    for (c, column) in rhs.iter().enumerate() {
+        let solved = factor.solve(*column);
+        for i in 0..3 {
+            jacobian[i * cols + c] = solved[i];
+        }
+    }
+    jacobian
+}
+
+pub(crate) fn rk4_propagate_state(
+    q: [f64; 4],
+    w: [f64; 3],
+    aug_state: &[f64],
+    aug_meta: &AugmentedMeta,
+    factor: &InertiaSolve,
+    applied_torque: [f64; 3],
+    wheel_momentum: [f64; 3],
+    mag_field_i: [f64; 3],
+    dt: f64,
+) -> Result<([f64; 4], [f64; 3]), &'static str> {
+    let k1_q = quaternion_derivative(q, w);
+    let k1_w = stage_acceleration(
+        q,
+        w,
+        aug_state,
+        aug_meta,
+        factor,
         applied_torque,
         wheel_momentum,
         mag_field_i,
-    )?;
+    );
 
     let q2 = normalize([
         q[0] + 0.5 * dt * k1_q[0],
@@ -496,16 +642,16 @@ pub(crate) fn rk4_propagate_state(
         w[2] + 0.5 * dt * k1_w[2],
     ];
     let k2_q = quaternion_derivative(q2, w2);
-    let k2_w = omega_dot(
+    let k2_w = stage_acceleration(
         q2,
         w2,
         aug_state,
         aug_meta,
-        nominal_inertia,
+        factor,
         applied_torque,
         wheel_momentum,
         mag_field_i,
-    )?;
+    );
 
     let q3 = normalize([
         q[0] + 0.5 * dt * k2_q[0],
@@ -519,16 +665,16 @@ pub(crate) fn rk4_propagate_state(
         w[2] + 0.5 * dt * k2_w[2],
     ];
     let k3_q = quaternion_derivative(q3, w3);
-    let k3_w = omega_dot(
+    let k3_w = stage_acceleration(
         q3,
         w3,
         aug_state,
         aug_meta,
-        nominal_inertia,
+        factor,
         applied_torque,
         wheel_momentum,
         mag_field_i,
-    )?;
+    );
 
     let q4 = normalize([
         q[0] + dt * k3_q[0],
@@ -542,16 +688,16 @@ pub(crate) fn rk4_propagate_state(
         w[2] + dt * k3_w[2],
     ];
     let k4_q = quaternion_derivative(q4, w4);
-    let k4_w = omega_dot(
+    let k4_w = stage_acceleration(
         q4,
         w4,
         aug_state,
         aug_meta,
-        nominal_inertia,
+        factor,
         applied_torque,
         wheel_momentum,
         mag_field_i,
-    )?;
+    );
 
     let q_next = normalize([
         q[0] + (dt / 6.0) * (k1_q[0] + 2.0 * k2_q[0] + 2.0 * k3_q[0] + k4_q[0]),
@@ -565,6 +711,170 @@ pub(crate) fn rk4_propagate_state(
         w[2] + (dt / 6.0) * (k1_w[2] + 2.0 * k2_w[2] + 2.0 * k3_w[2] + k4_w[2]),
     ];
     Ok((q_next, w_next))
+}
+
+/// Rates of one standalone stage and their derivative along the
+/// column-wise sensitivity `(tq, tw)`.
+#[allow(clippy::type_complexity)]
+fn standalone_stage(
+    q: [f64; 4],
+    w: [f64; 3],
+    tq: &[[f64; 4]],
+    tw: &[[f64; 3]],
+    aug_state: &[f64],
+    aug_meta: &AugmentedMeta,
+    factor: &InertiaSolve,
+    applied_torque: [f64; 3],
+    wheel_momentum: [f64; 3],
+    mag_field_i: [f64; 3],
+) -> Result<([f64; 4], [f64; 3], Vec<[f64; 4]>, Vec<[f64; 3]>), &'static str> {
+    let k_q = quaternion_derivative(q, w);
+    let k_w = stage_acceleration(
+        q,
+        w,
+        aug_state,
+        aug_meta,
+        factor,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+    );
+    let jacobian = stage_jacobian(
+        q,
+        w,
+        aug_state,
+        aug_meta,
+        factor,
+        k_w,
+        wheel_momentum,
+        mag_field_i,
+    );
+    let cols = tq.len();
+    let basis = super::process_model::quaternion_error_basis(q);
+    let mut d_q = Vec::with_capacity(cols);
+    let mut d_w = Vec::with_capacity(cols);
+    for c in 0..cols {
+        let (a, b) = (tq[c], tw[c]);
+        // q_dot = 0.5 [0; w] (x) ... is bilinear in (q, w).
+        let from_q = quaternion_derivative(a, w);
+        let from_w = quaternion_derivative(q, b);
+        d_q.push(std::array::from_fn(|i| from_q[i] + from_w[i]));
+        // The attitude columns are in the left error: dtheta = 4 G(q)^T dq.
+        let theta: [f64; 3] =
+            std::array::from_fn(|k| 4.0 * (0..4).map(|r| basis[r][k] * a[r]).sum::<f64>());
+        d_w.push(std::array::from_fn(|i| {
+            let row = &jacobian[i * cols..(i + 1) * cols];
+            let mut value = (0..3)
+                .map(|k| row[k] * theta[k] + row[3 + k] * b[k])
+                .sum::<f64>();
+            if c >= 6 {
+                value += row[c];
+            }
+            value
+        }));
+    }
+    Ok((k_q, k_w, d_q, d_w))
+}
+
+/// `(q+, w+, Phi)` of [`rk4_transition_state`], `Phi` 6 x (6 + n) row-major.
+pub type StandaloneTransition = ([f64; 4], [f64; 3], Vec<f64>);
+
+/// `(q+, w+, Phi)`: the one-step RK4 of the standalone prediction and
+/// `Phi = d[dtheta+, w+] / d[dtheta, w, aug_state]` (6 x (6 + n),
+/// row-major) in the left error, chained through the four stages with the
+/// renormalisation of each stage quaternion: `dq = G(q) dtheta` at the start,
+/// `dtheta+ = 4 G(q+)^T dq+` at the end. The mean is bit-for-bit
+/// [`rk4_propagate_state`].
+pub fn rk4_transition_state(
+    q: [f64; 4],
+    w: [f64; 3],
+    aug_state: &[f64],
+    aug_meta: &AugmentedMeta,
+    nominal_inertia: Mat3,
+    applied_torque: [f64; 3],
+    wheel_momentum: [f64; 3],
+    mag_field_i: [f64; 3],
+    dt: f64,
+) -> Result<StandaloneTransition, &'static str> {
+    use super::process_model::{normalization_jacobian, quaternion_error_basis};
+    let n = 6 + aug_state.len();
+    let start = quaternion_error_basis(q);
+    let tq: Vec<[f64; 4]> = (0..n)
+        .map(|c| std::array::from_fn(|r| if c < 3 { start[r][c] } else { 0.0 }))
+        .collect();
+    let tw: Vec<[f64; 3]> = (0..n)
+        .map(|c| std::array::from_fn(|r| if c == 3 + r { 1.0 } else { 0.0 }))
+        .collect();
+    let factor = InertiaSolve::new(aug_state, aug_meta, nominal_inertia)?;
+    let stage = |q: [f64; 4], w: [f64; 3], a: &[[f64; 4]], b: &[[f64; 3]]| {
+        standalone_stage(
+            q,
+            w,
+            a,
+            b,
+            aug_state,
+            aug_meta,
+            &factor,
+            applied_torque,
+            wheel_momentum,
+            mag_field_i,
+        )
+    };
+    // The sensitivity of the stage state y + c d, normalised along v.
+    let advance = |c: f64, dq: &[[f64; 4]], dw: &[[f64; 3]], v: [f64; 4]| {
+        let jacobian = normalization_jacobian(v);
+        let a: Vec<[f64; 4]> = (0..n)
+            .map(|k| {
+                let raw: [f64; 4] = std::array::from_fn(|i| tq[k][i] + c * dq[k][i]);
+                std::array::from_fn(|i| (0..4).map(|j| jacobian[i][j] * raw[j]).sum())
+            })
+            .collect();
+        let b: Vec<[f64; 3]> = (0..n)
+            .map(|k| std::array::from_fn(|i| tw[k][i] + c * dw[k][i]))
+            .collect();
+        (a, b)
+    };
+    let lin4 =
+        |a: [f64; 4], b: [f64; 4], c: f64| -> [f64; 4] { std::array::from_fn(|i| a[i] + c * b[i]) };
+    let lin3 =
+        |a: [f64; 3], b: [f64; 3], c: f64| -> [f64; 3] { std::array::from_fn(|i| a[i] + c * b[i]) };
+    let (k1_q, k1_w, d1_q, d1_w) = stage(q, w, &tq, &tw)?;
+    let v2 = lin4(q, k1_q, 0.5 * dt);
+    let (a2, b2) = advance(0.5 * dt, &d1_q, &d1_w, v2);
+    let (k2_q, k2_w, d2_q, d2_w) = stage(normalize(v2), lin3(w, k1_w, 0.5 * dt), &a2, &b2)?;
+    let v3 = lin4(q, k2_q, 0.5 * dt);
+    let (a3, b3) = advance(0.5 * dt, &d2_q, &d2_w, v3);
+    let (k3_q, k3_w, d3_q, d3_w) = stage(normalize(v3), lin3(w, k2_w, 0.5 * dt), &a3, &b3)?;
+    let v4 = lin4(q, k3_q, dt);
+    let (a4, b4) = advance(dt, &d3_q, &d3_w, v4);
+    let (k4_q, k4_w, d4_q, d4_w) = stage(normalize(v4), lin3(w, k3_w, dt), &a4, &b4)?;
+    let v_next: [f64; 4] = std::array::from_fn(|i| {
+        q[i] + (dt / 6.0) * (k1_q[i] + 2.0 * k2_q[i] + 2.0 * k3_q[i] + k4_q[i])
+    });
+    let q_next = normalize(v_next);
+    let w_next: [f64; 3] = std::array::from_fn(|i| {
+        w[i] + (dt / 6.0) * (k1_w[i] + 2.0 * k2_w[i] + 2.0 * k3_w[i] + k4_w[i])
+    });
+    let sum_q: Vec<[f64; 4]> = (0..n)
+        .map(|k| {
+            std::array::from_fn(|i| d1_q[k][i] + 2.0 * d2_q[k][i] + 2.0 * d3_q[k][i] + d4_q[k][i])
+        })
+        .collect();
+    let sum_w: Vec<[f64; 3]> = (0..n)
+        .map(|k| {
+            std::array::from_fn(|i| d1_w[k][i] + 2.0 * d2_w[k][i] + 2.0 * d3_w[k][i] + d4_w[k][i])
+        })
+        .collect();
+    let (sq, sw) = advance(dt / 6.0, &sum_q, &sum_w, v_next);
+    let end = quaternion_error_basis(q_next);
+    let mut phi = vec![0.0; 6 * n];
+    for k in 0..n {
+        for r in 0..3 {
+            phi[r * n + k] = 4.0 * (0..4).map(|i| end[i][r] * sq[k][i]).sum::<f64>();
+            phi[(3 + r) * n + k] = sw[k][r];
+        }
+    }
+    Ok((q_next, w_next, phi))
 }
 
 pub fn predict_augmented(
@@ -609,7 +919,7 @@ pub fn predict_augmented(
         }
         (qn, w, phi)
     } else {
-        let (qn, wn) = rk4_propagate_state(
+        let (qn, wn, rows) = rk4_transition_state(
             q,
             w,
             aug_state,
@@ -620,116 +930,8 @@ pub fn predict_augmented(
             mag_field_i,
             dt,
         )?;
-        let mut f_mat = vec![0.0; n_total * n_total];
-        let sk_w = skew(w);
-        for i in 0..3 {
-            for j in 0..3 {
-                f_mat[i * n_total + j] = -sk_w[i][j];
-            }
-            f_mat[i * n_total + 3 + i] = -1.0;
-        }
-
-        let eps = 1e-6;
-        for j in 0..3 {
-            let mut d = [0.0; 3];
-            d[j] = eps;
-            let qp = mul(rotation_to_q(d), q);
-            let qm = mul(rotation_to_q([-d[0], -d[1], -d[2]]), q);
-            let fp = omega_dot(
-                qp,
-                w,
-                aug_state,
-                aug_meta,
-                nominal_inertia,
-                applied_torque,
-                wheel_momentum,
-                mag_field_i,
-            )?;
-            let fm = omega_dot(
-                qm,
-                w,
-                aug_state,
-                aug_meta,
-                nominal_inertia,
-                applied_torque,
-                wheel_momentum,
-                mag_field_i,
-            )?;
-            for row in 0..3 {
-                f_mat[(3 + row) * n_total + j] = (fp[row] - fm[row]) / (2.0 * eps);
-            }
-        }
-
-        for j in 0..3 {
-            let mut wp = w;
-            let mut wm = w;
-            wp[j] += eps;
-            wm[j] -= eps;
-            let fp = omega_dot(
-                q,
-                wp,
-                aug_state,
-                aug_meta,
-                nominal_inertia,
-                applied_torque,
-                wheel_momentum,
-                mag_field_i,
-            )?;
-            let fm = omega_dot(
-                q,
-                wm,
-                aug_state,
-                aug_meta,
-                nominal_inertia,
-                applied_torque,
-                wheel_momentum,
-                mag_field_i,
-            )?;
-            for row in 0..3 {
-                f_mat[(3 + row) * n_total + 3 + j] = (fp[row] - fm[row]) / (2.0 * eps);
-            }
-        }
-
-        let mut ap = aug_state.to_vec();
-        let mut am = aug_state.to_vec();
-        for j in 0..n_aug {
-            let step_j = eps * 1.0_f64.max(aug_state[j].abs());
-            ap[j] = aug_state[j] + step_j;
-            am[j] = aug_state[j] - step_j;
-            let fp = omega_dot(
-                q,
-                w,
-                &ap,
-                aug_meta,
-                nominal_inertia,
-                applied_torque,
-                wheel_momentum,
-                mag_field_i,
-            )?;
-            let fm = omega_dot(
-                q,
-                w,
-                &am,
-                aug_meta,
-                nominal_inertia,
-                applied_torque,
-                wheel_momentum,
-                mag_field_i,
-            )?;
-            for row in 0..3 {
-                f_mat[(3 + row) * n_total + 6 + j] = (fp[row] - fm[row]) / (2.0 * step_j);
-            }
-            ap[j] = aug_state[j];
-            am[j] = aug_state[j];
-        }
-
-        let f_dt: Vec<f64> = f_mat.iter().map(|x| x * dt).collect();
-        let f_dt2 = matmul_dyn(&f_dt, n_total, n_total, &f_dt, n_total);
-        let f_dt3 = matmul_dyn(&f_dt2, n_total, n_total, &f_dt, n_total);
         let mut phi = identity_dyn(n_total);
-        for k in 0..(n_total * n_total) {
-            phi[k] += f_dt[k] + 0.5 * f_dt2[k] + (1.0 / 6.0) * f_dt3[k];
-        }
+        phi[..6 * n_total].copy_from_slice(&rows);
         (qn, wn, phi)
     };
 
@@ -928,27 +1130,6 @@ pub(crate) fn direction_measurement_with_bias(
     direction_prediction(&cfg_copy, index, q)
 }
 
-/// [`direction_measurement_with_bias`] with no field-of-view test on fine Sun/Earth angles.
-///
-/// The augmented UKF and SRUKF use this for sigma points: a sigma point is a hypothesis about
-/// the attitude, not a statement that the sensor saw the target. They gate on the reading
-/// instead, like the sequential UKF.
-pub(crate) fn direction_measurement_with_bias_ungated(
-    q: [f64; 4],
-    index: usize,
-    config: &SensorConfig,
-    bias_override: &[f64],
-    use_override: bool,
-) -> Result<(usize, [f64; 3]), &'static str> {
-    if !use_override {
-        return direction_prediction_ungated(config, index, q);
-    }
-    let mut cfg_copy = config.clone();
-    let n = bias_override.len().min(6);
-    cfg_copy.bias[index][..n].copy_from_slice(&bias_override[..n]);
-    direction_prediction_ungated(&cfg_copy, index, q)
-}
-
 pub fn step_augmented(
     q: [f64; 4],
     w: [f64; 3],
@@ -1019,14 +1200,18 @@ fn step_impl(
     // 1. Direction sensors (magnetometer=1, coarse_sun=3, fine_sun=4, fine_earth=5)
     for i in 0..sensor_config.code.len() {
         let kind = sensor_config.code[i];
-        if !sensor_config.enabled[i] || ![1, 3, 4, 5].contains(&kind) {
+        if !sensor_config.enabled[i]
+            || ![
+                SENSOR_MAGNETOMETER,
+                SENSOR_COARSE_SUN_SENSOR,
+                SENSOR_FINE_SUN_SENSOR,
+                SENSOR_FINE_EARTH_SENSOR,
+            ]
+            .contains(&kind)
+        {
             continue;
         }
-        let width = match kind {
-            1 => 3,
-            3 => 1,
-            _ => 2,
-        };
+        let width = sensor_width(kind);
         let off = sensor_config.offsets[i];
         if off + width > readings.len() {
             continue;
@@ -1048,60 +1233,62 @@ fn step_impl(
             vec![0.0; width]
         };
 
-        let Ok((_, expected)) =
+        let mut saturation = Saturation::new(sensor_config, i, observed);
+        let prediction = if saturation.latent_field {
+            raw_magnetic_prediction(sensor_config, i, q, if use_override { &b_est } else { &[] })
+        } else {
             direction_measurement_with_bias(q, i, sensor_config, &b_est, use_override)
-        else {
+        };
+        let Ok((_, expected)) = prediction else {
             continue;
         };
         if expected[..width].iter().any(|x| !x.is_finite()) {
+            sensor_config.report_skipped(
+                i,
+                "augmented MEKF direction",
+                "non-finite direction prediction",
+            );
             continue;
         }
 
         let mut h = vec![0.0; width * n_total];
-        let eps = 1e-7;
-        let mut h_ok = true;
-        for j in 0..3 {
-            let mut d = [0.0; 3];
-            d[j] = eps;
-            let qp = mul(rotation_to_q(d), q);
-            let qm = mul(rotation_to_q([-d[0], -d[1], -d[2]]), q);
-            let Ok((_, fp)) =
-                direction_measurement_with_bias(qp, i, sensor_config, &b_est, use_override)
-            else {
-                h_ok = false;
-                break;
-            };
-            let Ok((_, fm)) =
-                direction_measurement_with_bias(qm, i, sensor_config, &b_est, use_override)
-            else {
-                h_ok = false;
-                break;
-            };
-            for row in 0..width {
-                let val = (fp[row] - fm[row]) / (2.0 * eps);
-                if !val.is_finite() {
-                    h_ok = false;
-                    break;
-                }
-                h[row * n_total + j] = val;
-            }
-            if !h_ok {
-                break;
-            }
-        }
-        if !h_ok {
+        let Ok((_, attitude)) = measurement_jacobian(
+            sensor_config,
+            i,
+            q,
+            &expected,
+            !saturation.latent_field,
+            false,
+        ) else {
             continue;
+        };
+        if attitude[..width]
+            .iter()
+            .flat_map(|row| row[..3].iter())
+            .any(|x| !x.is_finite())
+        {
+            continue;
+        }
+        for row in 0..width {
+            h[row * n_total..row * n_total + 3].copy_from_slice(&attitude[row][..3]);
         }
 
         if use_override {
+            let Ok((_, columns)) = direction_bias_jacobian(sensor_config, i, &expected) else {
+                continue;
+            };
             let u = b_off as usize;
             for j in 0..width {
-                h[j * n_total + 6 + u + j] = 1.0;
+                h[j * n_total + 6 + u + j] = if saturation.latent_field {
+                    1.0
+                } else {
+                    columns[j]
+                };
             }
         }
 
         let mut r_cov = vec![0.0; width * width];
-        if kind == 3 {
+        if kind == SENSOR_COARSE_SUN_SENSOR {
             let std = sensor_config.scalars.get(i).map(|s| s[2]).unwrap_or(0.0);
             r_cov[0] = std * std;
         } else {
@@ -1116,12 +1303,15 @@ fn step_impl(
         let mut residual = vec![0.0; width];
         for j in 0..width {
             let mut r = observed[j] - expected[j];
-            if kind == 4 || kind == 5 {
+            if kind == SENSOR_FINE_SUN_SENSOR || kind == SENSOR_FINE_EARTH_SENSOR {
                 r = (r + PI).rem_euclid(2.0 * PI) - PI;
             }
             residual[j] = r;
         }
 
+        if !saturation.linear(&p, &mut h, &mut residual, &mut r_cov) {
+            continue;
+        }
         let mut projected = None;
         // A fitted bias makes the radial observation informative about the state.
         if !use_override {
@@ -1165,6 +1355,7 @@ fn step_impl(
                 } else {
                     corr.record(out, &residual, &h);
                 }
+                mask_diagnostics(out, 43, saturation.discarded());
             }
             let (qn, wn, an, pn) = corr.next;
             q = qn;
@@ -1186,16 +1377,16 @@ fn step_impl(
             continue;
         }
         let kind = sensor_config.code[i];
-        if kind != 0 && kind != 2 {
+        if kind != SENSOR_GYROSCOPE && kind != SENSOR_AUTONOMOUS_STAR_TRACKER {
             continue;
         }
-        let width = if kind == 0 { 3 } else { 4 };
+        let width = sensor_width(kind);
         let off = sensor_config.offsets[i];
         if off + width > readings.len() {
             continue;
         }
         let value = &readings[off..off + width];
-        if kind == 2 && value == [0.0; 4] {
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER && value == [0.0; 4] {
             continue;
         }
         if value.iter().any(|x| !x.is_finite()) {
@@ -1216,7 +1407,7 @@ fn step_impl(
         }
 
         let mut h = vec![0.0; 3 * n_total];
-        let residual = if kind == 0 {
+        let mut residual = if kind == SENSOR_GYROSCOPE {
             for a in 0..3 {
                 for b in 0..3 {
                     h[a * n_total + 3 + b] = mount[a][b];
@@ -1243,29 +1434,26 @@ fn step_impl(
                 value[2] - (mw[2] + b_est[2]),
             ]
         } else {
-            for a in 0..3 {
-                for b in 0..3 {
-                    h[a * n_total + b] = mount[a][b];
-                }
-            }
-            let predicted = mul(mounting_q, q);
             let q_meas = [value[0], value[1], value[2], value[3]];
-            quaternion_to_rotation_vector(mul(q_meas, conjugate(predicted)))
+            let residual = tracker_residual(q, q_meas, mounting_q);
+            let jacobian = tracker_jacobian(residual, mounting_q);
+            for a in 0..3 {
+                h[a * n_total..a * n_total + 3].copy_from_slice(&jacobian[a]);
+            }
+            residual
         };
 
+        let mut saturation = Saturation::new(sensor_config, i, value);
+        if !saturation.linear(&p, &mut h, &mut residual, &mut noise) {
+            continue;
+        }
         if let Ok(corr) = correct_detail(q, w, &aug_state, &p, n_total, &residual, &h, &noise) {
             if let Some(out) = diagnostics.as_deref_mut() {
                 corr.record(out, &residual, &h);
+                mask_diagnostics(out, 43, saturation.discarded());
             }
             let (qn, wn, mut an, pn) = corr.next;
-            if aug_meta.estimate_inertia {
-                let idx_j = aug_meta.idx_inertia;
-                for k in 0..3 {
-                    if an[idx_j + k] < 1e-5 {
-                        an[idx_j + k] = 1e-5;
-                    }
-                }
-            }
+            clamp_inertia_augmented(&mut an, aug_meta);
             q = qn;
             w = wn;
             aug_state = an;
@@ -1343,46 +1531,65 @@ pub fn step_diagnostics(
 
 // --- Math helpers ---
 
-// Index loops follow the matrix formulas of the other backends.
-#[allow(clippy::needless_range_loop)]
-fn solve3(a: Mat3, b: [f64; 3]) -> Option<[f64; 3]> {
-    let mut mat = [
-        [a[0][0], a[0][1], a[0][2], b[0]],
-        [a[1][0], a[1][1], a[1][2], b[1]],
-        [a[2][0], a[2][1], a[2][2], b[2]],
-    ];
-    for col in 0..3 {
-        let mut pivot = col;
-        let mut max_val = mat[col][col].abs();
-        for row in (col + 1)..3 {
-            if mat[row][col].abs() > max_val {
-                max_val = mat[row][col].abs();
-                pivot = row;
+// Keep the same partial pivoting and singularity threshold as the standalone
+// solve. The parameters do not evolve between RK stages.
+pub(crate) struct InertiaSolve {
+    matrix: Mat3,
+    lu: Mat3,
+    rows: [usize; 3],
+}
+
+impl InertiaSolve {
+    pub(crate) fn new(
+        state: &[f64],
+        meta: &AugmentedMeta,
+        nominal: Mat3,
+    ) -> Result<Self, &'static str> {
+        let matrix = if meta.estimate_inertia {
+            build_inertia(&state[meta.idx_inertia..meta.idx_inertia + 6])
+        } else {
+            nominal
+        };
+        let mut lu = matrix;
+        let mut rows = [0, 1, 2];
+        for col in 0..3 {
+            let mut pivot = col;
+            for row in (col + 1)..3 {
+                if lu[row][col].abs() > lu[pivot][col].abs() {
+                    pivot = row;
+                }
+            }
+            if lu[pivot][col].abs() < 1e-18 || !lu[pivot][col].is_finite() {
+                return Err("inertia matrix is singular");
+            }
+            lu.swap(col, pivot);
+            rows.swap(col, pivot);
+            let diagonal = lu[col];
+            for row in lu.iter_mut().skip(col + 1) {
+                row[col] /= diagonal[col];
+                for k in (col + 1)..3 {
+                    row[k] -= row[col] * diagonal[k];
+                }
             }
         }
-        if max_val < 1e-18 || !max_val.is_finite() {
-            return None;
-        }
-        if pivot != col {
-            mat.swap(col, pivot);
-        }
-        let diag = mat[col][col];
-        for row in (col + 1)..3 {
-            let factor = mat[row][col] / diag;
-            for c in col..4 {
-                mat[row][c] -= factor * mat[col][c];
+        Ok(Self { matrix, lu, rows })
+    }
+
+    fn solve(&self, rhs: [f64; 3]) -> [f64; 3] {
+        let mut x = self.rows.map(|row| rhs[row]);
+        for i in 0..3 {
+            for j in 0..i {
+                x[i] -= self.lu[i][j] * x[j];
             }
         }
-    }
-    let mut x = [0.0; 3];
-    for i in (0..3).rev() {
-        let mut sum = mat[i][3];
-        for j in (i + 1)..3 {
-            sum -= mat[i][j] * x[j];
+        for i in (0..3).rev() {
+            for j in (i + 1)..3 {
+                x[i] -= self.lu[i][j] * x[j];
+            }
+            x[i] /= self.lu[i][i];
         }
-        x[i] = sum / mat[i][i];
+        x
     }
-    Some(x)
 }
 
 pub(crate) fn identity_dyn(n: usize) -> Vec<f64> {

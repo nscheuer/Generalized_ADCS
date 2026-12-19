@@ -8,6 +8,7 @@ use pyo3::types::{PyDict, PyTuple};
 use super::controllers::{Controller, NoController};
 use super::controllers::controllers_py::{
     PyAttitudeController, PyBCross, PyBDot, PyLovera, PyMagSpin, PyNoController, PyWisniewski,
+    PyWisniewskiPD,
 };
 use crate::estimator::attitude_estimator::PyAttitudeEstimator;
 use super::goals::{Goal, NoGoal};
@@ -28,6 +29,13 @@ fn parse_mask(val: &PyAny) -> PyResult<DeviceMaskSpec> {
     Ok(map)
 }
 
+/// One ADCS operating mode: a goal, a controller, an optional estimator and device switches.
+///
+/// Create a mode with a nonempty name. goal defaults to NoGoal and controller to NoController.
+/// estimator, when given, is the attitude estimator of this mode; with reset_estimator true it
+/// starts from its own prior when the mode is entered. sensors and actuators map a device key (for
+/// example a device name or a class name) to True (switch on) or False (switch off); devices that
+/// are not named keep their state. MagSpin with a QuaternionGoal raises ValueError.
 #[pyclass(name = "ADCSMode")]
 #[derive(Clone)]
 pub struct PyADCSMode {
@@ -69,6 +77,7 @@ impl PyADCSMode {
                     || c_ref.extract::<PyRef<PyBCross>>().is_ok()
                     || c_ref.extract::<PyRef<PyLovera>>().is_ok()
                     || c_ref.extract::<PyRef<PyWisniewski>>().is_ok()
+                    || c_ref.extract::<PyRef<PyWisniewskiPD>>().is_ok()
                     || c_ref.extract::<PyRef<PyMagSpin>>().is_ok()
                     || c_ref.extract::<PyRef<PyAttitudeController>>().is_ok();
                 if !is_ctrl {
@@ -162,6 +171,12 @@ impl PyADCSMode {
     }
 }
 
+/// ADCS state machine of one spacecraft: a set of ADCSMode entries, the initial mode and an
+/// optional timeline.
+///
+/// Create the state machine. initial names one of modes, whose names must be unique. timeline is an
+/// optional sequence of (time, target) pairs, with time in elapsed seconds (finite, not negative)
+/// and target a mode name or a Goal.
 #[pyclass(name = "ADCSStateMachine")]
 pub struct PyADCSStateMachine {
     pub(crate) inner: NativeADCSStateMachine,

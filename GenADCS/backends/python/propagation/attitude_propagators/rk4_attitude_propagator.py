@@ -5,6 +5,7 @@ import math
 import numpy as np
 from numba import njit
 
+from GenADCS.backends.shared._sgp4_time import stepped_orbit
 from GenADCS.backends.python.config import DynamicsConfig
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware import Satellite
@@ -31,17 +32,18 @@ from GenADCS.backends.python.state import (
     State,
     WheelMomentumState,
 )
+from GenADCS.backends.shared import _runtime_spec as layout
 
 
 @njit(cache=True, nogil=True)
 def attitude_derivative(
     y: np.ndarray, epoch_jd: float, p: RuntimeParameters, step_start: np.ndarray
 ) -> np.ndarray:
-    q = y[:4].copy()
+    q = y[layout.QUATERNION].copy()
     q /= np.sqrt(np.dot(q, q))
-    omega = y[4:7]
-    position = y[7:10]
-    velocity = y[10:13]
+    omega = y[layout.RATES]
+    position = y[layout.POSITION]
+    velocity = y[layout.VELOCITY]
     conditions = _environment_conditions(position, velocity, epoch_jd, p)
     torque = _body_torque(position, q, p, conditions)
     angular_momentum = p.inertia @ omega
@@ -49,11 +51,11 @@ def attitude_derivative(
         omega_dot = p.inverse_inertia @ (torque - np.cross(omega, angular_momentum))
     else:
         for wheel in range(p.wheel_axes.shape[0]):
-            angular_momentum += p.wheel_axes[wheel] * y[13 + wheel]
+            angular_momentum += p.wheel_axes[wheel] * y[layout.BASE_SIZE + wheel]
         omega_dot = p.inverse_bus_inertia @ (torque - np.cross(omega, angular_momentum))
     dy = np.zeros(y.size)
-    dy[:4] = quaternion_derivative(q, omega)
-    dy[4:7] = omega_dot
+    dy[layout.QUATERNION] = quaternion_derivative(q, omega)
+    dy[layout.RATES] = omega_dot
     if p.wheel_axes.shape[0] != 0:
         _wheel_derivative(
             dy,
@@ -190,11 +192,12 @@ class RK4AttitudePropagator:
         )
         # The orbit stays frozen but its epoch advances by dt, so a loop of
         # step() calls evaluates time-dependent torques at the right time.
-        orbit = OrbitalState.from_cartesian(
+        orbit = stepped_orbit(
+            OrbitalState.from_cartesian,
+            state.orbit,
+            self.dt,
             state.orbit.position,
             state.orbit.velocity,
-            state.orbit.julian_date + self.dt / 86400.0,
-            state.orbit.ephemeris,
         )
         return State(
             AttitudeState(result[:4].copy(), result[4:7].copy()),

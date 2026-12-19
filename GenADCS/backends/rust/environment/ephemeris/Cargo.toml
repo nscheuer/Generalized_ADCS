@@ -1,5 +1,5 @@
 [package]
-name = "adcs-omni-rust-ephemeris"
+name = "genadcs-rust-ephemeris"
 version.workspace = true
 edition = "2021"
 

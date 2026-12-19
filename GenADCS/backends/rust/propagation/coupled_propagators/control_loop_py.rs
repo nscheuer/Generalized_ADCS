@@ -17,6 +17,7 @@ use adcs_subsystem::controllers::lovera::Lovera;
 use adcs_subsystem::controllers::magspin::MagSpin;
 use adcs_subsystem::controllers::runtime::{prepare_controllers, ControllerTable};
 use adcs_subsystem::controllers::wisniewski::Wisniewski;
+use adcs_subsystem::controllers::wisniewski_pd::WisniewskiPD;
 use adcs_subsystem::goals::{
     shared_field_model, AlongTrackGoal, AngularRateGoal, AntiBFieldGoal, BFieldGoal,
     CoordinateFMCGoal, CoordinateGoal, CrossTrackGoal, Goal, NadirGoal, NoGoal, PerpBFieldGoal,
@@ -40,13 +41,13 @@ use obc_subsystem::state_machine::{
     ADCSBinding, After, And, Completion, EstimatorFailed, EstimatorValid, FDIRTriggered,
     GroundStationElevationAbove, HardwareMaskSpec, HoldFor, InEclipse, InFOV, MissionTimeAfter,
     Mode, ModeBindings, Not, Or, StateMachine, SunAngleAbove, SunAngleBelow, Telecommand,
-    ThresholdTrigger, TimelineEntry, Transition, Trigger,
+    ThresholdTrigger, TimelineEntry, Transition, Trigger, Unavailable,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
-use super::control_loop::{CommandSession, ControlLoopContext, SessionUpdate};
+use super::control_loop::{mask, CommandSession, ControlLoopContext, SessionUpdate};
 use super::process_model::ProcessModel;
 use super::sensor_sampling::{estimate_state_from_py, estimator_model_for, process_model_for};
 use super::simulation_sampling::ModelSatellite;
@@ -279,9 +280,16 @@ fn extract_controller(input: &PyAny) -> PyResult<Option<Arc<dyn Controller>>> {
             Ok(Some(Arc::new(law)))
         }
         "Wisniewski" => {
+            let lambda_s = GainInput::Matrix(obj.getattr("lambda_s")?.extract()?);
+            let lambda_q = GainInput::Matrix(obj.getattr("lambda_q")?.extract()?);
+            let mut law = Wisniewski::new(lambda_s, lambda_q).map_err(PyValueError::new_err)?;
+            law.gyro_compensation = obj.getattr("gyro_compensation")?.extract()?;
+            Ok(Some(Arc::new(law)))
+        }
+        "WisniewskiPD" => {
             let kp = GainInput::Matrix(obj.getattr("kp")?.extract()?);
             let kd = GainInput::Matrix(obj.getattr("kd")?.extract()?);
-            let mut law = Wisniewski::new(kp, kd).map_err(PyValueError::new_err)?;
+            let mut law = WisniewskiPD::new(kp, kd).map_err(PyValueError::new_err)?;
             law.gyro_compensation = obj.getattr("gyro_compensation")?.extract()?;
             Ok(Some(Arc::new(law)))
         }
@@ -684,6 +692,12 @@ fn extract_obc_trigger(trig_obj: &PyAny, masks: &PyAny, eph: &mut GoalEphemeris<
             let sub = extract_obc_trigger(trig_obj.getattr("trigger")?, masks, eph)?;
             Ok(Trigger::Not(Not::new(sub).map_err(PyValueError::new_err)?))
         }
+        "Unavailable" => {
+            let sub = extract_obc_trigger(trig_obj.getattr("trigger")?, masks, eph)?;
+            Ok(Trigger::Unavailable(
+                Unavailable::new(sub).map_err(PyValueError::new_err)?,
+            ))
+        }
         "RateBelow" => Ok(Trigger::RateBelow(
             ThresholdTrigger::new(trig_obj.getattr("threshold")?.extract()?, "RateBelow")
                 .map_err(PyValueError::new_err)?,
@@ -946,6 +960,16 @@ pub(super) fn build_control_loop_context(
     ephemerides: &mut ephemeris_native::EphemerisCache,
     member: usize,
 ) -> PyResult<Option<ControlLoopContext>> {
+    if runtime_py.hasattr("wheel_speed_config")? {
+        let config = runtime_py.getattr("wheel_speed_config")?;
+        if !config.is_none() {
+            let rows: Vec<[f64; 10]> = config.call_method0("tolist")?.extract()?;
+            if rows.len() != runtime.wheel_inertias.len() {
+                return Err(PyValueError::new_err("expected one encoder per wheel"));
+            }
+            sampler.wheel_speeds = Some(super::wheel_speed::WheelSpeedSampler::new(rows, dt_ctrl));
+        }
+    }
     let adcs = match adcs_opt.filter(|o| !o.is_none()) {
         Some(a) => a,
         None => {
@@ -965,7 +989,6 @@ pub(super) fn build_control_loop_context(
     }
     let sensor_type_refs: Vec<&str> = sensor_types.iter().map(String::as_str).collect();
 
-    let mut rw_max_momentum: Vec<f64> = Vec::new();
     let mut rw_max_torque: Vec<f64> = Vec::new();
     let mut rw_enabled_init: Vec<bool> = Vec::new();
     let rws_py = adcs.getattr("reaction_wheels")?;
@@ -977,12 +1000,6 @@ pub(super) fn build_control_loop_context(
             } else {
                 true
             };
-            let h_max = if rw.hasattr("max_momentum")? {
-                rw.getattr("max_momentum")?.extract::<f64>()?
-            } else {
-                0.0
-            };
-            rw_max_momentum.push(h_max);
             rw_max_torque.push(rw.getattr("max_torque")?.extract::<f64>()?);
             rw_enabled_init.push(en);
         }
@@ -1085,7 +1102,14 @@ pub(super) fn build_control_loop_context(
         Some(o) => Some(extract_obc_subsystem(o, masks, &mut eph)?),
         None => None,
     };
-    let obc_rt = prepare_obc_with_rw_limits(
+    // OBC guards, FDIR and desaturation share the assumed wheel capacity.
+    // The plant still clips at its own limit.
+    let assumed: Option<ModelSatellite> = sampler.controller_model.clone();
+    let capacity = match assumed.as_ref() {
+        Some(model) => &model.wheel_max_momentum,
+        None => &runtime.wheel_max_momentum,
+    };
+    let mut obc_rt = prepare_obc_with_rw_limits(
         obc_native.as_ref(),
         &adcs_mode_to_id,
         Some(&mut obc_gt),
@@ -1093,9 +1117,10 @@ pub(super) fn build_control_loop_context(
         &rw_name_refs,
         &mtq_name_refs,
         &thruster_name_refs,
-        &rw_max_momentum,
+        capacity,
     )
     .map_err(PyValueError::new_err)?;
+    obc_rt.reference_radius_m = runtime.radius;
     for obj in obc_gt.objects.into_iter().skip(adcs_sm_rt.goal_objects.len()) {
         adcs_sm_rt.goal_objects.push(obj);
     }
@@ -1119,7 +1144,6 @@ pub(super) fn build_control_loop_context(
 
     // The controllers assume their model satellite's inertia and actuators
     // (the plant's without one).
-    let assumed: Option<ModelSatellite> = sampler.controller_model.clone();
     let (rw_max_torque, plant_wheel_max) = match assumed.as_ref() {
         Some(model) => (model.wheel_max_torque.clone(), rw_max_torque),
         None => (rw_max_torque, Vec::new()),
@@ -1168,11 +1192,8 @@ pub(super) fn build_control_loop_context(
         Some(bus_inertia),
     )
     .map_err(PyValueError::new_err)?;
-    adcs_subsystem::controllers::runtime::validate_desaturation_targets(
-        &ctrl_rt,
-        &runtime.wheel_max_momentum,
-    )
-    .map_err(PyValueError::new_err)?;
+    adcs_subsystem::controllers::runtime::validate_desaturation_targets(&ctrl_rt, capacity)
+        .map_err(PyValueError::new_err)?;
 
     // The runtime state of every mode estimator, one slot per object (slot 0
     // is the subsystem estimator), and the recorded columns sized for all.
@@ -1182,6 +1203,7 @@ pub(super) fn build_control_loop_context(
     // Each estimator's own model satellite, parallel to `mode_states`.
     let mut mode_models: Vec<Option<ModelSatellite>> = Vec::new();
     let mut mode_slot: Vec<usize> = Vec::new();
+    let mut mode_saturation = Vec::new();
     if has_adcs_sm {
         let subsystem = adcs.getattr("estimator")?;
         let inertia_py = pyo3::types::PyList::new(
@@ -1197,6 +1219,7 @@ pub(super) fn build_control_loop_context(
                 mode_slot.push(1 + k);
             } else {
                 objects.push(est);
+                mode_saturation.push(super::sensor_sampling::saturation_for(Some(est))?);
                 // The mode estimator's own model satellite: its sensors name
                 // the bias blocks and its inertia is the nominal inertia.
                 match estimator_model_for(_py, est, estimator_models)? {
@@ -1273,8 +1296,11 @@ pub(super) fn build_control_loop_context(
     )
     .with_mode_processes(mode_processes)
     .with_mode_models(mode_models)
+    .with_mode_saturation(mode_saturation)
     .with_plant_limits(plant_wheel_max, &runtime.mtq_max_dipole);
-    if (ctx.obc_rt.has_eclipse_cond || ctx.obc_rt.has_sun_cond) && runtime.ephemeris.is_none() {
+    if (ctx.obc_rt.conditions.has_eclipse || ctx.obc_rt.conditions.has_sun)
+        && runtime.ephemeris.is_none()
+    {
         ctx.ephemeris = Some(eph.load()?);
     }
     if ctx.has_obc {
@@ -1320,10 +1346,10 @@ pub(super) fn attach_control_logs_to_pydict(
                 .into_pyarray(py),
         )?;
     }
-    if (ctx.ctrl_log_flags & 63) != 0 {
+    if (ctx.ctrl_log_flags & mask::FIXED) != 0 {
         let log = numpy::ndarray::Array2::from_shape_vec((rows, 20), ctx.ctrl_log.clone())
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        if (ctx.ctrl_log_flags & 1) != 0 {
+        if (ctx.ctrl_log_flags & mask::GOAL_ATTITUDE) != 0 {
             dict.set_item(
                 "goal_attitude",
                 log.slice(numpy::ndarray::s![.., 0..4])
@@ -1331,7 +1357,7 @@ pub(super) fn attach_control_logs_to_pydict(
                     .into_pyarray(py),
             )?;
         }
-        if (ctx.ctrl_log_flags & 2) != 0 {
+        if (ctx.ctrl_log_flags & mask::GOAL_RATE) != 0 {
             dict.set_item(
                 "goal_rate",
                 log.slice(numpy::ndarray::s![.., 4..7])
@@ -1339,7 +1365,7 @@ pub(super) fn attach_control_logs_to_pydict(
                     .into_pyarray(py),
             )?;
         }
-        if (ctx.ctrl_log_flags & 4) != 0 {
+        if (ctx.ctrl_log_flags & mask::FEEDFORWARD_TORQUE) != 0 {
             dict.set_item(
                 "feedforward_torque",
                 log.slice(numpy::ndarray::s![.., 7..10])
@@ -1347,7 +1373,7 @@ pub(super) fn attach_control_logs_to_pydict(
                     .into_pyarray(py),
             )?;
         }
-        if (ctx.ctrl_log_flags & 8) != 0 {
+        if (ctx.ctrl_log_flags & mask::FEEDFORWARD_ATTITUDE) != 0 {
             dict.set_item(
                 "feedforward_attitude",
                 log.slice(numpy::ndarray::s![.., 10..14])
@@ -1355,7 +1381,7 @@ pub(super) fn attach_control_logs_to_pydict(
                     .into_pyarray(py),
             )?;
         }
-        if (ctx.ctrl_log_flags & 16) != 0 {
+        if (ctx.ctrl_log_flags & mask::FEEDFORWARD_RATE) != 0 {
             dict.set_item(
                 "feedforward_rate",
                 log.slice(numpy::ndarray::s![.., 14..17])
@@ -1363,7 +1389,7 @@ pub(super) fn attach_control_logs_to_pydict(
                     .into_pyarray(py),
             )?;
         }
-        if (ctx.ctrl_log_flags & 32) != 0 {
+        if (ctx.ctrl_log_flags & mask::REFERENCE_TORQUE) != 0 {
             dict.set_item(
                 "reference_torque",
                 log.slice(numpy::ndarray::s![.., 17..20])
@@ -1372,7 +1398,7 @@ pub(super) fn attach_control_logs_to_pydict(
             )?;
         }
     }
-    if (ctx.ctrl_log_flags & 64) != 0 {
+    if (ctx.ctrl_log_flags & mask::COMMANDED_WHEEL_TORQUE) != 0 {
         let rw_log = numpy::ndarray::Array2::from_shape_vec(
             (rows, ctx.n_wheels),
             ctx.cmd_rw_log.clone(),
@@ -1380,7 +1406,7 @@ pub(super) fn attach_control_logs_to_pydict(
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
         dict.set_item("commanded_wheel_torque", rw_log.into_pyarray(py))?;
     }
-    if (ctx.ctrl_log_flags & 128) != 0 {
+    if (ctx.ctrl_log_flags & mask::COMMANDED_MAGNETIC_DIPOLE) != 0 {
         let mtq_log = numpy::ndarray::Array2::from_shape_vec(
             (rows, ctx.n_mtqs),
             ctx.cmd_mtq_log.clone(),
@@ -1388,7 +1414,7 @@ pub(super) fn attach_control_logs_to_pydict(
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
         dict.set_item("commanded_magnetic_dipole", mtq_log.into_pyarray(py))?;
     }
-    if (ctx.ctrl_log_flags & 512) != 0 {
+    if (ctx.ctrl_log_flags & mask::THRUSTER_ENABLED) != 0 {
         let thruster_log = numpy::ndarray::Array2::from_shape_vec(
             (rows, ctx.n_thrusters),
             ctx.thruster_log.clone(),

@@ -1,4 +1,5 @@
 #pragma once
+#include "../../runtime_codes.hpp"
 #include "base.hpp"
 #include <iostream>
 #include <map>
@@ -7,8 +8,7 @@
 
 namespace omni::hardware::estimator {
 struct Sensor {
-  int code = -1; // 0 gyro, 1 magnetometer, 2 tracker, 3 coarse Sun, 4 fine Sun,
-                 // 5 fine Earth
+  int code = -1; // a SENSOR_* kind from runtime_codes.hpp
   Eigen::Vector4d orientation = Eigen::Vector4d(1, 0, 0, 0);
   Eigen::Vector4d misalignment = Eigen::Vector4d(1, 0, 0, 0);
   Eigen::Vector3d bias = Eigen::Vector3d::Zero();
@@ -21,17 +21,20 @@ struct Sensor {
   Eigen::Vector3d normal = Eigen::Vector3d::UnitZ();
   Eigen::Vector2d fov = Eigen::Vector2d::Zero();
   double sensitivity = 0.0, saturation = 0.0, noise_std = 0.0;
-  /// A simulation counts this sensor's skipped updates here. Null in a direct
-  /// filter call, which prints a warning instead.
+  /// Skipped updates of this sensor are counted here: by a simulation, or by
+  /// the Python binding of a direct filter call, which then warns.
   double *skipped = nullptr;
+  // Bare step calls have no estimator settings, matching zero-initialized
+  // Python and Rust sensor tables. Simulation installs the active policy.
+  int saturation_policy = SATURATION_AS_REPORTED;
+  double saturation_inflation = 1.0;
 };
-/// Count or print a finite reading that a filter could not use.
-inline void report_skipped(const Sensor &sensor, const std::string &update,
-                           const std::string &reason) {
+/// Count a finite reading that a filter could not use. The update and the
+/// reason only document the call site: every backend reports the same text.
+inline void report_skipped(const Sensor &sensor, const std::string & /*update*/,
+                           const std::string & /*reason*/) {
   if (sensor.skipped)
     ++*sensor.skipped;
-  else
-    std::cerr << "WARNING: " + update + " update skipped (" + reason + ")\n";
 }
 struct Correction {
   State state;
@@ -65,8 +68,10 @@ public:
                             const ProcessInputs *inputs = nullptr);
   static State predict(const State &state,
                        const Eigen::Matrix3d &acceleration_psd, double dt);
-  /// Propagate with the rigid-body process model using an RK4 mean,
-  /// Van Loan Phi and Qd at the prior mean plus the held actuator noise.
+  /// Propagate with the rigid-body process model: an RK4 mean, Phi the exact
+  /// derivative of that step (error_transition), the Van Loan acceleration
+  /// noise at the prior mean and the held actuator noise through the exact
+  /// command columns.
   static State predict_dynamics(const State &state,
                                 const Eigen::Matrix3d &acceleration_psd,
                                 double dt, const ProcessModel &model,
@@ -78,6 +83,13 @@ public:
                                  const Eigen::Vector3d &measured_rate,
                                  const Eigen::Matrix3d &mounting,
                                  const Eigen::Matrix3d &covariance);
+  /// Star-tracker residual Log(z (M q)*), M the normalised mounting quaternion.
+  static Eigen::Vector3d tracker_residual(const Eigen::Vector4d &q, const Eigen::Vector4d &measured,
+                                          const Eigen::Vector4d &mounting_quaternion);
+  /// H = -d tracker_residual / d e in the left attitude error q = Exp(e) q;
+  /// residual is tracker_residual at q.
+  static Eigen::Matrix3d tracker_jacobian(const Eigen::Vector3d &residual,
+                                          const Eigen::Vector4d &mounting_quaternion);
   static Correction
   correct_star_tracker(const State &state,
                        const Eigen::Vector4d &measured_quaternion,

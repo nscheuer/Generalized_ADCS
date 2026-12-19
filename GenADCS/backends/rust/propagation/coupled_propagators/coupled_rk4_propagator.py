@@ -23,12 +23,18 @@ class CoupledRK4Propagator:
         y=pack_state(state,runtime.wheel_commands.size)
         return integrate_rk4(y,state.orbit.julian_date,self.dt,float(tf),runtime,progress,progress_chunk_steps,record_every)
 
-    def step(self,state,satellite,environment,dynamics):
-        config=(id(satellite),id(environment),id(dynamics))
-        if self._configuration!=config:
-            self._runtime=_prepare(satellite,environment,dynamics)
-            self._configuration=config
-        y=pack_state(state,self._runtime.wheel_commands.size)
-        y=project(y,self._runtime)
-        result=rk4_step(y,state.orbit.julian_date,self.dt,self._runtime)
-        return unpack_state(result,state,self.dt)
+    def step(self, state, satellite, environment, dynamics):
+        # Keep the objects alive. Python can recycle an ID once its owner is released.
+        cached = self._configuration
+        if (
+            cached is None
+            or cached[0] is not satellite
+            or cached[1] is not environment
+            or cached[2] is not dynamics
+        ):
+            self._runtime = _prepare(satellite, environment, dynamics)
+            self._configuration = (satellite, environment, dynamics)
+        y = pack_state(state, self._runtime.wheel_commands.size)
+        y = project(y, self._runtime)
+        result = rk4_step(y, state.orbit.julian_date, self.dt, self._runtime)
+        return unpack_state(result, state, self.dt)

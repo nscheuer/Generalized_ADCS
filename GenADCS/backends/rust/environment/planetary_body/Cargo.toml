@@ -1,5 +1,5 @@
 [package]
-name = "adcs-omni-rust-planetary-body"
+name = "genadcs-rust-planetary-body"
 version.workspace = true
 edition = "2021"
 

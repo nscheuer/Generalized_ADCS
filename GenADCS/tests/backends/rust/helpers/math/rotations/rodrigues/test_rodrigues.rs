@@ -40,8 +40,10 @@ fn class_constructors_rotation_and_validation() {
         let from_q = Rodrigues::from_quaternion(py, q.into_py(py).as_ref(py)).unwrap();
         assert!((from_q.p[2] - p.p[2]).abs() < 1e-12);
         let m = p.to_dcm(py).unwrap();
-        let from_m = Rodrigues::from_dcm(py, pymat(py, &m.m).as_ref(py)).unwrap();
+        let from_m = Rodrigues::from_dcm(py, m.as_ref(py)).unwrap();
         assert!((from_m.p[2] - p.p[2]).abs() < 1e-12);
+        let reflection = vec![vec![1., 0., 0.], vec![0., 1., 0.], vec![0., 0., -1.]].into_py(py);
+        assert!(Rodrigues::from_dcm(py, reflection.as_ref(py)).is_err());
         let inverse = p.inverse(py).unwrap();
         let result = p.multiply(py, inverse.into_py(py).as_ref(py)).unwrap();
         assert!(result.norm() < 1e-12);
@@ -49,4 +51,12 @@ fn class_constructors_rotation_and_validation() {
         let bad = vec![f64::NAN, 0., 0.].into_py(py);
         assert!(Rodrigues::new(py, Some(bad.as_ref(py))).is_err());
     });
+}
+#[test]
+fn relative_rotation_is_target_after_inverse_reference() {
+    // Quarter turns about i (reference) and j (target): j * inverse(i) = [1, -1, 1, 1] / 2.
+    let relative = rodrigues_relative_native([0., 1., 0.], [1., 0., 0.]).unwrap();
+    for (value, expected) in relative.iter().zip([-1., 1., 1.]) {
+        assert!((value - expected).abs() < 1e-12);
+    }
 }

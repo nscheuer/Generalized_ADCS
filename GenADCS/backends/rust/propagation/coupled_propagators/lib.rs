@@ -1,5 +1,11 @@
 #![allow(non_local_definitions)]
+use adcs_subsystem::state_layout::{BASE_SIZE, POSITION, QUATERNION, RATES, VELOCITY};
+
 use pyo3::prelude::*;
+
+#[allow(dead_code)]
+#[path = "../../helpers/earth_constants.rs"]
+mod earth_constants;
 
 #[path = "../../dynamics/_body_disturbances.rs"]
 mod body_disturbances;
@@ -30,6 +36,10 @@ mod propagators_py;
 mod separate_solver_py;
 
 #[allow(dead_code)]
+#[path = "../../hardware/ADCS_subsystem/runtime_codes.rs"]
+mod runtime_codes;
+
+#[allow(dead_code)]
 #[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/base.rs"]
 mod base;
 #[allow(dead_code)]
@@ -43,6 +53,8 @@ mod direction_correction;
 mod process_model;
 #[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/innovation.rs"]
 mod innovation;
+#[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/saturation.rs"]
+mod saturation;
 #[allow(dead_code)]
 #[path = "../../hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_mekf.rs"]
 mod attitude_mekf;
@@ -81,6 +93,8 @@ mod sensor_kernels;
 mod sensor_sampling;
 
 mod estimator_health;
+
+mod wheel_speed;
 
 mod simulation_sampling;
 mod control_loop;
@@ -188,3 +202,7 @@ mod test_orbit_sampling;
 #[cfg(test)]
 #[path = "../../../../tests/backends/rust/propagation/test_body_disturbances.rs"]
 mod test_body_disturbances;
+
+#[cfg(test)]
+#[path = "../../../../tests/backends/rust/propagation/test_wheel_speed.rs"]
+mod test_wheel_speed;

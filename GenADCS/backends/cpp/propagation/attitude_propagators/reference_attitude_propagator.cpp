@@ -1,3 +1,5 @@
+#include "../../hardware/ADCS_subsystem/state_layout.hpp"
+
 #include "reference_attitude_propagator.hpp"
 
 #include "../../helpers/math/rotations/rotation_types.hpp"
@@ -10,6 +12,7 @@
 #include <stdexcept>
 
 namespace omni::propagation {
+namespace layout = omni::hardware::layout;
 namespace {
 using Vec3 = Eigen::Vector3d;
 
@@ -40,7 +43,7 @@ void ReferenceAttitudePropagator::apply(
     Eigen::Ref<Eigen::MatrixXd> states, const std::vector<double> &times,
     double initial_julian_date, double mu) const {
   if (states.rows() != static_cast<Eigen::Index>(times.size()) ||
-      states.cols() < 13) {
+      states.cols() < layout::BASE_SIZE) {
     throw std::invalid_argument("states and times have incompatible shapes");
   }
   const std::unique_ptr<omni::environment::DE421> ephemeris =
@@ -57,11 +60,10 @@ void ReferenceAttitudePropagator::apply(
       sun_velocity = 1000.0 * ephemeris->velocity(0, tdb);
     }
     const ReferenceAttitude result = attitude(
-        states.row(row).segment<3>(7).transpose(),
-        states.row(row).segment<3>(10).transpose(), mu, sun_position,
-        sun_velocity);
+        states.row(row).segment<3>(layout::POSITION).transpose(),
+        states.row(row).segment<3>(layout::VELOCITY).transpose(), mu, sun_position, sun_velocity);
     states.row(row).segment<4>(0) = result.quaternion.transpose();
-    states.row(row).segment<3>(4) = result.angular_velocity.transpose();
+    states.row(row).segment<3>(layout::RATES) = result.angular_velocity.transpose();
   }
 }
 
@@ -91,7 +93,14 @@ ReferenceAttitude ReferenceAttitudePropagator::attitude(
     throw std::invalid_argument("orbital radius must be positive");
   }
   const Vec3 acceleration = -mu * position / (radius * radius * radius);
-  const auto radial_pair = unit_and_rate(position, velocity);
+  return attitude_with_rates(position, velocity, velocity, acceleration, sun_position,
+                             sun_velocity);
+}
+
+ReferenceAttitude ReferenceAttitudePropagator::attitude_with_rates(
+    const Vec3 &position, const Vec3 &velocity, const Vec3 &position_rate, const Vec3 &acceleration,
+    const Vec3 &sun_position, const Vec3 &sun_velocity) const {
+  const auto radial_pair = unit_and_rate(position, position_rate);
   const Vec3 radial = radial_pair.first, radial_dot = radial_pair.second;
   const Vec3 tangent_raw = velocity - velocity.dot(radial) * radial;
   const Vec3 tangent_dot_raw =
@@ -115,8 +124,7 @@ ReferenceAttitude ReferenceAttitudePropagator::attitude(
     if (!sun_position.allFinite() || !sun_velocity.allFinite()) {
       throw std::invalid_argument("Sun state must be finite");
     }
-    const auto z_pair = unit_and_rate(sun_position - position,
-                                      sun_velocity - velocity);
+    const auto z_pair = unit_and_rate(sun_position - position, sun_velocity - position_rate);
     z = z_pair.first;
     z_dot = z_pair.second;
     Vec3 reference = tangent, reference_dot = tangent_dot;
