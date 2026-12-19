@@ -25,6 +25,7 @@ from GenADCS import (  # noqa: E402
     DynamicsConfig,
     Earth,
     Environment,
+    OnboardInputs,
     OrbitalState,
     ReactionWheel,
     ResultsFormat,
@@ -86,8 +87,18 @@ initial = State(
     internal=WheelMomentumState(wheel_momentum=np.zeros(1)),  # wheel starts at rest
 )
 solver = CoupledSolver(CoupledRK4Propagator(dt=0.1), tf=150.0, progress=False)
-result = simulate(satellite, environment, dynamics, initial, solver, backend=lesson.backend,
-                  resultsformat=ResultsFormat(satellite_position=True, satellite_velocity=True, N=5, commanded_wheel_torque=True))
+result = simulate(
+    satellite,
+    environment,
+    dynamics,
+    initial,
+    solver,
+    backend=lesson.backend,
+    onboard_inputs=OnboardInputs(attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"),
+    resultsformat=ResultsFormat(
+        satellite_position=True, satellite_velocity=True, N=5, commanded_wheel_torque=True
+    ),
+)
 
 # ---------------------------------------------------------------- numbers
 run = result.satellites["sat_000"]

@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 import GenADCS as g
+from GenADCS import OnboardInputs
 from GenADCS.backends.python.hardware import (
     ADCSMode,
     ADCSStateMachine,
@@ -124,5 +125,11 @@ def test_python_full_simulation_has_no_integration_warning(method: str) -> None:
         warnings.filterwarnings("error", message=".*runs dynamics only.*")
         # The optional estimator_models parameter has no public type annotation yet.
         g.simulate(  # pyright: ignore[reportUnknownMemberType]
-            satellite, g.Environment(), g.DynamicsConfig(), state, solver, backend="Python"
+            satellite,
+            g.Environment(),
+            g.DynamicsConfig(),
+            state,
+            solver,
+            backend="Python",
+            onboard_inputs=OnboardInputs(wheel_momentum="ideal"),
         )

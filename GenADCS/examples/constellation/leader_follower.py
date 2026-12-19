@@ -31,6 +31,7 @@ from GenADCS import (
     Earth,
     Environment,
     NRLMSISE00,
+    OnboardInputs,
     OrbitalState,
     ReactionWheel,
     ResultsFormat,
@@ -161,6 +162,9 @@ def main(backend: str = BACKEND, show: bool = True):
             satellite_rate=True,
             aerodynamic_force=True,
             total_force=True,
+        ),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
         ),
     )
 

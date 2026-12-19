@@ -15,7 +15,10 @@ public:
   void sample(const Vector &state, double time, std::uint64_t tick,
               SampleRows &output, Eigen::Index row);
   void set_enabled(const std::vector<bool> &enabled);
+  void set_ignore_thruster_force(bool ignore) { ignore_thruster_force = ignore; }
+
 private:
+  bool ignore_thruster_force = false;
   Runtime &r;
   std::vector<omni::hardware::Sensor> sensors;
   double epoch;

@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 import GenADCS as g
+from GenADCS import OnboardInputs
 from GenADCS.backends.python.dynamics import StaticResidualDipoleModel
 from GenADCS.backends.python.hardware import ADCSMode, ADCSStateMachine
 from GenADCS.backends.python.hardware.ADCS_subsystem import AttitudeMEKF
@@ -49,6 +50,7 @@ def _run(
         max_workers=1,
         seed=42,
         resultsformat=g.ResultsFormat(estimated_rate=True, satellite_rate=True),
+        onboard_inputs=OnboardInputs(orbit="ideal"),
     )
     assert not results.failures, results.failures
     fields = results[0].satellites["sat_000"].fields

@@ -26,6 +26,7 @@ from GenADCS import (
     Environment,
     KeplerianOrbitalPropagator,
     OrbitalSolver,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     RK4AttitudePropagator,
@@ -163,6 +164,9 @@ def _obc_modes(
         state,
         solver,
         backend=backend,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
+        ),
         resultsformat=ResultsFormat(N=1, obc_mode=True),
     )
     return np.asarray(result.satellites["sat_000"].obc_mode).ravel().astype(int).tolist()

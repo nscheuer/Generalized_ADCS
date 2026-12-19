@@ -22,6 +22,7 @@ from GenADCS import (
     DynamicsConfig,
     Earth,
     Environment,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -100,6 +101,7 @@ def _run(backend: str, obc: OBCSubsystem, steps: int = STEPS) -> np.ndarray:
         state,
         CoupledSolver(CoupledRK4Propagator(dt=DT), tf=steps * DT),
         backend=backend,
+        onboard_inputs=OnboardInputs(orbit="ideal"),
         resultsformat=ResultsFormat(N=1, obc_mode=True),
     )
     return result.satellites["sat_000"].fields["obc_mode"][:, 0]
@@ -241,6 +243,7 @@ def _run_rate_err(backend: str, steps: int) -> tuple[np.ndarray, np.ndarray]:
         state,
         CoupledSolver(CoupledRK4Propagator(dt=dt), tf=steps * dt),
         backend=backend,
+        onboard_inputs=OnboardInputs(wheel_momentum="ideal"),
         resultsformat=ResultsFormat(
             N=1, obc_mode=True, satellite_rate=True, satellite_attitude=True, estimated_rate=True
         ),

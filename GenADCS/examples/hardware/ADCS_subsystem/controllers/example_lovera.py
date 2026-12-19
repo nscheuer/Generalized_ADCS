@@ -29,6 +29,7 @@ from GenADCS import (
     IGRF14,
     Magnetorquer,
     NRLMSISE00,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -164,6 +165,7 @@ def main(show: bool = True):
             gravity_gradient_torque=True,
             magnetic_torque=True,
         ),
+        onboard_inputs=OnboardInputs(attitude="ideal", angular_rate="ideal"),
     )
     plot(
         result,
