@@ -18,6 +18,7 @@ from GenADCS import (
     DynamicsConfig,
     Environment,
     KeplerianOrbitalPropagator,
+    OnboardInputs,
     OrbitalSolver,
     OrbitalState,
     ReactionWheel,
@@ -88,6 +89,7 @@ def _run(
         solver,
         backend=backend,
         resultsformat=ResultsFormat(**fields),
+        onboard_inputs=OnboardInputs(wheel_momentum="ideal"),
     )
     if save_to is not None:
         result.save(save_to)
@@ -437,7 +439,6 @@ def test_custom_reference_uses_selected_orbit_and_preserves_telemetry(use_estima
         sensors=[receiver],
         estimator=CustomEstimator.from_python(update, Q, ZERO, np.eye(6)),
         orbit_estimator=GenADCS.OrbitGNSS(),
-        use_estimated_orbit=use_estimated,
     )
     state = State(
         AttitudeState(Q, ZERO),
@@ -451,6 +452,7 @@ def test_custom_reference_uses_selected_orbit_and_preserves_telemetry(use_estima
         DynamicsConfig(),
         state,
         RK4,
+        onboard_inputs=OnboardInputs(orbit="estimated" if use_estimated else "ideal"),
         resultsformat=ResultsFormat(
             estimated_position=True, satellite_position=True, gnss_reading=True
         ),

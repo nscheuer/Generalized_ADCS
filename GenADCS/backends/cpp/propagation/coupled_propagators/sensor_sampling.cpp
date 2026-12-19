@@ -39,12 +39,12 @@ SensorSampler::SensorSampler(Runtime &runtime,
     r.ephemeris = r.load_ephemeris();
   }
   if (counts[MAGNETOMETER] && !r.igrf && !r.chaos && !r.wmm) {
-    if (r.magnetic_kind == MAGNETIC_IGRF14) {
+    if (r.magnetic_kind == hardware::MAGNETIC_IGRF14) {
       r.igrf = std::make_unique<omni::environment::IGRF14>();
-    } else if (r.magnetic_kind == MAGNETIC_CHAOS8) {
+    } else if (r.magnetic_kind == hardware::MAGNETIC_CHAOS8) {
       r.chaos = std::make_unique<omni::environment::CHAOS8>(
           r.magnetic_include_static);
-    } else if (r.magnetic_kind == MAGNETIC_WMM) {
+    } else if (r.magnetic_kind == hardware::MAGNETIC_WMM) {
       r.wmm = std::make_unique<omni::environment::WMM>();
     } else {
       throw std::invalid_argument("magnetometer requires a magnetic model");
@@ -119,7 +119,9 @@ void SensorSampler::sample(const Vector &y, double time, std::uint64_t tick,
                             : r.wmm->field_inertial_tesla(y.segment<3>(POSITION), jd));
   }
   if (counts[ACCELEROMETER]) {
-    acceleration = array(derivative(y, jd, r).segment<3>(10));
+    Vector dy;
+    derivative(y, jd, r, dy, nullptr, ignore_thruster_force);
+    acceleration = array(dy.segment<3>(10));
     gravity = array(omni::environment::gravity_acceleration_inertial_m_s2(
         y.segment<3>(POSITION), jd, r.mu, r.radius, r.zonals));
     if (r.third_body) {

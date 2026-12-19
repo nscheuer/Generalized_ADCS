@@ -91,7 +91,12 @@ def shortest_arc_goal_quaternion(
         u_b = u_b / u_b_norm
 
     c = np.dot(u_b, body_dir)
-    if c < -1.0 + 1e-12:
+    v = np.cross(u_b, body_dir)
+    sin2 = np.dot(v, v)
+    # Near opposition 1 + cos(theta) can round to zero while the axis
+    # is still well resolved. Use sin²(theta) / (1 - cos(theta)) instead.
+    tol = 4.0 * np.finfo(np.float64).eps
+    if c < 0.0 and sin2 <= tol * tol:
         if abs(body_dir[0]) < 0.9:
             e = np.array([1.0, 0.0, 0.0])
         else:
@@ -100,8 +105,8 @@ def shortest_arc_goal_quaternion(
         k /= np.linalg.norm(k)
         dq = np.array([0.0, k[0], k[1], k[2]])
     else:
-        v = np.cross(u_b, body_dir)
-        dq = np.array([1.0 + c, v[0], v[1], v[2]])
+        scalar = sin2 / (1.0 - c) if c < 0.0 else 1.0 + c
+        dq = np.array([scalar, v[0], v[1], v[2]])
         dq /= np.linalg.norm(dq)
 
     w0, x0, y0, z0 = dq[0], dq[1], dq[2], dq[3]

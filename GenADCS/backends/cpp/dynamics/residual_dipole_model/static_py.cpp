@@ -7,7 +7,10 @@ using omni::dynamics::QuatVector;
 using omni::dynamics::V;
 
 void bind_residual_dipole_model_static(py::module_ &m) {
-  m.def("static_residual_dipole_torque", [](const V &dipole, const V &field, const QuatVector &q) {
-    return omni::dynamics::residual_dipole(dipole, field, q);
-  });
+  m.def(
+      "static_residual_dipole_torque",
+      [](const V &dipole, const V &field, const QuatVector &q) {
+        return omni::dynamics::residual_dipole(dipole, field, q);
+      },
+      py::arg("dipole_b"), py::arg("magnetic_field_i"), py::arg("q_b_from_i"));
 }

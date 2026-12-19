@@ -39,9 +39,6 @@ pub(crate) fn innovation_solve_buffered(
     cols: usize,
     storage: &mut Vec<f64>,
 ) -> Option<()> {
-    if s[..n * n].iter().any(|x| !x.is_finite()) {
-        return None;
-    }
     let mut small = [0.0; 54];
     let scratch = if n <= 6 {
         &mut small[..]
@@ -54,30 +51,7 @@ pub(crate) fn innovation_solve_buffered(
     let (scale, rest) = vectors.split_at_mut(n);
     let (y, x) = rest.split_at_mut(n);
 
-    for i in 0..n {
-        let d = s[i * n + i];
-        if !(d > 0.0) {
-            return None;
-        }
-        scale[i] = 1.0 / d.sqrt();
-    }
-    for j in 0..n {
-        let mut pivot = 1.0;
-        for k in 0..j {
-            pivot -= lower[j * n + k] * lower[j * n + k];
-        }
-        if !(pivot > INNOVATION_PIVOT_TOLERANCE) {
-            return None;
-        }
-        lower[j * n + j] = pivot.sqrt();
-        for i in (j + 1)..n {
-            let mut value = 0.5 * (s[i * n + j] + s[j * n + i]) * scale[i] * scale[j];
-            for k in 0..j {
-                value -= lower[i * n + k] * lower[j * n + k];
-            }
-            lower[i * n + j] = value / lower[j * n + j];
-        }
-    }
+    innovation_factor(s, n, lower, scale)?;
     for c in 0..cols {
         for i in 0..n {
             let mut value = scale[i] * b[i * cols + c];
@@ -100,20 +74,73 @@ pub(crate) fn innovation_solve_buffered(
     Some(())
 }
 
-/// Inverse of the leading `width x width` block of a 3x3 matrix, by [`innovation_solve`].
-pub(crate) fn inverse_submatrix(a: [[f64; 3]; 3], width: usize) -> Option<[[f64; 3]; 3]> {
-    let s: Vec<f64> = (0..width * width).map(|k| a[k / width][k % width]).collect();
-    let mut b: Vec<f64> = (0..width * width)
-        .map(|k| if k / width == k % width { 1.0 } else { 0.0 })
-        .collect();
-    innovation_solve(&s, width, &mut b, width)?;
-    let mut out = [[0.0; 3]; 3];
-    for i in 0..width {
-        for j in 0..width {
-            out[i][j] = b[i * width + j];
+/// Equilibrate and factor an innovation covariance. Write only the lower triangle.
+#[inline]
+fn innovation_factor(s: &[f64], n: usize, lower: &mut [f64], scale: &mut [f64]) -> Option<()> {
+    if s[..n * n].iter().any(|x| !x.is_finite()) {
+        return None;
+    }
+    for i in 0..n {
+        let d = s[i * n + i];
+        if d <= 0.0 {
+            return None;
+        }
+        scale[i] = 1.0 / d.sqrt();
+    }
+    for j in 0..n {
+        let mut pivot = 1.0;
+        for k in 0..j {
+            pivot -= lower[j * n + k] * lower[j * n + k];
+        }
+        if !pivot.is_finite() || pivot <= INNOVATION_PIVOT_TOLERANCE {
+            return None;
+        }
+        lower[j * n + j] = pivot.sqrt();
+        for i in (j + 1)..n {
+            let mut value = 0.5 * (s[i * n + j] + s[j * n + i]) * scale[i] * scale[j];
+            for k in 0..j {
+                value -= lower[i * n + k] * lower[j * n + k];
+            }
+            lower[i * n + j] = value / lower[j * n + j];
         }
     }
-    Some(out)
+    Some(())
+}
+
+/// Solve for all gain rows and the whitened residual using the same 3-axis factor.
+/// The input cross-covariance is already stored one state row at a time.
+pub(crate) fn innovation_gain<const N: usize>(
+    s: [[f64; 3]; 3],
+    mut pht: [[f64; 3]; N],
+    residual: [f64; 3],
+) -> Option<([[f64; 3]; N], f64)> {
+    let mut scale = [0.0; 3];
+    let mut lower = [0.0; 9];
+    innovation_factor(s.as_flattened(), 3, &mut lower, &mut scale)?;
+    let whiten = |mut v: [f64; 3]| {
+        for i in 0..3 {
+            v[i] *= scale[i];
+            for j in 0..i {
+                v[i] -= lower[3 * i + j] * v[j];
+            }
+            v[i] /= lower[3 * i + i];
+        }
+        v
+    };
+    for row in &mut pht {
+        *row = whiten(*row);
+        for i in (0..3).rev() {
+            for j in i + 1..3 {
+                row[i] -= lower[3 * j + i] * row[j];
+            }
+            row[i] /= lower[3 * i + i];
+        }
+        for i in 0..3 {
+            row[i] *= scale[i];
+        }
+    }
+    let nis = whiten(residual).iter().map(|v| v * v).sum();
+    Some((pht, nis))
 }
 
 /// `x^T S^-1 x` over the leading `width x width` block of `S`, or `None` when it fails the

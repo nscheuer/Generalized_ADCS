@@ -12,17 +12,18 @@ FineSunSensor::FineSunSensor(V p, QuatArray q, QuatArray m, M2 covariance, V2 b,
       misalignment(kernels::normalize(m)), noise(covariance), bias(b),
       fov_half_angles(fov), estimate_bias(est_bias) {
   const double a = noise[0][0];
-  const double off_diagonal = 0.5 * (noise[0][1] + noise[1][0]);
+  const double off_diagonal = 0.5 * noise[0][1] + 0.5 * noise[1][0];
   const double d = noise[1][1];
-  const double remainder = d - off_diagonal * off_diagonal / a;
-  if (!(a > 0.0) || !(d > 0.0) ||
-      std::abs(noise[0][1] - noise[1][0]) >
-          1e-12 * (1.0 + std::abs(off_diagonal)) ||
+  if (!(a > 0.0) || !(d > 0.0)) {
+    throw std::invalid_argument("noise covariance must be positive definite");
+  }
+  const double lower = off_diagonal / std::sqrt(a);
+  const double remainder = d - lower * lower;
+  if (std::abs(noise[0][1] - noise[1][0]) > 1e-12 * (1.0 + std::abs(off_diagonal)) ||
       !(remainder > 0.0)) {
     throw std::invalid_argument("noise covariance must be positive definite");
   }
-  noise_cholesky = {{{{std::sqrt(a), 0.0}},
-                     {{off_diagonal / std::sqrt(a), std::sqrt(remainder)}}}};
+  noise_cholesky = {{{{std::sqrt(a), 0.0}}, {{lower, std::sqrt(remainder)}}}};
   const double half_pi = std::acos(-1.0) / 2.0;
   for (double angle : fov_half_angles) {
     if (!(angle > 0.0) || angle > half_pi) {

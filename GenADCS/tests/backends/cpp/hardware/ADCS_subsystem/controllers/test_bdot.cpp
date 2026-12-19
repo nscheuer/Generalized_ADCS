@@ -77,5 +77,18 @@ int main() {
   }
 
   CHECK(omega.norm() < initial_norm);
+
+  // A code without a control law is an error, not a silent NaN command.
+  ControllerRuntime unknown = rt;
+  unknown.kinds[idx] = 99;
+  bool threw_code = false;
+  try {
+    step_controller(idx, dt, q, omega, Eigen::Vector4d::Zero(), Eigen::Vector3d::Zero(),
+                    Eigen::VectorXd::Zero(0), Eigen::Vector3d::Zero(), sc, unknown, ctrl_work,
+                    wheel_cmd, dipole_cmd);
+  } catch (const std::invalid_argument &) {
+    threw_code = true;
+  }
+  CHECK(threw_code);
   return 0;
 }

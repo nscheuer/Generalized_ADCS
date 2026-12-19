@@ -45,7 +45,16 @@ Attitude Determination," Journal of Guidance, Control, and Dynamics 19(5),
 """
 
 import numpy as np
+from GenADCS.backends.shared._runtime_spec import (
+    SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR,
+    SENSOR_FINE_SUN_SENSOR,
+    SENSOR_GYROSCOPE,
+    SENSOR_MAGNETOMETER,
+    EST_QUEST,
+)
 from numba import njit
+from numpy.typing import NDArray
 
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
     conjugate,
@@ -298,10 +307,17 @@ def _angular_sigma(vector, covariance):
 
 
 @njit(cache=True, nogil=True)
-def _css_solve(axes, cosines, infos, gates, use, count):
+def _css_solve(
+    axes: NDArray[np.float64],
+    cosines: NDArray[np.float64],
+    infos: NDArray[np.float64],
+    gates: NDArray[np.float64],
+    use: NDArray[np.bool_],
+    count: int,
+) -> tuple[bool, NDArray[np.float64], NDArray[np.float64], float, NDArray[np.float64]]:
     """Ridge least-squares Sun direction over the rows marked in ``use``.
 
-    Returns ``(found, sun, unit direction, angular sigma)``; see
+    Returns ``(found, sun, unit direction, angular sigma, clean noise covariance)``; see
     :func:`coarse_sun_direction`.
     """
     information = np.zeros((3, 3))
@@ -313,31 +329,107 @@ def _css_solve(axes, cosines, infos, gates, use, count):
             right += infos[k] * cosines[k] * axes[k]
             gate = max(gate, gates[k])
     ridge = CSS_RIDGE * np.trace(information)
-    inverse, ok = _inverse3(information + ridge * np.eye(3))
-    if not ok:
-        return False, np.zeros(3), np.zeros(3), 0.0
-    sun = inverse @ right
+    if not np.isfinite(ridge) or ridge <= 0.0:
+        return False, np.zeros(3), np.zeros(3), 0.0, np.zeros((3, 3))
+    # Solve for the direction and the noise response to each independent
+    # face together. Forming M N M loses precision for a tilted rank-one N.
+    system: np.ndarray[tuple[int, int], np.dtype[np.float64]] = information + ridge * np.eye(3)
+    rhs: np.ndarray[tuple[int, int], np.dtype[np.float64]] = np.zeros((3, 4 + count))
+    rhs[:, 0] = right
+    rhs[:, 1:4] = ridge * np.eye(3)
+    for k in range(count):
+        if use[k]:
+            rhs[:, 4 + k] = np.sqrt(infos[k]) * axes[k]
+    solved = np.linalg.solve(system, rhs)
+    sun = solved[:, 0].copy()
     length = np.sqrt(np.dot(sun, sun))
     if not np.isfinite(length) or length <= 0.0:
-        return False, np.zeros(3), np.zeros(3), 0.0
-    noise_covariance = inverse @ information @ inverse
+        return False, np.zeros(3), np.zeros(3), 0.0, np.zeros((3, 3))
+    response = np.ascontiguousarray(solved[:, 4:])
+    noise_covariance = response @ response.T
     unit = sun / length
-    length_sigma = np.sqrt(max(unit @ noise_covariance @ unit, 0.0))
+    length_variance = float(unit @ noise_covariance @ unit)
+    length_sigma = np.sqrt(max(length_variance, 0.0))
     shortfall = max(0.0, 1.0 - length - CSS_LIT_SIGMAS * length_sigma)
     if 1.0 - shortfall < CSS_MIN_SEEN:
         # Most of the Sun vector is unseen: no usable direction.
-        return False, np.zeros(3), np.zeros(3), 0.0
+        return False, np.zeros(3), np.zeros(3), 0.0, np.zeros((3, 3))
     unseen = gate * gate + shortfall * (2.0 - shortfall)
-    covariance = noise_covariance + unseen * ridge * inverse
+    covariance = noise_covariance + unseen * solved[:, 1:4]
     sigma = max(_angular_sigma(sun, covariance), SIGMA_FLOOR)
-    return True, sun, unit, sigma
+    return True, sun, unit, sigma, noise_covariance
 
 
 @njit(cache=True, nogil=True)
-def coarse_sun_direction(readings, config, weights):
+def _css_check_bounds(
+    axes: NDArray[np.float64],
+    use: NDArray[np.bool_],
+    bounds: NDArray[np.float64],
+    sun: NDArray[np.float64],
+    unit: NDArray[np.float64],
+    sigma: float,
+    noise: NDArray[np.float64],
+) -> tuple[bool, NDArray[np.float64], float]:
+    """Use the unit sphere to recover a missing sign only if the rails resolve it.
+
+    The clipped faces carry no equality weight. Propagate clean face
+    noise through the selected branch of the unit sphere.
+    """
+    first = -1
+    perpendicular = np.zeros(3)
+    span = 0.0
+    for i in range(use.size):
+        if use[i]:
+            if first < 0:
+                first = i
+            else:
+                cross = np.cross(axes[first], axes[i])
+                length = np.linalg.norm(cross)
+                if length > span:
+                    span = length
+                    perpendicular = cross / length
+    # With a full span the clean fit already selects the direction. A
+    # single independent axis leaves a circle, except at normal incidence.
+    planar = span >= PARALLEL_SINE
+    for i in range(use.size):
+        if use[i] and abs(np.dot(axes[i], perpendicular)) > PARALLEL_SINE:
+            planar = False
+    if planar:
+        in_plane = sun - np.dot(sun, perpendicular) * perpendicular
+        missing2 = 1.0 - np.dot(in_plane, in_plane)
+        if missing2 > CSS_LIT_SIGMAS * CSS_RIDGE:
+            offset = np.sqrt(missing2) * perpendicular
+            plus = in_plane + offset
+            minus = in_plane - offset
+            allow_plus = True
+            allow_minus = True
+            for i in range(use.size):
+                if bounds[i] > 0.0:
+                    allow_plus &= np.dot(axes[i], plus) >= bounds[i]
+                    allow_minus &= np.dot(axes[i], minus) >= bounds[i]
+            if allow_plus == allow_minus:
+                return False, np.zeros(3), 0.0
+            # For h = +/-sqrt(1 - p.p), dh = -p.dp/h. The in-plane
+            # perturbation and its completion are perpendicular.
+            trace = np.trace(noise) - perpendicular @ noise @ perpendicular
+            trace += (in_plane @ noise @ in_plane) / missing2
+            angular = np.sqrt(0.5 * max(0.0, trace))
+            return True, plus if allow_plus else minus, max(SIGMA_FLOOR, angular)
+    elif span < PARALLEL_SINE and np.dot(sun, sun) < 1.0 - CSS_LIT_SIGMAS * CSS_RIDGE:
+        return False, np.zeros(3), 0.0
+    for i in range(use.size):
+        if bounds[i] > 0.0 and np.dot(axes[i], unit) < bounds[i]:
+            return False, np.zeros(3), 0.0
+    return True, unit, sigma
+
+
+@njit(cache=True, nogil=True)
+def coarse_sun_direction(
+    readings: NDArray[np.float64], config: SensorConfig, weights: NDArray[np.float64]
+) -> tuple[bool, NDArray[np.float64], float]:
     """One body-frame Sun direction from all lit coarse Sun sensors.
 
-    Each lit sensor ``i`` (finite reading whose value minus bias exceeds
+    Each unsaturated lit sensor ``i`` (finite reading whose value minus bias exceeds
     ``CSS_LIT_SIGMAS`` noise standard deviations, or is positive when the
     noise is zero) gives one row of the cosine model ``a_i . s = c_i`` with
     ``a_i`` its unit normal in the body frame, ``c_i = (y_i - bias_i) /
@@ -356,6 +448,10 @@ def coarse_sun_direction(readings, config, weights):
     A sensor whose normal points away from that solution cannot be lit (its
     reading is noise above the gate), so such sensors are dropped and the
     least squares solved once more.
+
+    Upper-rail readings give lower bounds after allowing three noise
+    standard deviations. They can resolve the sign of a missing component.
+    Withhold a contradictory or ambiguous fit.
 
     Returns ``(found, unit direction, angular sigma)``.
     """
@@ -378,9 +474,11 @@ def coarse_sun_direction(readings, config, weights):
     cosines = np.zeros(n)
     infos = np.zeros(n)
     gates = np.zeros(n)
+    bounds = np.zeros(n)
+    clipped = False
     count = 0
     for i in range(n):
-        if not enabled[i] or code[i] != 3:
+        if not enabled[i] or code[i] != SENSOR_COARSE_SUN_SENSOR:
             continue
         sensitivity = scalars[i, 1]
         noise = scalars[i, 2]
@@ -398,25 +496,33 @@ def coarse_sun_direction(readings, config, weights):
         scale = sensitivity * panel_norm
         sigma = max(noise / scale, SIGMA_FLOOR)
         axes[count] = panel / panel_norm
+        ceiling = scalars[i, 0]
+        if ceiling > 0.0 and value >= ceiling:
+            bounds[count] = (ceiling - bias[i, 0] - CSS_LIT_SIGMAS * noise) / scale
+            clipped = True
         cosines[count] = min(signal / scale, 1.0)
         infos[count] = _sensor_weight(weights, i) / (sigma * sigma)
         gates[count] = CSS_LIT_SIGMAS * noise / scale
         count += 1
     if count == 0:
         return False, np.zeros(3), 0.0
-    use = np.ones(count, dtype=np.bool_)
-    found, sun, unit, sigma = _css_solve(axes, cosines, infos, gates, use, count)
+    use = bounds[:count] <= 0.0
+    found, sun, unit, sigma, noise_covariance = _css_solve(axes, cosines, infos, gates, use, count)
     if not found:
         return False, np.zeros(3), 0.0
     dropped = False
     for k in range(count):
-        if np.dot(axes[k], sun) <= 0.0:
+        if use[k] and np.dot(axes[k], sun) <= 0.0:
             use[k] = False
             dropped = True
     if dropped:
-        found, sun, unit, sigma = _css_solve(axes, cosines, infos, gates, use, count)
+        found, sun, unit, sigma, noise_covariance = _css_solve(
+            axes, cosines, infos, gates, use, count
+        )
         if not found:
             return False, np.zeros(3), 0.0
+    if clipped:
+        return _css_check_bounds(axes, use, bounds, sun, unit, sigma, noise_covariance)
     return True, unit, sigma
 
 
@@ -463,12 +569,12 @@ def determination_observations(readings, config, references, weights):
             continue
         kind_i = code[i]
         back = conjugate(normalize_quaternion(multiply(mis[i], ori[i])))
-        if kind_i == 0:
+        if kind_i == SENSOR_GYROSCOPE:
             value = readings[offsets[i] : offsets[i] + 3] - bias[i, :3]
             if np.all(np.isfinite(value)):
                 rate = rotate_vector(back, value)
                 has_rate = True
-        elif kind_i == 1:
+        elif kind_i == SENSOR_MAGNETOMETER:
             value = readings[offsets[i] : offsets[i] + 3] - bias[i, :3]
             if not np.all(np.isfinite(value)):
                 continue
@@ -483,13 +589,15 @@ def determination_observations(readings, config, references, weights):
             refs[count] = reference / ref_length
             sigmas[count] = sigma / np.sqrt(_sensor_weight(weights, i))
             count += 1
-        elif kind_i == 4 or kind_i == 5:
+        elif kind_i == SENSOR_FINE_SUN_SENSOR or kind_i == SENSOR_FINE_EARTH_SENSOR:
             angles = readings[offsets[i] : offsets[i] + 2] - bias[i, :2]
             if not np.all(np.isfinite(angles)):
                 continue
             if abs(angles[0]) >= 0.5 * np.pi or abs(angles[1]) >= 0.5 * np.pi:
                 continue
-            reference = references[1] if kind_i == 4 else references[2]
+            reference = (  # pyright: ignore[reportUnknownVariableType] -- untyped kernel inputs
+                references[1] if kind_i == SENSOR_FINE_SUN_SENSOR else references[2]
+            )
             ref_length = np.sqrt(np.dot(reference, reference))
             if not ref_length > 0.0:
                 continue
@@ -560,7 +668,7 @@ def triad_covariance_kernel(b1, b2, sigma1, sigma2):
 def step_determination(kind, q, w, covariance, readings, config, references, weights):
     """Resolve attitude and its covariance from one tick of sensor readings.
 
-    ``kind`` selects QUEST (9) or TRIAD (10); ``weights`` holds one weight per
+    ``kind`` selects QUEST (``EST_QUEST``) or TRIAD (``EST_TRIAD``); ``weights`` holds one weight per
     sensor of the ADCS subsystem (see :func:`determination_observations`).
     A gyroscope reading sets the rate. The attitude needs two directions that
     are not parallel in either frame (sine of their angle at least
@@ -590,7 +698,7 @@ def step_determination(kind, q, w, covariance, readings, config, references, wei
                 spans = True
     if not spans:
         return q, w, covariance
-    if kind == 9:
+    if kind == EST_QUEST:
         p_att, ok = wahba_covariance_kernel(bodies, sigmas, n)
         if not ok:
             return q, w, covariance
@@ -680,7 +788,7 @@ def _gyro_noise(readings: np.ndarray, config: SensorConfig) -> np.ndarray:
     enabled, offsets = config.enabled, config.offsets
     covariance = np.zeros((3, 3))
     for i in range(code.size):
-        if not enabled[i] or code[i] != 0:
+        if not enabled[i] or code[i] != SENSOR_GYROSCOPE:
             continue
         value = readings[offsets[i] : offsets[i] + 3] - bias[i, :3]
         if not np.all(np.isfinite(value)):

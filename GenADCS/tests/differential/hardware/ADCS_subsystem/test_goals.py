@@ -90,7 +90,7 @@ def test_goal_exports_and_aliases(goal_backends: dict[str, Any]) -> None:
 
 def test_basic_goals_differential(
     goal_backends: dict[str, Any],
-    goal_runtime: SimpleNamespace,
+    goal_runtime: _GoalRuntime,
     orbital_state: np.ndarray,
 ) -> None:
     epoch_jd = 2460000.5
@@ -162,7 +162,7 @@ def test_orbit_goals_differential(
     goal_name: str,
     constrain_roll: bool,
     goal_backends: dict[str, Any],
-    goal_runtime: SimpleNamespace,
+    goal_runtime: _GoalRuntime,
     orbital_state: np.ndarray,
 ) -> None:
     epoch_jd = 2460000.5
@@ -182,7 +182,7 @@ def test_orbit_goals_differential(
 
 def test_coordinate_goals_differential(
     goal_backends: dict[str, Any],
-    goal_runtime: SimpleNamespace,
+    goal_runtime: _GoalRuntime,
     orbital_state: np.ndarray,
 ) -> None:
     epoch_jd = 2460000.5
@@ -249,7 +249,7 @@ def test_goal_validation_errors(goal_backends: dict[str, Any]) -> None:
 
 def test_orbit_goals_boresight_override(
     goal_backends: dict[str, Any],
-    goal_runtime: SimpleNamespace,
+    goal_runtime: _GoalRuntime,
     orbital_state: np.ndarray,
 ) -> None:
     epoch_jd = 2460000.5

@@ -14,6 +14,10 @@ from GenADCS.backends.python.helpers.math.frames.conversions import (
     ecef_to_gcrf_matrix,
 )
 from GenADCS.backends.python.helpers.math.kepler import keplerian_step
+from GenADCS.backends.shared.earth_constants import (
+    EARTH_EQUATORIAL_RADIUS_M,
+    WGS84_INVERSE_FLATTENING,
+)
 from GenADCS.backends.shared.renamed import accept_alt
 
 from ._orbital_kernels import frame_reference, pointing_reference, unit_rate
@@ -22,8 +26,8 @@ from .goal import Goal, validate_reference_state, validate_vector
 # Forward-motion compensation (CoordinateFMCGoal).
 # Earth rotation rate relative to inertial space [rad/s], as in the atmosphere model.
 _EARTH_RATE = EARTH_ROTATION_RATE_RAD_S
-_WGS84_A = 6378137.0  # WGS84 semi-major axis [m]
-_WGS84_B = 6378137.0 * (1.0 - 1.0 / 298.257223563)  # WGS84 semi-minor axis [m]
+_WGS84_A = EARTH_EQUATORIAL_RADIUS_M  # WGS84 semi-major axis [m]
+_WGS84_B = EARTH_EQUATORIAL_RADIUS_M * (1.0 - 1.0 / WGS84_INVERSE_FLATTENING)  # semi-minor [m]
 _FMC_MIN_SIN_ELEVATION = math.sin(math.radians(1.0))  # limb margin: 1 deg
 _FMC_NEWTON_ITERATIONS = 20
 _FMC_NEWTON_TOLERANCE_S = 1e-9
@@ -147,7 +151,7 @@ def _fmc_line_of_sight(
     # 1. Newton on the squared chord between two WGS84 surface points.
     offset = offset_guess
     converged = False
-    for _ in range(_FMC_NEWTON_ITERATIONS):
+    for i in range(_FMC_NEWTON_ITERATIONS):
         closest_position, closest_velocity = keplerian_step(
             position, velocity, mu, offset
         )
@@ -167,10 +171,24 @@ def _fmc_line_of_sight(
         if not slope > 0.0:
             return False, line_of_sight, rate, 0.0, 0.0
         change = np.dot(separation, separation_rate) / slope
+        # Near the horizon Newton can overshoot the pass into negative
+        # curvature. Limit the local Earth-fixed ground arc to a quarter turn.
+        fixed_velocity = ground_rate - _EARTH_RATE * np.array([-ground[1], ground[0], 0.0])
+        speed = np.linalg.norm(fixed_velocity)
+        arc = 0.5 * math.pi * np.linalg.norm(ground)
+        if abs(change) * speed > arc:
+            change = math.copysign(arc / speed, change)
         offset -= change
         if abs(change) <= _FMC_NEWTON_TOLERANCE_S:
             converged = True
             break
+        if i == _FMC_NEWTON_ITERATIONS - 1 and speed > 0.0:
+            # Near synchronous motion two large phase advances nearly cancel.
+            # Accept only a ground correction within a few rounding units of
+            # the inertial arc, capped at 1 ns of inertial ground motion.
+            rounding = 8.0 * np.finfo(np.float64).eps * abs(offset)
+            tolerance = min(rounding, _FMC_NEWTON_TOLERANCE_S)
+            converged = abs(change) * speed <= tolerance * np.linalg.norm(ground_rate)
     if not converged:
         return False, line_of_sight, rate, 0.0, 0.0
 
@@ -402,7 +420,7 @@ class CoordinateGoal(Goal):
             raise ValueError("latitude must be between -90 and 90 degrees")
         if not -180.0 <= lon <= 180.0:
             raise ValueError("longitude must be between -180 and 180 degrees")
-        if alt_km < -6378.137:
+        if alt_km < -EARTH_EQUATORIAL_RADIUS_M / 1000.0:
             raise ValueError("altitude is below the WGS84 ellipsoid center")
         self.lat_deg = lat
         self.lon_deg = lon
@@ -417,8 +435,8 @@ class CoordinateGoal(Goal):
     def geodetic_to_ecef(lat_deg: float, lon_deg: float, alt_km: float) -> np.ndarray:
         lat = math.radians(lat_deg)
         lon = math.radians(lon_deg)
-        semi_major = 6378137.0
-        flattening = 1.0 / 298.257223563
+        semi_major = EARTH_EQUATORIAL_RADIUS_M
+        flattening = 1.0 / WGS84_INVERSE_FLATTENING
         eccentricity_sq = flattening * (2.0 - flattening)
         altitude_m = alt_km * 1000.0
         prime_vertical = semi_major / math.sqrt(

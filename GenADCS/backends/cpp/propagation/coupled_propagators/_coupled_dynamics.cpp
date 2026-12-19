@@ -41,11 +41,11 @@ void Runtime::initialize_models() {
     ephemeris = load_ephemeris();
   }
   if (residual_dipole || requested_dipole().size() > 0) {
-    if (magnetic_kind == 1) {
+    if (magnetic_kind == hardware::MAGNETIC_IGRF14) {
       igrf = std::make_unique<omni::environment::IGRF14>();
-    } else if (magnetic_kind == 2) {
+    } else if (magnetic_kind == hardware::MAGNETIC_CHAOS8) {
       chaos = std::make_unique<omni::environment::CHAOS8>(magnetic_include_static);
-    } else if (magnetic_kind == 3) {
+    } else if (magnetic_kind == hardware::MAGNETIC_WMM) {
       wmm = std::make_unique<omni::environment::WMM>();
     } else {
       throw std::invalid_argument("unsupported magnetic model");
@@ -91,17 +91,17 @@ Vector derivative(const Vector &y, double jd, const Runtime &r) {
   derivative(y, jd, r, dy);
   return dy;
 }
-void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy,
-                const Vector *step_start) {
+void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy, const Vector *step_start,
+                bool ignore_thruster_force) {
   QuatVector q = y.segment<4>(0);
   q.normalize();
   const V omega = y.segment<3>(4), pos = y.segment<3>(7), vel = y.segment<3>(10);
   double density = 0, illumination = 0;
   V relative = vel, sun = V::Zero(), moon = V::Zero(), field = V::Zero();
   if (r.drag_force || r.drag_torque) {
-    if (r.atmosphere_kind == 2 && r.smad) {
+    if (r.atmosphere_kind == hardware::ATMOSPHERE_SMAD && r.smad) {
       density = r.smad->density(pos, jd);
-    } else if (r.atmosphere_kind == 1) {
+    } else if (r.atmosphere_kind == hardware::ATMOSPHERE_NRLMSISE00) {
       std::array<double, 7> history;
       history.fill(-1.);
       const auto indices = r.space_weather.at(jd);
@@ -196,7 +196,7 @@ void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy,
       force_body += f_i;
       torque += arm_i.cross(f_i);
     }
-    if (!force_body.isZero(0.0)) {
+    if (!ignore_thruster_force && !force_body.isZero(0.0)) {
       force += rot_t * force_body;
     }
   }

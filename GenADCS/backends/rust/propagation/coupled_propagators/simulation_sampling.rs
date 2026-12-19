@@ -119,7 +119,7 @@ pub struct SensorSpec {
 /// is the satellite-to-Sun vector, so the Sun from the Earth's centre is
 /// `sun + pos`.
 pub(super) fn earthshine(s: &SensorSpec, q: [f64; 4], sun: [f64; 3], pos: [f64; 3]) -> f64 {
-    if s.kind != 3 || s.albedo <= 0.0 {
+    if s.kind != SENSOR_COARSE_SUN_SENSOR || s.albedo <= 0.0 {
         return 0.0;
     }
     k::earthshine_measurement(
@@ -206,7 +206,7 @@ pub(super) fn scaled_bias(
     let l = std::array::from_fn(|i| std::array::from_fn(|j| s.chol[i][j]));
     let mut ideal = [0.0; 6];
     match kind {
-        0 => ideal[..3].copy_from_slice(&k::rate_measurement(
+        SENSOR_GYROSCOPE => ideal[..3].copy_from_slice(&k::rate_measurement(
             w,
             ori,
             mis,
@@ -216,18 +216,24 @@ pub(super) fn scaled_bias(
             false,
             k::MeasurementNoise::Off,
         )),
-        1 | 7 => ideal[..3].copy_from_slice(&k::vector_measurement(
-            if kind == 1 { field } else { specific },
-            q,
-            ori,
-            mis,
-            [0.0; 3],
-            l,
-            f64::INFINITY,
-            false,
-            k::MeasurementNoise::Off,
-        )),
-        3 => {
+        SENSOR_MAGNETOMETER | SENSOR_ACCELEROMETER => {
+            ideal[..3].copy_from_slice(&k::vector_measurement(
+                if kind == SENSOR_MAGNETOMETER {
+                    field
+                } else {
+                    specific
+                },
+                q,
+                ori,
+                mis,
+                [0.0; 3],
+                l,
+                f64::INFINITY,
+                false,
+                k::MeasurementNoise::Off,
+            ))
+        }
+        SENSOR_COARSE_SUN_SENSOR => {
             ideal[0] = k::scalar_sun_measurement_with_earthshine(
                 sun_dir,
                 q,
@@ -243,17 +249,23 @@ pub(super) fn scaled_bias(
                 earthshine(s, q, sun, pos),
             )
         }
-        4 | 5 => ideal[..2].copy_from_slice(&k::fine_direction_measurement(
-            if kind == 4 { sun } else { earth },
-            q,
-            ori,
-            mis,
-            [0.0; 2],
-            [[s.chol[0][0], s.chol[0][1]], [s.chol[1][0], s.chol[1][1]]],
-            false,
-            k::MeasurementNoise::Off,
-        )),
-        6 => {
+        SENSOR_FINE_SUN_SENSOR | SENSOR_FINE_EARTH_SENSOR => {
+            ideal[..2].copy_from_slice(&k::fine_direction_measurement(
+                if kind == SENSOR_FINE_SUN_SENSOR {
+                    sun
+                } else {
+                    earth
+                },
+                q,
+                ori,
+                mis,
+                [0.0; 2],
+                [[s.chol[0][0], s.chol[0][1]], [s.chol[1][0], s.chol[1][1]]],
+                false,
+                k::MeasurementNoise::Off,
+            ))
+        }
+        SENSOR_GNSS => {
             ideal[..3].copy_from_slice(&pos);
             ideal[3..].copy_from_slice(&vel);
         }
@@ -723,7 +735,7 @@ impl OrbitSampler {
         // come from the plant at each sample.
         let measurements = specs
             .iter()
-            .filter(|s| s.kind == 6)
+            .filter(|s| s.kind == SENSOR_GNSS)
             .map(|s| {
                 let noise: Mat6 = std::array::from_fn(|i| {
                     std::array::from_fn(|j| (0..6).map(|k| s.chol[i][k] * s.chol[j][k]).sum())
@@ -950,6 +962,7 @@ pub(super) struct OnboardInputs {
 }
 
 pub struct SimulationSampler {
+    pub(super) ignore_thruster_force: bool,
     pub(super) onboard: Option<OnboardInputs>,
     pub(super) onboard_mode: i64,
     pub specs: Vec<SensorSpec>,
@@ -1062,7 +1075,10 @@ impl SimulationSampler {
         }
         let scratch_readings_flat = vec![f64::NAN; total_width];
         let expected_width = if estimate.is_some() {
-            specs.iter().filter(|s| s.kind == 4 || s.kind == 5).count()
+            specs
+                .iter()
+                .filter(|s| s.kind == SENSOR_FINE_SUN_SENSOR || s.kind == SENSOR_FINE_EARTH_SENSOR)
+                .count()
         } else {
             0
         };
@@ -1073,6 +1089,7 @@ impl SimulationSampler {
             .collect();
         Self {
             specs,
+            ignore_thruster_force: false,
             sensor_chol3,
             counts,
             estimator_config,
@@ -1186,7 +1203,7 @@ impl SimulationSampler {
         let Some(orbit) = self.orbit.as_mut() else {
             return Ok(());
         };
-        let gnss = self.specs.iter().filter(|s| s.kind == 6);
+        let gnss = self.specs.iter().filter(|s| s.kind == SENSOR_GNSS);
         for (sensor, measurement) in gnss.zip(&mut orbit.measurements) {
             if sensor.enabled {
                 measurement.value.copy_from_slice(
@@ -1347,7 +1364,8 @@ impl SimulationSampler {
             [0.0; 3]
         };
         let specific = if self.counts[7] > 0 {
-            let d = super::derivative_vec(y, jd, r)?;
+            let mut d = vec![0.; y.len()];
+            super::derivative_with_force_policy(y, jd, r, &mut d, y, self.ignore_thruster_force)?;
             let g = gravity_native::native_acceleration(pos, r.mu, r.radius, &r.zonals)
                 .map_err(|e| e.to_string())?;
             super::sub3(
@@ -1365,23 +1383,27 @@ impl SimulationSampler {
             let kind = s.kind;
             let ori = s.ori;
             let mis = s.mis;
-            if kind == 3 && !visible {
+            if kind == SENSOR_COARSE_SUN_SENSOR && !visible {
                 continue;
             }
-            if (kind == 4 || kind == 5)
+            if (kind == SENSOR_FINE_SUN_SENSOR || kind == SENSOR_FINE_EARTH_SENSOR)
                 && !k::fine_direction_available(
-                    if kind == 4 { sun } else { earth },
+                    if kind == SENSOR_FINE_SUN_SENSOR {
+                        sun
+                    } else {
+                        earth
+                    },
                     q,
                     ori,
                     mis,
                     s.fov,
                     true,
-                    kind == 5 || visible,
+                    kind == SENSOR_FINE_EARTH_SENSOR || visible,
                 )
             {
                 continue;
             }
-            if kind == 2 && !s.tracker_available(earth, sun, q) {
+            if kind == SENSOR_AUTONOMOUS_STAR_TRACKER && !s.tracker_available(earth, sun, q) {
                 continue;
             }
             if let Some(Some(gate)) = self.star_gates.get(index) {
@@ -1404,15 +1426,19 @@ impl SimulationSampler {
                     &mut self.scratch_clean[kind]
                 };
                 match kind {
-                    0 => {
+                    SENSOR_GYROSCOPE => {
                         let v = k::rate_measurement(
                             w, ori, mis, b, l, s.saturation, noisy, z,
                         );
                         dest[s.offset..s.offset + 3].copy_from_slice(&v);
                     }
-                    1 | 7 => {
+                    SENSOR_MAGNETOMETER | SENSOR_ACCELEROMETER => {
                         let v = k::vector_measurement(
-                            if kind == 1 { field } else { specific },
+                            if kind == SENSOR_MAGNETOMETER {
+                                field
+                            } else {
+                                specific
+                            },
                             q,
                             ori,
                             mis,
@@ -1424,11 +1450,11 @@ impl SimulationSampler {
                         );
                         dest[s.offset..s.offset + 3].copy_from_slice(&v);
                     }
-                    2 => {
+                    SENSOR_AUTONOMOUS_STAR_TRACKER => {
                         let v = k::star_tracker_measurement(q, ori, mis, l, z);
                         dest[s.offset..s.offset + 4].copy_from_slice(&v);
                     }
-                    3 => {
+                    SENSOR_COARSE_SUN_SENSOR => {
                         let v = k::scalar_sun_measurement_with_earthshine(
                             sun_dir,
                             q,
@@ -1445,9 +1471,13 @@ impl SimulationSampler {
                         );
                         dest[s.offset] = v;
                     }
-                    4 | 5 => {
+                    SENSOR_FINE_SUN_SENSOR | SENSOR_FINE_EARTH_SENSOR => {
                         let v = k::fine_direction_measurement(
-                            if kind == 4 { sun } else { earth },
+                            if kind == SENSOR_FINE_SUN_SENSOR {
+                                sun
+                            } else {
+                                earth
+                            },
                             q,
                             ori,
                             mis,
@@ -1534,9 +1564,9 @@ impl SimulationSampler {
         self.scratch_readings_flat.fill(f64::NAN);
         for (i, s) in self.specs.iter().enumerate() {
             self.estimator_config.reference[i] = match s.kind {
-                1 => field,
-                3 | 4 => sun,
-                5 => earth,
+                SENSOR_MAGNETOMETER => field,
+                SENSOR_COARSE_SUN_SENSOR | SENSOR_FINE_SUN_SENSOR => sun,
+                SENSOR_FINE_EARTH_SENSOR => earth,
                 _ => [0.0; 3],
             };
             let off = self.estimator_config.offsets[i];
@@ -1957,13 +1987,17 @@ impl SimulationSampler {
             std::array::from_fn(|a| std::array::from_fn(|b| e[start + a * 3 + b]));
         let mut column = 0;
         for (i, s) in self.specs.iter().enumerate() {
-            if s.kind != 4 && s.kind != 5 {
+            if s.kind != SENSOR_FINE_SUN_SENSOR && s.kind != SENSOR_FINE_EARTH_SENSOR {
                 continue;
             }
             // The estimate expects a reading through the estimator's
             // own model of the sensor.
             let expected = k::fine_direction_expected(
-                if s.kind == 4 { sun } else { earth },
+                if s.kind == SENSOR_FINE_SUN_SENSOR {
+                    sun
+                } else {
+                    earth
+                },
                 q_est,
                 self.estimator_config.orientation[i],
                 self.estimator_config.misalignment[i],
@@ -1971,7 +2005,7 @@ impl SimulationSampler {
                 covariance,
                 EXPECTED_READING_MARGIN_SIGMA,
                 s.enabled,
-                s.kind == 5 || visible,
+                s.kind == SENSOR_FINE_EARTH_SENSOR || visible,
             );
             let off = self.estimator_config.offsets[i];
             let arrived = self.scratch_readings_flat[off..off + 2]
@@ -2094,7 +2128,10 @@ impl SimulationSampler {
     pub fn reserve_estimators(&mut self, others: &[EstimateState]) -> Result<(), String> {
         self.layout = RecordLayout::for_estimates(self.estimate.iter().chain(others.iter()))?;
         self.expected_width = if self.layout.width > 0 {
-            self.specs.iter().filter(|s| s.kind == 4 || s.kind == 5).count()
+            self.specs
+                .iter()
+                .filter(|s| s.kind == SENSOR_FINE_SUN_SENSOR || s.kind == SENSOR_FINE_EARTH_SENSOR)
+                .count()
         } else {
             0
         };

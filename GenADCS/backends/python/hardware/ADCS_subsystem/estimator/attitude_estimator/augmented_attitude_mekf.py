@@ -1,9 +1,22 @@
 """Augmented multiplicative EKF with optional sensor bias, inertia, dipole, and torque estimation."""
 
 import numpy as np
+from GenADCS.backends.shared._runtime_spec import (
+    SENSOR_WIDTHS,
+    SENSOR_AUTONOMOUS_STAR_TRACKER,
+    SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR,
+    SENSOR_FINE_SUN_SENSOR,
+    SENSOR_GYROSCOPE,
+    SENSOR_MAGNETOMETER,
+)
 from numba import njit
 
-from GenADCS.backends.python.helpers.math.derivatives import quaternion_derivative
+from GenADCS.backends.python.helpers.math.derivatives import (
+    quaternion_derivative,
+    quaternion_normalization_jacobian,
+    quaternion_rate_matrix,
+)
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
     multiply,
     normalize_quaternion,
@@ -32,6 +45,7 @@ from .attitude_sequential_ukf import _record_measurement_diagnostics
 from .augmented_process import _build_inertia
 from .base import AttitudeFilter
 from .direction_updates import attitude_jacobian, bias_jacobian
+from .process_model import quaternion_derivative_jacobian, quaternion_error_basis
 from .innovation import innovation_nis, innovation_solve, magnetic_projection, report_skipped_update
 
 
@@ -332,7 +346,7 @@ class AugmentedAttitudeMEKF(AttitudeFilter):
 
 
 @njit(cache=True, nogil=True)
-def _omega_dot(
+def omega_dot(
     q: np.ndarray,
     w: np.ndarray,
     aug_state: np.ndarray,
@@ -366,6 +380,56 @@ def _omega_dot(
 
 
 @njit(cache=True, nogil=True)
+def omega_dot_jacobian(
+    q: np.ndarray,
+    w: np.ndarray,
+    aug_state: np.ndarray,
+    aug_meta: np.ndarray,
+    nominal_inertia: np.ndarray,
+    applied_torque: np.ndarray,
+    wheel_momentum: np.ndarray,
+    mag_field_i: np.ndarray,
+) -> np.ndarray:
+    r"""``d omega_dot / d [dtheta, w, aug_state]``, 3 x (6 + ``aug_state.size``).
+
+    ``omega_dot = J^-1 (tau - w x (J w + h))`` with
+    ``tau = applied + m x B_b + tau_aug``, left attitude error
+    ``q_true = Exp(dtheta) q`` and ``E_k = dJ/dj6[k]``:
+
+    * attitude: ``-J^-1 [m]x [B_b]x`` (zero without a dipole state or field);
+    * rate: ``J^-1 ([J w + h]x - [w]x J)``;
+    * inertia: ``J^-1 (-E_k omega_dot - w x E_k w)``;
+    * residual dipole: ``-J^-1 [B_b]x``; external torque: ``J^-1``;
+    * sensor biases: zero.
+    """
+    if aug_meta[1] == 1:
+        idx_j = aug_meta[2]
+        j = _build_inertia(aug_state[idx_j : idx_j + 6])
+    else:
+        j = nominal_inertia
+    jacobian = np.zeros((3, 6 + aug_state.size))
+    if aug_meta[3] == 1 and np.all(np.isfinite(mag_field_i)):
+        idx_d = aug_meta[4]
+        b_body = quaternion_to_dcm(q) @ mag_field_i
+        field_cross = skew(b_body)
+        jacobian[:, 0:3] = -(skew(aug_state[idx_d : idx_d + 3]) @ field_cross)
+        jacobian[:, 6 + idx_d : 9 + idx_d] = -field_cross
+    jacobian[:, 3:6] = skew(j @ w + wheel_momentum) - skew(w) @ j
+    if aug_meta[1] == 1:
+        wdot = omega_dot(
+            q, w, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i
+        )
+        for k in range(6):
+            basis = np.zeros(6)
+            basis[k] = 1.0
+            e = _build_inertia(basis)
+            jacobian[:, 6 + aug_meta[2] + k] = -(e @ wdot) - np.cross(w, e @ w)
+    if aug_meta[5] == 1:
+        jacobian[:, 6 + aug_meta[6] : 9 + aug_meta[6]] = np.eye(3)
+    return np.linalg.solve(j, jacobian)
+
+
+@njit(cache=True, nogil=True)
 def _rk4_propagate_state(
     q: np.ndarray,
     w: np.ndarray,
@@ -378,26 +442,156 @@ def _rk4_propagate_state(
     dt: float,
 ) -> tuple[np.ndarray, np.ndarray]:
     k1_q = quaternion_derivative(q, w)
-    k1_w = _omega_dot(q, w, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i)
+    k1_w = omega_dot(
+        q, w, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i
+    )
 
     q2 = normalize_quaternion(q + 0.5 * dt * k1_q)
     w2 = w + 0.5 * dt * k1_w
     k2_q = quaternion_derivative(q2, w2)
-    k2_w = _omega_dot(q2, w2, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i)
+    k2_w = omega_dot(
+        q2, w2, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i
+    )
 
     q3 = normalize_quaternion(q + 0.5 * dt * k2_q)
     w3 = w + 0.5 * dt * k2_w
     k3_q = quaternion_derivative(q3, w3)
-    k3_w = _omega_dot(q3, w3, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i)
+    k3_w = omega_dot(
+        q3, w3, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i
+    )
 
     q4 = normalize_quaternion(q + dt * k3_q)
     w4 = w + dt * k3_w
     k4_q = quaternion_derivative(q4, w4)
-    k4_w = _omega_dot(q4, w4, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i)
+    k4_w = omega_dot(
+        q4, w4, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i
+    )
 
     q_next = normalize_quaternion(q + (dt / 6.0) * (k1_q + 2.0 * k2_q + 2.0 * k3_q + k4_q))
     w_next = w + (dt / 6.0) * (k1_w + 2.0 * k2_w + 2.0 * k3_w + k4_w)
     return q_next, w_next
+
+
+@njit(cache=True, nogil=True)
+def _standalone_stage(
+    q: np.ndarray,
+    w: np.ndarray,
+    tq: np.ndarray,
+    tw: np.ndarray,
+    aug_state: np.ndarray,
+    aug_meta: np.ndarray,
+    nominal_inertia: np.ndarray,
+    applied_torque: np.ndarray,
+    wheel_momentum: np.ndarray,
+    mag_field_i: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Rates of one stage and their derivative along the sensitivity ``[tq; tw]``."""
+    k_q = quaternion_derivative(q, w)
+    k_w = omega_dot(
+        q, w, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i
+    )
+    jacobian = omega_dot_jacobian(
+        q, w, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i
+    )
+    d_q = quaternion_derivative_jacobian(w) @ tq + quaternion_rate_matrix(q) @ tw
+    # The attitude columns are in the left error: dtheta = 4 G(q)^T dq.
+    d_w = jacobian[:, 0:3] @ (4.0 * quaternion_error_basis(q).T @ tq) + jacobian[:, 3:6] @ tw
+    d_w[:, 6:] += jacobian[:, 6:]
+    return k_q, k_w, d_q, d_w
+
+
+@njit(cache=True, nogil=True)
+def rk4_transition_state(
+    q: np.ndarray,
+    w: np.ndarray,
+    aug_state: np.ndarray,
+    aug_meta: np.ndarray,
+    nominal_inertia: np.ndarray,
+    applied_torque: np.ndarray,
+    wheel_momentum: np.ndarray,
+    mag_field_i: np.ndarray,
+    dt: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    r"""``(q+, w+, Phi)``: the one-step RK4 of the standalone prediction and its derivative.
+
+    ``Phi`` (6 x (6 + n)) is ``d[dtheta+, w+] / d[dtheta, w, aug_state]`` in
+    the left error, chained through the four stages with the
+    renormalisation of each stage quaternion: ``dq = G(q) dtheta`` at the
+    start, ``dtheta+ = 4 G(q+)^T dq+`` at the end. The mean is bit-for-bit
+    ``_rk4_propagate_state``.
+    """
+    n = 6 + aug_state.size
+    tq = np.zeros((4, n))
+    tq[:, :3] = quaternion_error_basis(q)
+    tw = np.zeros((3, n))
+    tw[:, 3:6] = np.eye(3)
+    k1_q, k1_w, d1_q, d1_w = _standalone_stage(
+        q,
+        w,
+        tq,
+        tw,
+        aug_state,
+        aug_meta,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+    )
+    v2 = q + 0.5 * dt * k1_q
+    q2 = normalize_quaternion(v2)
+    w2 = w + 0.5 * dt * k1_w
+    k2_q, k2_w, d2_q, d2_w = _standalone_stage(
+        q2,
+        w2,
+        quaternion_normalization_jacobian(v2) @ (tq + 0.5 * dt * d1_q),
+        tw + 0.5 * dt * d1_w,
+        aug_state,
+        aug_meta,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+    )
+    v3 = q + 0.5 * dt * k2_q
+    q3 = normalize_quaternion(v3)
+    w3 = w + 0.5 * dt * k2_w
+    k3_q, k3_w, d3_q, d3_w = _standalone_stage(
+        q3,
+        w3,
+        quaternion_normalization_jacobian(v3) @ (tq + 0.5 * dt * d2_q),
+        tw + 0.5 * dt * d2_w,
+        aug_state,
+        aug_meta,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+    )
+    v4 = q + dt * k3_q
+    q4 = normalize_quaternion(v4)
+    w4 = w + dt * k3_w
+    k4_q, k4_w, d4_q, d4_w = _standalone_stage(
+        q4,
+        w4,
+        quaternion_normalization_jacobian(v4) @ (tq + dt * d3_q),
+        tw + dt * d3_w,
+        aug_state,
+        aug_meta,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+    )
+    v_next = q + (dt / 6.0) * (k1_q + 2.0 * k2_q + 2.0 * k3_q + k4_q)
+    q_next = normalize_quaternion(v_next)
+    w_next = w + (dt / 6.0) * (k1_w + 2.0 * k2_w + 2.0 * k3_w + k4_w)
+    sq = quaternion_normalization_jacobian(v_next) @ (
+        tq + (dt / 6.0) * (d1_q + 2.0 * d2_q + 2.0 * d3_q + d4_q)
+    )
+    phi = np.empty((6, n))
+    phi[:3] = 4.0 * quaternion_error_basis(q_next).T @ sq
+    phi[3:] = tw + (dt / 6.0) * (d1_w + 2.0 * d2_w + 2.0 * d3_w + d4_w)
+    return q_next, w_next, phi
 
 
 @njit(cache=True, nogil=True)
@@ -434,7 +628,15 @@ def _check_bias_map(sensor_bias_map: np.ndarray, codes: np.ndarray, n_bias: int)
         if offset == -1 and width == -1:
             continue
         code = codes[i]
-        expected = 3 if code in (0, 1) else 1 if code == 3 else 2 if code in (4, 5) else 0
+        expected = (
+            3
+            if code in (SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER)
+            else 1
+            if code == SENSOR_COARSE_SUN_SENSOR
+            else 2
+            if code in (SENSOR_FINE_SUN_SENSOR, SENSOR_FINE_EARTH_SENSOR)
+            else 0
+        )
         if not expected or width != expected or offset < 0 or offset > n_bias - width:
             raise ValueError("sensor_bias_map entry outside the configured bias block")
         # Widen narrow integer maps before adding endpoints with JIT disabled.
@@ -487,46 +689,11 @@ def predict_augmented(
         phi[:3, :3] = quaternion_to_dcm(increment)
         phi[:3, 3:6] = -so3_left_jacobian(rotation) * dt
     else:
-        q_next, w_next = _rk4_propagate_state(
+        q_next, w_next, rows = rk4_transition_state(
             q, w, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i, dt
         )
-        f_mat = np.zeros((n_total, n_total))
-        f_mat[:3, :3] = -skew(w)
-        f_mat[:3, 3:6] = -np.eye(3)
-
-        eps = 1e-6
-        for j in range(3):
-            d = np.zeros(3)
-            d[j] = eps
-            qp = multiply(rotation_vector_to_quaternion(d), q)
-            qm = multiply(rotation_vector_to_quaternion(-d), q)
-            fp = _omega_dot(qp, w, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i)
-            fm = _omega_dot(qm, w, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i)
-            f_mat[3:6, j] = (fp - fm) / (2.0 * eps)
-
-        for j in range(3):
-            wp = w.copy()
-            wm = w.copy()
-            wp[j] += eps
-            wm[j] -= eps
-            fp = _omega_dot(q, wp, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i)
-            fm = _omega_dot(q, wm, aug_state, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i)
-            f_mat[3:6, 3 + j] = (fp - fm) / (2.0 * eps)
-
-        for j in range(n_aug):
-            step_j = eps * max(1.0, abs(aug_state[j]))
-            ap = aug_state.copy()
-            am = aug_state.copy()
-            ap[j] += step_j
-            am[j] -= step_j
-            fp = _omega_dot(q, w, ap, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i)
-            fm = _omega_dot(q, w, am, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i)
-            f_mat[3:6, 6 + j] = (fp - fm) / (2.0 * step_j)
-
-        f_dt = f_mat * dt
-        f_dt2 = f_dt @ f_dt
-        f_dt3 = f_dt2 @ f_dt
-        phi = np.eye(n_total) + f_dt + 0.5 * f_dt2 + (1.0 / 6.0) * f_dt3
+        phi = np.eye(n_total)
+        phi[:6] = rows
 
     noise = np.zeros((n_total, n_total))
     noise[:3, :3] = acceleration_psd * (dt**3 / 3.0)
@@ -567,8 +734,9 @@ def _correct_augmented_detail(
     n_total, m = 6 + aug_state.size, residual.size
     if m == 0 or (p.shape, h.shape, r_cov.shape) != ((n_total, n_total), (m, n_total), (m, m)):
         raise ValueError("inconsistent augmented correction dimensions")
-    innovation = h @ p @ h.T + r_cov
-    solved, ok = innovation_solve(innovation, h @ p)
+    hp = h @ p
+    innovation = hp @ h.T + r_cov
+    solved, ok = innovation_solve(innovation, hp)
     if not ok:
         raise ValueError("innovation covariance is singular")
     gain = solved.T
@@ -602,7 +770,7 @@ def _direction_measurement(q, i, config, references, bias_override, use_override
         _starts,
     ) = config
     kind = code[i]
-    if kind == 1:
+    if kind == SENSOR_MAGNETOMETER:
         b = bias_override[:3] if use_override else bias[i, :3]
         return vector_measurement(
             references[0],
@@ -615,7 +783,7 @@ def _direction_measurement(q, i, config, references, bias_override, use_override
             True,
             False,
         )
-    if kind == 3:
+    if kind == SENSOR_COARSE_SUN_SENSOR:
         b = bias_override[0] if use_override else bias[i, 0]
         return np.array(
             [
@@ -634,7 +802,7 @@ def _direction_measurement(q, i, config, references, bias_override, use_override
                 )
             ]
         )
-    direction = references[1] if kind == 4 else references[2]
+    direction = references[1] if kind == SENSOR_FINE_SUN_SENSOR else references[2]  # pyright: ignore[reportUnknownVariableType] -- untyped kernel inputs
     if not fine_direction_available(direction, q, ori[i], mis[i], fov[i], True, True):
         return np.full(2, np.nan)
     b2 = bias_override[:2] if use_override else bias[i, :2]
@@ -745,9 +913,14 @@ def _step_augmented(
     # 1. Direction sensors (magnetometer, sun sensors, earth sensor)
     for i in range(code.size):
         kind = code[i]
-        if not enabled[i] or kind not in (1, 3, 4, 5):
+        if not enabled[i] or kind not in (
+            SENSOR_MAGNETOMETER,
+            SENSOR_COARSE_SUN_SENSOR,
+            SENSOR_FINE_SUN_SENSOR,
+            SENSOR_FINE_EARTH_SENSOR,
+        ):
             continue
-        width = 3 if kind == 1 else (1 if kind == 3 else 2)
+        width = SENSOR_WIDTHS[kind]
         observed = readings[offsets[i] : offsets[i] + width]
         if not np.all(np.isfinite(observed)):
             continue
@@ -774,14 +947,14 @@ def _step_augmented(
             continue
 
         r_cov = chol[i, :width, :width] @ chol[i, :width, :width].T
-        if kind == 3:
+        if kind == SENSOR_COARSE_SUN_SENSOR:
             r_cov[0, 0] = scalars[i, 2] ** 2
         residual = observed - expected
-        if kind == 4 or kind == 5:
+        if kind == SENSOR_FINE_SUN_SENSOR or kind == SENSOR_FINE_EARTH_SENSOR:
             residual = (residual + np.pi) % (2.0 * np.pi) - np.pi
         # A fitted bias makes the radial observation informative about the state.
         projection = None
-        if kind == 1 and not use_override:
+        if kind == SENSOR_MAGNETOMETER and not use_override:
             projection = magnetic_projection(
                 expected, observed, bias[i, :3], scalars[i, 0], chol[i, :3, :3]
             )
@@ -827,11 +1000,11 @@ def _step_augmented(
         if not enabled[i]:
             continue
         kind = code[i]
-        if kind != 0 and kind != 2:
+        if kind != SENSOR_GYROSCOPE and kind != SENSOR_AUTONOMOUS_STAR_TRACKER:
             continue
-        width = 3 if kind == 0 else 4
+        width = SENSOR_WIDTHS[kind]
         value = readings[offsets[i] : offsets[i] + width]
-        if kind == 2 and value.size == 4 and not np.any(value):
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER and value.size == 4 and not np.any(value):
             continue
         if not np.all(np.isfinite(value)):
             continue
@@ -839,7 +1012,7 @@ def _step_augmented(
         mount = quaternion_to_dcm(mounting_q)
         noise = chol[i, :3, :3] @ chol[i, :3, :3].T
         h = np.zeros((3, n_total))
-        if kind == 0:
+        if kind == SENSOR_GYROSCOPE:
             h[:, 3:6] = mount
             b_off = sensor_bias_map[i, 0]
             if b_off >= 0:

@@ -16,6 +16,7 @@ from GenADCS import (
     CoupledSolver,
     DynamicsConfig,
     Environment,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -94,7 +95,15 @@ def _run(
         sensor_biases=record,
     )
     run = simulate if members == 1 else simulate_constellation
-    return run(satellite, *arguments, backend=backend, resultsformat=fields, seed=11)
+    # Isolate sensor errors with a known orbit for magnetic references.
+    return run(
+        satellite,
+        *arguments,
+        backend=backend,
+        resultsformat=fields,
+        seed=11,
+        onboard_inputs=OnboardInputs(orbit="ideal"),
+    )
 
 
 def _check(fields: dict[str, np.ndarray]) -> None:

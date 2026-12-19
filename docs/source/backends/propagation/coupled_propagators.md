@@ -4,6 +4,12 @@ Coupled 6-DOF propagators integrate the full translational and rotational state 
 
 `integrate()` and `step()` run the dynamics only, on every backend. Sensors, estimators, controllers and operating modes run in `simulate()`.
 
+Repeated calls to `CoupledRK4Propagator.step()` reuse the prepared dynamics
+only while you pass the same satellite, environment and dynamics objects.
+Replacing any one of them rebuilds the runtime on the next step. If you edit
+an input in place, call `propagator.reset_runtime()` before stepping again.
+This also releases the propagator's references to the three cached objects.
+
 ## Mathematical Model
 
 The coupled state vector $\mathbf{y} = [\mathbf{q}^T, \boldsymbol{\omega}^T, \mathbf{r}^T, \mathbf{v}^T, \mathbf{h}_w^T]^T$ evolves according to:

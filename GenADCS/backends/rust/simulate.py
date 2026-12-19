@@ -1,7 +1,7 @@
 """Rust coupled simulation orchestration exposed through PyO3."""
 from types import SimpleNamespace
 
-from GenADCS.backends.shared.onboard_inputs import OnboardInputs, flight_view
+from GenADCS.backends.shared.onboard_inputs import SingleInputs, flight_view
 from GenADCS.backends.shared.preparation import prepare_run, run_options
 from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult.resultsformat import (
@@ -84,7 +84,7 @@ def simulate(
     model_satellite=None,
     estimator_models=None,
     *,
-    onboard_inputs: OnboardInputs | None = None,
+    onboard_inputs: SingleInputs = None,
 ):
     """Validate configuration and run the Rust simulation entrypoint.
 
@@ -93,7 +93,15 @@ def simulate(
     Python backend's ``simulate``.
     """
     # Keep the optional PyO3 extension out of package initialization.
-    from ._simulate import simulate as _rust_simulate
+    try:
+        from ._simulate import simulate as _rust_simulate
+    except ModuleNotFoundError as exc:
+        if exc.name != "GenADCS.backends.rust._simulate":
+            raise
+        hint = (
+            "From the GenADCS source root, run 'just -f build.rust.just build' in this environment."
+        )
+        raise ModuleNotFoundError(f"{exc}. {hint}", name=exc.name, path=exc.path) from exc
 
     backend, seed = run_options(backend, seed, "Rust")
     entry_models = prepare_run(

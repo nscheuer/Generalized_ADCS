@@ -24,6 +24,7 @@ def _run(backend, inertia, *, model=None, override=None):
         g.DynamicsConfig(forces=[], torques=[StaticGravityGradientModel(geometry)]),
         g.State(g.AttitudeState(IDENTITY, RATE), orbit()),
         g.CoupledSolver(g.CoupledRK4Propagator(1.0), tf=2.0, progress=False),
+        onboard_inputs=g.OnboardInputs(orbit="ideal"),
         backend=backend,
         model_satellite=assumed,
         resultsformat=g.ResultsFormat(

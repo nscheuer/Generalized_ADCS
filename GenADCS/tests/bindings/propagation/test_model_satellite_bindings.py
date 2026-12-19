@@ -11,6 +11,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
+
 INERTIA = np.diag([0.03, 0.04, 0.05])
 
 
@@ -75,6 +77,9 @@ def _simulate(b: SimpleNamespace, satellite, model):
         b.solver.CoupledSolver(b.propagation.CoupledRK4Propagator(0.1), tf=1.0, progress=False),
         resultsformat=b.simulate.ResultsFormat(reference_torque=True),
         model_satellite=model,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
     )
     return result.satellites["sat_000"]
 

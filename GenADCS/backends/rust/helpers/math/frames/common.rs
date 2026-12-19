@@ -195,7 +195,7 @@ pub fn lvlh(p: V, v: V) -> Result<M, &'static str> {
     ]))
 }
 pub fn ecef_geo(p: V) -> V {
-    let a = 6378137.;
+    let a = crate::earth_constants::EARTH_EQUATORIAL_RADIUS_M;
     let e2: f64 = 6.6943799901413165e-3;
     let rho = p[0].hypot(p[1]);
     let lon = p[1].atan2(p[0]);

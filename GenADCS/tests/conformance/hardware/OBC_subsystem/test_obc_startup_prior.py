@@ -14,6 +14,7 @@ from GenADCS import (
     Environment,
     KeplerianOrbitalPropagator,
     OrbitalSolver,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     RK4AttitudePropagator,
@@ -124,6 +125,12 @@ def _startup(backend: str, path: str, source: str, guard: str, truth: float):
     orbit = OrbitalState.from_cartesian(
         position=(7e6, 0.0, 0.0), velocity=(0.0, 7500.0, 0.0), julian_date=2_461_000.5
     )
+    if source == "none":
+        inputs = OnboardInputs(attitude="ideal", angular_rate="ideal", wheel_momentum="ideal")
+    elif source == "quest":
+        inputs = OnboardInputs(wheel_momentum="ideal", on_missing="inhibit")
+    else:
+        inputs = OnboardInputs(wheel_momentum="ideal")
     result = simulate(
         Satellite(SatelliteGeometry(4.0, 0.1 * np.eye(3)), adcs=adcs, obc=obc),
         Environment(),
@@ -131,6 +138,7 @@ def _startup(backend: str, path: str, source: str, guard: str, truth: float):
         State(AttitudeState(_yaw(truth), zero), orbit, WheelMomentumState(wheel_momentum=[0.0])),
         _solver(path),
         backend=backend,
+        onboard_inputs=inputs,
         resultsformat=ResultsFormat(obc_mode=True, commanded_wheel_torque=True),
     )
     return result.satellites["sat_000"].fields
@@ -157,7 +165,7 @@ def test_first_obc_guard_uses_selected_prior(
     backend: str, path: str, source: str, guard: str, safe: bool
 ) -> None:
     # True errors straddle 0.3 rad. The MEKF prior is 0.4 rad, trace(P) = 0.006.
-    # Cold QUEST starts at identity and cannot command before acquisition.
+    # Cold QUEST has no attitude and cannot command before acquisition.
     for truth in (0.1, -0.8):
         fields = _startup(backend, path, source, guard, truth)
         np.testing.assert_array_equal(fields["obc_mode"][:, 0], [int(safe)] * 3)
@@ -168,7 +176,9 @@ def test_first_obc_guard_uses_selected_prior(
 
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("path", SOLVERS)
-def test_first_obc_guard_without_any_estimator_uses_truth(backend: str, path: str) -> None:
+def test_first_obc_guard_without_any_estimator_uses_explicit_ideal_attitude(
+    backend: str, path: str
+) -> None:
     for truth, safe in ((0.1, False), (-0.8, True)):
         fields = _startup(backend, path, "none", "high", truth)
         assert fields["obc_mode"][0, 0] == int(safe)
@@ -224,6 +234,7 @@ def test_rate_guards_need_an_attitude_only_for_moving_free_roll(
             State(AttitudeState(_yaw(yaw), rate), orbit),
             _solver(path),
             backend=backend,
+            onboard_inputs=OnboardInputs(orbit="ideal", on_missing="inhibit"),
             resultsformat=ResultsFormat(obc_mode=True),
         )
         modes = result.satellites["sat_000"].fields["obc_mode"]
@@ -334,6 +345,7 @@ def test_rate_observation_before_attitude_fix(
             State(AttitudeState(IDENTITY, z * rate), orbit),
             _solver(path),
             backend=backend,
+            onboard_inputs=OnboardInputs(on_missing="inhibit"),
             resultsformat=ResultsFormat(obc_mode=True),
         )
         modes = result.satellites["sat_000"].fields["obc_mode"]

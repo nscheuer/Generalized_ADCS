@@ -19,6 +19,7 @@ from GenADCS import (
     Earth,
     Environment,
     KeplerianOrbitalPropagator,
+    OnboardInputs,
     OrbitalSolver,
     OrbitalState,
     RK4AttitudePropagator,
@@ -116,6 +117,9 @@ def main(show: bool = True):
             goal_rate=True,
             reference_torque=True,
             commanded_wheel_torque=True,
+        ),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
         ),
     )
     sat_res = result.satellites["sat_000"]
