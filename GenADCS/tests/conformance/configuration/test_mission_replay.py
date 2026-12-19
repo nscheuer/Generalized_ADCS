@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from GenADCS import AngularRateGoal, Gyroscope
+from GenADCS import AngularRateGoal, Gyroscope, OnboardInputs
 from GenADCS.backends.shared.simulationresult import SimulationResult
 
 from .conftest import IDENTITY, ZERO, assert_identical, load_backend
@@ -78,6 +78,9 @@ def _mission(backend: str, owner: str, selector: str) -> SimulationResult:
             api.propagation.CoupledRK4Propagator(DT), tf=4 * DT, progress=False
         ),
         backend=backend,
+        # This rate controller has no estimator or wheel encoder. The gyro
+        # is recorded to verify its switch independently of controller feedback.
+        onboard_inputs=OnboardInputs(angular_rate="ideal", wheel_momentum="ideal"),
         resultsformat=api.ResultsFormat(
             N=1, gyroscope_reading=True, satellite_rate=True, reaction_wheel_torque=True
         ),
