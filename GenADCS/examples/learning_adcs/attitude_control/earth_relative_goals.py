@@ -28,6 +28,7 @@ from GenADCS import (  # noqa: E402
     DynamicsConfig,
     Earth,
     Environment,
+    OnboardInputs,
     OrbitalState,
     Quaternion,
     ReactionWheel,
@@ -109,9 +110,24 @@ for label, goal in goals.items():
         initial="point", modes=[ADCSMode("point", goal=goal, controller=controller)]))
     initial = State(attitude=AttitudeState(orientation=start, rates=(0.0, 0.0, 0.0)), orbit=orbit,
                     internal=WheelMomentumState(wheel_momentum=np.zeros(len(wheels))))
-    runs[label] = simulate(Satellite(geometry=geometry, adcs=adcs), environment,
-                           DynamicsConfig(forces=[], torques=[]), initial, solver, backend=lesson.backend,
-                           resultsformat=ResultsFormat(satellite_position=True, satellite_velocity=True, N=2, goal_attitude=True, goal_rate=True))
+    runs[label] = simulate(
+        Satellite(geometry=geometry, adcs=adcs),
+        environment,
+        DynamicsConfig(forces=[], torques=[]),
+        initial,
+        solver,
+        backend=lesson.backend,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
+        ),
+        resultsformat=ResultsFormat(
+            satellite_position=True,
+            satellite_velocity=True,
+            N=2,
+            goal_attitude=True,
+            goal_rate=True,
+        ),
+    )
 
 
 def boresight_error_deg(run):

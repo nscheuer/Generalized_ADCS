@@ -143,8 +143,9 @@ class CustomController(Controller):
 
     Define ``kernel(inputs, state, wheel_torque, magnetic_dipole)`` to fill the two
     zeroed command vectors in actuator order and return None. The state vector
-    starts at zero on each run and each controller change. Inputs include the
-    estimated attitude and rate when an estimator is configured, otherwise truth.
+    starts at zero on each run and each controller change. Attitude and rate
+    use their selected onboard sources. Both default to estimates. To supply
+    the simulated value for either one, explicitly select its ideal input.
     Missing goals are NaNs. Commands are clipped to the enabled actuator limits.
     Set ``with_pointing=True`` to receive a fifth argument, a ``PointingReference``
     with the active attitude, rate and any primary direction.

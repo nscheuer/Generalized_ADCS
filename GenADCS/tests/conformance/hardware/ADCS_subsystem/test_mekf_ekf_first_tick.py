@@ -38,13 +38,13 @@ def skew(v):
     return np.array([[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]])
 
 
-def qmul(a, b):
+def qmul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     a0, av = a[0], a[1:]
     b0, bv = b[0], b[1:]
     return np.concatenate([[a0 * b0 - av @ bv], a0 * bv + b0 * av + np.cross(av, bv)])
 
 
-def qconj(q):
+def qconj(q: np.ndarray) -> np.ndarray:
     return np.array([q[0], -q[1], -q[2], -q[3]])
 
 
@@ -55,14 +55,14 @@ def rot(q):
     return (s * s - v @ v) * np.eye(3) + 2.0 * np.outer(v, v) + 2.0 * s * skew(v)
 
 
-def qexp(u):
+def qexp(u: np.ndarray) -> np.ndarray:
     t = np.linalg.norm(u)
     if t < 1e-14:
         return np.array([1.0, *(0.5 * u)]) / np.linalg.norm([1.0, *(0.5 * u)])
     return np.concatenate([[np.cos(t / 2)], np.sin(t / 2) * u / t])
 
 
-def qlog(q):
+def qlog(q: np.ndarray) -> np.ndarray:
     q = q / np.linalg.norm(q)
     if q[0] < 0:
         q = -q
@@ -375,19 +375,14 @@ def test_first_tick_matches_independent_reference(
     q0, w0, p0 = _prior(filt, sigma)
     ref_q, ref_w, ref_p = _reference(filt, order, q0, w0, p0)
     q, w, p = _backend_step(adcs_api, filt, order, q0, w0, p0)
-    # The measurement Jacobians are analytic on both sides (issue #882): the
-    # MEKF agrees to rounding (3e-15 rad, covariance 7e-13 relative). The EKF
-    # still differences its state transition with a 1e-7 step: 2e-11 rad,
-    # covariance 4e-7 relative.
+    # The Jacobians are analytic on both sides (issue #882), and so is the
+    # EKF's state transition (part 4; it was a central difference with a 1e-7
+    # step, 2e-11 rad and covariance 4e-7 relative): both filters agree to
+    # rounding, at most 9e-15 rad and covariance 2e-13 relative.
     ref_q, ref_w, ref_p = cast(tuple[np.ndarray, np.ndarray, np.ndarray], (ref_q, ref_w, ref_p))
-    if filt == "mekf":
-        assert _angle(q, ref_q) < 1e-13
-        np.testing.assert_allclose(w, ref_w, atol=1e-15)
-        np.testing.assert_allclose(p, ref_p, rtol=1e-10, atol=1e-20)
-        return
-    assert _angle(q, ref_q) < 1e-9
-    np.testing.assert_allclose(w, ref_w, atol=1e-10)
-    np.testing.assert_allclose(p, ref_p, rtol=1e-5, atol=1e-11)
+    assert _angle(q, ref_q) < 1e-13
+    np.testing.assert_allclose(w, ref_w, atol=1e-15)
+    np.testing.assert_allclose(p, ref_p, rtol=1e-10, atol=1e-20)
 
 
 def test_reference_separates_the_two_update_orders() -> None:

@@ -45,6 +45,7 @@ def run_example(*, backend=backend, progress=False):
         Environment,
         IGRF14,
         KeplerianOrbitalPropagator,
+        OnboardInputs,
         OrbitalSolver,
         OrbitalState,
         RK4AttitudePropagator,
@@ -136,6 +137,7 @@ def run_example(*, backend=backend, progress=False):
         backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backend],
         resultsformat=results_format,
         seed=7,
+        onboard_inputs=OnboardInputs(orbit="ideal"),
     )
 
 

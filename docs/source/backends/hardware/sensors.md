@@ -20,6 +20,13 @@ non-gravitational forces (drag, solar radiation pressure, thrust and body-fixed
 forces) by the spacecraft mass. A clean sample in free fall is zero, even with
 zonal gravity and the gravity of the Sun and Moon enabled.
 
+At a plant tick, including time zero, the accelerometer sees the new
+body-fixed disturbance draw held for the step beginning at that tick.
+With `Solver(ignore_thruster_force=True)`, thrust still turns the spacecraft
+but contributes no translational acceleration to the orbit or accelerometer.
+The reading models specific force at the centre of mass. A mounting offset
+does not add centripetal or tangential acceleration.
+
 `simulate()` accepts the built-in sensor classes of any backend and copies
 their settings once at the start. A subclass is rejected, because its methods
 would not run during the simulation. To implement a new sensor, see

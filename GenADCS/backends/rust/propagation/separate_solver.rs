@@ -158,6 +158,27 @@ pub(super) fn integrate_uncoupled_on_orbit(
             ),
         }
     };
+    let apply_reference = |state: &mut [f64], epoch: f64, elapsed: f64, runtime: &Runtime| {
+        use super::attitude_propagators::reference_attitude_propagator::{
+            set_reference, set_reference_with_rates,
+        };
+        if sgp4.is_none() {
+            return set_reference(state, epoch, reference_mode, runtime);
+        }
+        // SGP4 velocity defines the tangent but can differ from dr/dt.
+        // Differentiate both channels independently of solver dt.
+        const H: f64 = 0.2;
+        let (r0, v0) = orbit_after(state, elapsed, -H, runtime.mu)?;
+        let (r1, v1) = orbit_after(state, elapsed, H, runtime.mu)?;
+        set_reference_with_rates(
+            state,
+            epoch,
+            reference_mode,
+            runtime,
+            std::array::from_fn(|i| (r1[i] - r0[i]) / (2.0 * H)),
+            std::array::from_fn(|i| (v1[i] - v0[i]) / (2.0 * H)),
+        )
+    };
     runtime.validate()?;
     if !dt.is_finite() || dt <= 0.0 {
         return Err("dt must be finite and positive seconds".into());
@@ -190,12 +211,7 @@ pub(super) fn integrate_uncoupled_on_orbit(
         project_wheel_momentum(&mut y, runtime)?;
     }
     if reference_mode >= 0 {
-        super::attitude_propagators::reference_attitude_propagator::set_reference(
-            &mut y,
-            jd,
-            reference_mode,
-            runtime,
-        )?;
+        apply_reference(&mut y, jd, 0.0, runtime)?;
     }
     super::check_integration_state(&y, runtime.radius, 0.0)?;
     let (full, remainder) = super::split_duration(tf, dt);
@@ -240,12 +256,7 @@ pub(super) fn integrate_uncoupled_on_orbit(
         let t_after = if row + 1 == total { tf } else { ((row + 1) as f64 * dt).min(tf) };
         super::check_integration_state(&y, runtime.radius, t_after)?;
         if reference_mode >= 0 {
-            super::attitude_propagators::reference_attitude_propagator::set_reference(
-                &mut y,
-                epoch + step_dt / 86400.0,
-                reference_mode,
-                runtime,
-            )?;
+            apply_reference(&mut y, epoch + step_dt / 86400.0, t_after, runtime)?;
         }
         let completed = row + 1;
         let recorded = completed % record_every == 0 || completed == total;

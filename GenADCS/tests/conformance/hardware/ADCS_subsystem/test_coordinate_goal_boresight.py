@@ -214,3 +214,36 @@ def test_roundoff_at_minus_z_keeps_the_half_turn_about_x(
     q, w = rounded.reference(STATE, EPOCH_JD, runtime)
     np.testing.assert_array_equal(_hamilton_dcm(q), _hamilton_dcm(q0))
     np.testing.assert_array_equal(w, w0)
+
+
+@pytest.mark.parametrize("offset", [-1.41e-6, -1e-9, 1e-9, 1.41e-6, 1.42e-6])
+def test_free_roll_near_opposition_keeps_the_shortest_slew(
+    goals: Any, runtime: Any, offset: float
+) -> None:
+    """The cross product still fixes the turn even when the dot rounds to -1."""
+    s, c = math.sin(offset), math.cos(offset)
+    # A target in the YZ plane rotates onto body +Z about X. At orbital
+    # position +X, nadir rotates onto the tilted boresight about -Z.
+    turn = math.copysign(math.pi - abs(offset), offset)
+    w, v = math.cos(turn / 2.0), math.sin(turn / 2.0)
+    vector = goals.VectorGoal([0.0, s, -c])
+    q, _ = vector.reference(STATE, EPOCH_JD, runtime)
+    np.testing.assert_allclose(q, [w, v, 0.0, 0.0], rtol=0, atol=1e-15)
+
+    nadir = goals.NadirGoal(boresight=[c, s, 0.0])
+    state = np.r_[1.0, np.zeros(6), 7e6, 0.0, 0.0, 0.0, 7500.0, 0.0]
+    q, _ = nadir.reference(state, EPOCH_JD, runtime)
+    np.testing.assert_allclose(q, [w, 0.0, 0.0, -v], rtol=0, atol=1e-15)
+
+
+@pytest.mark.parametrize("tilt", [0.0, math.sin(math.pi)])
+def test_free_roll_unresolved_opposition_keeps_the_fallback_axis(
+    goals: Any, runtime: Any, tilt: float
+) -> None:
+    for target, axis, expected in [
+        ([0.0, tilt, -1.0], [0, 0, 1], [0, 0, 1, 0]),
+        ([-1.0, 0.0, tilt], [1, 0, 0], [0, 0, 0, 1]),
+    ]:
+        goal = goals.VectorGoal(target, body_axis=axis)
+        q, _ = goal.reference(STATE, EPOCH_JD, runtime)
+        np.testing.assert_array_equal(q, expected)

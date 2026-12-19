@@ -35,6 +35,7 @@ from GenADCS import (
     Earth,
     Environment,
     Magnetorquer,
+    OnboardInputs,
     OrbitalState,
     ReactionWheel,
     ResultsFormat,
@@ -162,6 +163,11 @@ def _tick(
             state,
             CoupledSolver(CoupledRK4Propagator(dt=DT), tf=DT, progress=False),
             backend=backend,
+            onboard_inputs=OnboardInputs(
+                attitude="ideal",
+                angular_rate="ideal",
+                wheel_momentum="ideal" if controller.gyro_compensation else None,
+            ),
             resultsformat=ResultsFormat(
                 N=1,
                 magnetometer_reading=True,
@@ -560,6 +566,10 @@ def _closed_loop(
         state,
         CoupledSolver(CoupledRK4Propagator(dt=1.0), tf=tf, progress=False),
         backend=backend,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal" if isinstance(mode.goal, QuaternionGoal) else "estimated",
+            angular_rate="ideal",
+        ),
         resultsformat=ResultsFormat(N=100, satellite_attitude=True, satellite_rate=True),
     ).satellites["sat_000"]
 
