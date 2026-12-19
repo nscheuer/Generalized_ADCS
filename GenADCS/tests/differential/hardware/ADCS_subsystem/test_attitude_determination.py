@@ -32,6 +32,7 @@ from GenADCS.backends.python.propagation import CoupledRK4Propagator
 from GenADCS.backends.python.simulate import ResultsFormat, simulate
 from GenADCS.backends.python.solver import CoupledSolver
 from GenADCS.backends.python.state import AttitudeState, OrbitalState, State
+from GenADCS.backends.shared.simulationresult import SatelliteResult
 
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
 JD0 = 2_461_000.5
@@ -64,7 +65,7 @@ def _sun_aligned_attitude(jd: float) -> np.ndarray:
     return q / np.linalg.norm(q)
 
 
-def _sensors() -> list[Sensor]:
+def _sensors(sun_limit: float) -> list[Sensor]:
     return cast(
         list[Sensor],
         [
@@ -82,7 +83,7 @@ def _sensors() -> list[Sensor]:
                 IDENTITY,
                 np.array([0.0, 0.0, 1.0]),
                 1.0,
-                1.0,
+                sun_limit,
                 1e-6,
                 0.0,
                 np.pi / 2.0,
@@ -137,12 +138,19 @@ def test_quest_and_triad_resolve_match_across_backends(
         assert _error_rad(q_triad[name], q_triad["python"]) < 1e-11
 
 
-@pytest.mark.parametrize("reset_estimator", [False, True])
+# The aligned face produces a unit signal. Leave headroom for noise when
+# testing a valid handoff, and force clipping for the missing-solution case.
+@pytest.mark.parametrize(
+    ("reset_estimator", "sun_limit"),
+    [(False, 2.0), (True, 2.0), (False, 0.5)],
+    ids=["carry", "reset", "clipped"],
+)
 def test_simulate_quest_to_mekf_switching_matches_across_backends(
     reset_estimator: bool,
+    sun_limit: float,
 ) -> None:
     q_init = _sun_aligned_attitude(JD0)
-    results = {}
+    results: dict[str, SatelliteResult] = {}
     for backend in ("Python", "C", "Rust"):
         sm = ADCSStateMachine(
             initial="safe",
@@ -160,7 +168,7 @@ def test_simulate_quest_to_mekf_switching_matches_across_backends(
         )
         sat = Satellite(
             SatelliteGeometry(4.0, np.diag([0.035, 0.035, 0.008]), []),
-            ADCSSubsystem(sensors=_sensors(), state_machine=sm),
+            ADCSSubsystem(sensors=_sensors(sun_limit), state_machine=sm),
         )
         results[backend] = simulate(
             sat,
@@ -211,13 +219,19 @@ def test_simulate_quest_to_mekf_switching_matches_across_backends(
         rtol=1e-9,
     )
 
-    # After the switch (t >= 11 s), all three exhibit the same warm-start vs
-    # cold-reset behavior.
+    # The MEKF can inherit a solution only if QUEST had a second direction
+    # on the last tick before handoff. A clipped lone face gives only a bound.
     for name, sat in results.items():
-        q_after = sat.fields["estimated_attitude"][11:]
-        q_true_after = sat.fields["satellite_attitude"][11:]
+        np.testing.assert_array_equal(sat.fields["adcs_mode"][:, 0], [0] * 10 + [1] * 11)
+        last_quest = sat.fields["estimated_covariance"][9].reshape(6, 6)[:3, :3]
+        if sun_limit < 1.0:
+            assert np.isnan(last_quest).all(), name
+        else:
+            assert np.isfinite(last_quest).all(), name
+        q_after = sat.fields["estimated_attitude"][10:]
+        q_true_after = sat.fields["satellite_attitude"][10:]
         errs = [_error_rad(qe, qt) for qe, qt in zip(q_after, q_true_after)]
-        if reset_estimator:
+        if reset_estimator or sun_limit < 1.0:
             assert all(e > np.radians(20.0) for e in errs), name
         else:
             assert all(e < np.radians(2.0) for e in errs), name
