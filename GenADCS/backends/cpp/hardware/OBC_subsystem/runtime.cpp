@@ -1156,7 +1156,7 @@ static Decision eval_cond_rpn(int op_start, int op_end, const Eigen::Ref<const E
   }
   const Eigen::Vector3d r_sat = y.segment<3>(7);
   const double r_norm = r_sat.norm();
-  const double alt_m = r_norm - R_EARTH_M;
+  const double alt_m = r_norm - obc.reference_radius_m;
   for (int op_i = op_start; op_i < op_end; ++op_i) {
     const auto idx = static_cast<std::size_t>(op_i);
     const int kind = obc.cond_op_kind[idx];

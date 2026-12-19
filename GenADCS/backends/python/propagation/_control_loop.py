@@ -272,7 +272,9 @@ def prepare_control_loop(
 
         # Guards and FDIR use the controller's assumed capacity. Keep the
         # physical wheels for device masks and momentum saturation.
-        obc_runtime = obc_runtime._replace(rw_max_momentum=ctrl_runtime.wheel_max_momentum)
+        obc_runtime = obc_runtime._replace(
+            rw_max_momentum=ctrl_runtime.wheel_max_momentum, reference_radius_m=runtime.radius
+        )
 
         if _claim_session(member) is not None:
             obc_runtime = obc_runtime._replace(session_times=np.array([0.0, np.inf]))

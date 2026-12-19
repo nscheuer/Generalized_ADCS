@@ -204,6 +204,7 @@ class OBCRuntime(NamedTuple):
     cond_fov_negate: np.ndarray
     cond_sun_boresights: np.ndarray
     cond_sun_cos: np.ndarray
+    reference_radius_m: float
     rw_max_momentum: np.ndarray
     n_hold_timers: int
     # hold_src_mask[i, s] is True when HoldFor timer i belongs to a transition
@@ -327,6 +328,7 @@ def _disabled_runtime() -> OBCRuntime:
         cond_fov_negate=np.zeros(0, dtype=np.bool_),
         cond_sun_boresights=np.zeros((0, 3), dtype=np.float64),
         cond_sun_cos=empty_f,
+        reference_radius_m=_R_EARTH_M,
         rw_max_momentum=empty_f,
         n_hold_timers=0,
         hold_src_mask=np.zeros((0, 0), dtype=np.bool_),
@@ -924,6 +926,7 @@ def prepare_obc(
         enabled=True,
         initial_state=initial_state,
         n_states=len(tree.names),
+        reference_radius_m=_R_EARTH_M,
         rw_max_momentum=np.asarray(
             [float(getattr(rw, "max_momentum", 0.0)) for rw in reaction_wheels], dtype=np.float64
         ),
@@ -1207,7 +1210,7 @@ def _eval_cond_rpn(
                 break
     r_sat = y[7:10]
     r_norm = np.sqrt(r_sat[0] * r_sat[0] + r_sat[1] * r_sat[1] + r_sat[2] * r_sat[2])
-    alt_m = r_norm - _R_EARTH_M
+    alt_m = r_norm - obc.reference_radius_m
     # Reuse the position within this expression only. The initial view avoids
     # a temporary allocation on guards that never need an Earth-fixed frame.
     sat_ecef = r_sat

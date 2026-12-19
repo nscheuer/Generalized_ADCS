@@ -89,6 +89,7 @@ pub struct PlaceEcef {
 #[derive(Clone, Debug)]
 pub struct OBCRuntime {
     pub enabled: bool,
+    pub reference_radius_m: f64,
     pub initial_state: usize,
     pub n_states: usize,
     pub tc_trans_start: Vec<usize>,
@@ -178,6 +179,7 @@ pub struct OBCRuntime {
 fn disabled_runtime() -> OBCRuntime {
     OBCRuntime {
         enabled: false,
+        reference_radius_m: R_EARTH_M,
         initial_state: 0,
         n_states: 0,
         tc_trans_start: Vec::new(),
@@ -1331,7 +1333,7 @@ fn eval_cond_rpn(
         }
     }
     let r_norm = (y[7] * y[7] + y[8] * y[8] + y[9] * y[9]).sqrt();
-    let alt_m = r_norm - R_EARTH_M;
+    let alt_m = r_norm - obc.reference_radius_m;
     for idx in op_start..op_end {
         let kind = obc.cond_op_kind[idx];
         let param = obc.cond_op_param[idx];
