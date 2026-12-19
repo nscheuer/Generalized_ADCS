@@ -93,6 +93,7 @@ The C++ and Rust orbit EKFs now use the same EGM2008 gravity scaling as Python (
   See the [migration guide](migrating_from_0_2.md).
 
 
+- **Forward motion compensation.** Circular equatorial passes close to synchronous altitude can now track the target where the solver previously fell back to nadir. A stationary ground track still uses nadir (#947).
 - **Target visibility.** `InFOV` now checks the target's local horizontal and the spacecraft's off-nadir cone on each OBC tick. Direct transitions could previously miss the start of visibility on a climbing orbit.
 - **Altitude triggers.** `AltitudeAbove` and `AltitudeBelow` use the configured planetary reference radius. Custom radii can change transition times. Default Earth runs are unchanged (#974).
 - **Ground contact.** `GroundStationElevationAbove` now uses the WGS84 local vertical. Earlier builds used the radial direction, which could shift the elevation by about 0.19° at 45° latitude. Recheck contact times and remove any mask adjustment made to compensate for the old calculation.
