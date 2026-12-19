@@ -552,6 +552,18 @@ def _apply_mc_config(
     return new_sat, new_dyn, new_state, recorded
 
 
+def _parameter_rng(base_seed: int, trial: int) -> np.random.Generator:
+    """Place the high words after the original pair of low words.
+
+    SeedSequence expands integers into a variable number of 32-bit words.
+    Without fixed positions, (seed=0, trial=1) and (seed=2**32, trial=0)
+    supply the same entropy. Trailing zeros preserve the old 32-bit draws.
+    """
+    mask = 0xFFFF_FFFF
+    words = [base_seed & mask, trial & mask, base_seed >> 32, trial >> 32]
+    return np.random.default_rng(np.random.SeedSequence(words))
+
+
 def _noise_seed(base_seed: int, slot: int) -> int:
     """Advance by ``slot`` noise streams, wrapping in unsigned 64-bit arithmetic.
 
@@ -914,7 +926,7 @@ def simulate_mc(
     config_failures: list[tuple[int, BaseException]] = []
     for r in range(n_runs):
         r_seed = _noise_seed(base_seed, r * n_sats)
-        rng = np.random.default_rng(np.random.SeedSequence([base_seed, r]))
+        rng = _parameter_rng(base_seed, r)
         if is_constellation:
             r_sats, r_dyns, r_states = [], [], []
             r_params: dict[str, Any] = {}

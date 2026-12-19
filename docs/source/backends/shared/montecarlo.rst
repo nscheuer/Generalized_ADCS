@@ -170,9 +170,17 @@ runs both satellites for one second at quarter-second intervals.
 For ``S`` satellites, run ``r`` now reserves ``S`` noise seeds starting at slot
 ``r * S`` (counting from zero). This prevents reuse of sensor noise across
 runs and changes the noise after the first run for multi-satellite ensembles.
-Parameter draws, single-satellite runs and standalone constellations are
-unchanged. To replay a constellation run, pass ``result.seeds[run_key]`` as
-the ``seed`` to ``simulate_constellation`` with that run's sampled inputs.
+This noise allocation leaves single-satellite runs and standalone
+constellations unchanged. To replay a constellation run, pass
+``result.seeds[run_key]`` as the ``seed`` to ``simulate_constellation`` with that
+run's sampled inputs.
+
+Parameter draws use a separate stream for each combination of study seed
+and zero-based trial index. Earlier versions could give seed 0, trial 1
+and seed 4294967296, trial 0 identical parameter draws. Both inputs now
+have fixed positions in the stream initializer. Existing draws are unchanged
+when both numbers fit in 32 bits. For larger values, regenerating a study
+can change the draws. Replaying stored trial inputs bypasses the sampler.
 
 A complete ``orbit`` supplies its own epoch. To draw ``julian_date`` separately,
 use Cartesian or Keplerian inputs or retain the initial orbit's coordinates.
