@@ -75,7 +75,9 @@ from .attitude_estimator.attitude_sequential_ukf import step as ukf_step
 from .attitude_estimator.augmented_attitude_mekf import _step_augmented
 from .attitude_estimator.augmented_attitude_srukf import (
     _step_augmented_srukf,
-    predict_augmented_srukf,
+    predict_sqrt_augmented,
+    load_srukf_factor,
+    store_srukf_factor,
 )
 from .attitude_estimator.augmented_attitude_ukf import (
     _step_augmented_ukf,
@@ -118,7 +120,7 @@ NUMERICAL_FAILURE = (
 )
 
 _ProcessInputs = tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
-_AugmentedSpan = tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
+_AugmentedSpan = tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]
 
 # Compiled estimator kind codes, generated from tools/runtime_spec.json.
 EST_NONE = runtime_codes.EST_NONE
@@ -408,10 +410,10 @@ def _predict_augmented_span(
     inputs: tuple[np.ndarray, ...],
     dt: float,
     y: np.ndarray,
-    augmented: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+    augmented: _AugmentedSpan,
 ) -> None:
     """Advance one span with the wheel impulse already delivered in it."""
-    state, aug_psd, meta, previous = augmented
+    state, aug_psd, meta, previous, factor = augmented
     if meta[1] or meta[3] or meta[5]:
         # The measured change includes rotor acceleration and any saturation.
         # This model uses full inertia and zero rotor terms. With u = -Δh / dt
@@ -434,10 +436,25 @@ def _predict_augmented_span(
         # The simulation supplies the full model instead.
         unused = np.zeros(3)
         if kind == EST_AUGMENTED_SRUKF:
-            q1, w1, state1, p1 = predict_augmented_srukf(
-                q, w, state, cov, psd, aug_psd, meta, model[1], unused, unused, unused,
-                dt, params[0], params[1], params[2], (model, inputs),
+            q1, w1, state1, lower = predict_sqrt_augmented(
+                q,
+                w,
+                state,
+                load_srukf_factor(cov, factor),
+                psd,
+                aug_psd,
+                meta,
+                model[1],
+                unused,
+                unused,
+                unused,
+                dt,
+                params[0],
+                params[1],
+                params[2],
+                (model, inputs),
             )
+            p1 = store_srukf_factor(lower, factor)
         else:
             q1, w1, state1, p1 = predict_augmented_ukf(
                 q, w, state, cov, psd, aug_psd, meta, model[1], unused, unused, unused,
@@ -607,6 +624,7 @@ class EstimatorLive(NamedTuple):
     q: np.ndarray
     w: np.ndarray
     p: np.ndarray  # covariance, row-major in the first n**2 entries
+    srukf_factor: np.ndarray  # private to this row, never part of a handoff
     aug: np.ndarray  # augmented state, first aug_len entries
     psd: np.ndarray  # 3x3 angular acceleration PSD
     mem: np.ndarray  # REQUEST memory [m, n, B, F, U, G, N, X]
@@ -901,6 +919,7 @@ class EstimatorTable:
             q=np.array([1.0, 0.0, 0.0, 0.0]),
             w=np.zeros(3),
             p=np.zeros(p_max * p_max),
+            srukf_factor=np.zeros(p_max * p_max if EST_AUGMENTED_SRUKF in self.kinds else 0),
             aug=np.zeros(self.max_augmented_size),
             psd=np.zeros((3, 3)),
             mem=np.zeros(REQUEST_MEMORY_SIZE),
@@ -1101,6 +1120,7 @@ def switch_estimator(
         )
     live.q[:] = q
     live.w[:] = w
+    live.srukf_factor[:] = 0.0
     live.p[:] = 0.0
     live.p[: n * n] = p.ravel()
     live.aug[:] = 0.0
@@ -1522,21 +1542,17 @@ def update_augmented_estimator(
     dt: float,
     readings: np.ndarray,
     sensor_config: tuple[np.ndarray, ...],
-    references=None,
+    references: np.ndarray | None = None,
     estimator_kind: int = EST_AUGMENTED_MEKF,
     ukf_params: np.ndarray | None = None,
     flags: int = 0,
     diagnostics: np.ndarray | None = None,
     skipped: np.ndarray | None = None,
+    srukf_factor: np.ndarray | None = None,
 ) -> None:
     if estimator_kind == EST_AUGMENTED_UKF or estimator_kind == EST_AUGMENTED_SRUKF:
         alpha, beta, kappa = _sigma_point_weights(ukf_params, 3.0 - covariance.shape[0])
-        step = (
-            _step_augmented_ukf
-            if estimator_kind == EST_AUGMENTED_UKF
-            else _step_augmented_srukf
-        )
-        q_new, w_new, aug_new, p_new = step(
+        args = (
             q,
             w,
             aug_state,
@@ -1559,6 +1575,10 @@ def update_augmented_estimator(
             diagnostics,
             skipped,
         )
+        if estimator_kind == EST_AUGMENTED_UKF:
+            q_new, w_new, aug_new, p_new = _step_augmented_ukf(*args)
+        else:
+            q_new, w_new, aug_new, p_new = _step_augmented_srukf(*(args + (srukf_factor,)))
     else:  # EST_AUGMENTED_MEKF
         q_new, w_new, aug_new, p_new = _step_augmented(
             q,

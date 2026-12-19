@@ -371,6 +371,7 @@ impl EstimateState {
         mut inputs: ProcessInputs,
         y: &[f64],
         previous_wheels: &mut Vec<f64>,
+        srukf_factor: &mut Vec<f64>,
     ) -> Result<(), &'static str> {
         if let Some(&meta) = self.aug_meta() {
             let count = model.wheel_axes.len();
@@ -403,9 +404,12 @@ impl EstimateState {
                 Self::AugmentedUkf(s) => {
                     process.predict_ukf(&mut s.base, dt, [s.alpha, s.beta, s.kappa], false)
                 }
-                Self::AugmentedSrukf(s) => {
-                    process.predict_ukf(&mut s.base, dt, [s.alpha, s.beta, s.kappa], true)
-                }
+                Self::AugmentedSrukf(s) => process.predict_with_factor(
+                    &mut s.base,
+                    dt,
+                    [s.alpha, s.beta, s.kappa],
+                    Some(srukf_factor),
+                ),
                 _ => unreachable!(),
             };
         }
@@ -985,6 +989,7 @@ pub struct SimulationSampler {
     pub(super) estimator_failure: EstimatorFailure,
     pub(super) health: Health,
     pub(super) gyro_valid: bool,
+    srukf_factor: Vec<f64>,
     thruster_intervals: Vec<ThrusterInterval>,
     pub is_ekf: bool,
     /// Recorded estimate columns, for every estimator the run may switch to.
@@ -1111,6 +1116,7 @@ impl SimulationSampler {
             estimate,
             process,
             batched_workspace: None,
+            srukf_factor: Vec::new(),
             thruster_intervals: Vec::new(),
             is_ekf,
             layout,
@@ -1711,7 +1717,12 @@ impl SimulationSampler {
                             None,
                         )?;
                         est.predict_interval(
-                            end - start, model, inputs, &state, &mut self.previous_wheel_momenta,
+                            end - start,
+                            model,
+                            inputs,
+                            &state,
+                            &mut self.previous_wheel_momenta,
+                            &mut self.srukf_factor,
                         )?;
                         start = end;
                     }
@@ -1732,6 +1743,7 @@ impl SimulationSampler {
                     // update. The update sees dt = 0, preventing a second prediction.
                     est.predict_interval(
                         time - start, model, inputs, y, &mut self.previous_wheel_momenta,
+                        &mut self.srukf_factor,
                     )?;
                     start = time;
                     None
@@ -1957,7 +1969,7 @@ impl SimulationSampler {
                     }
                 }
                 EstimateState::AugmentedSrukf(aug) => {
-                    let values = super::augmented_attitude_srukf::step_diagnostics(
+                    let values = super::augmented_attitude_srukf::step_with_factor(
                         aug,
                         dt,
                         &self.scratch_readings_flat,
@@ -1965,6 +1977,7 @@ impl SimulationSampler {
                         applied_torque,
                         wheel_momentum,
                         field,
+                        Some(&mut self.srukf_factor),
                     )
                     .map_err(str::to_owned)?;
                     self.scratch_estimate.copy_from_slice(&values);
@@ -2158,6 +2171,7 @@ impl SimulationSampler {
     ) -> Result<(), String> {
         // Each estimator brings its own process model; a fresh clone of the
         // slot's model remembers no inputs.
+        self.srukf_factor.clear(); // A reset or handoff supplies a new prior.
         self.process = process;
         self.gyro_valid = false;
         let Some(mut next_est) = next else {
