@@ -4,6 +4,8 @@ from typing import Any
 
 import numpy as np
 
+from GenADCS import OnboardInputs
+
 
 def _build_timeline_scenario(
     backend: SimpleNamespace, timeline_override: list[tuple[float, Any]] | None = None
@@ -181,7 +183,16 @@ def test_adcs_timeline_coupled_differential(solver_backends: dict[str, Any]) -> 
             commanded_magnetic_dipole=True,
         )
         results[name] = backend.simulate(
-            sat, env, dyn, state, solver, resultsformat=fmt, seed=0
+            sat,
+            env,
+            dyn,
+            state,
+            solver,
+            resultsformat=fmt,
+            seed=0,
+            onboard_inputs=OnboardInputs(
+                attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
+            ),
         )
     _assert_timeline_results_match(results)
 
@@ -220,7 +231,16 @@ def test_adcs_timeline_uncoupled_differential(solver_backends: dict[str, Any]) -
             commanded_magnetic_dipole=True,
         )
         results[name] = backend.simulate(
-            sat, env, dyn, state, solver, resultsformat=fmt, seed=0
+            sat,
+            env,
+            dyn,
+            state,
+            solver,
+            resultsformat=fmt,
+            seed=0,
+            onboard_inputs=OnboardInputs(
+                attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
+            ),
         )
     expected_modes = np.array([0, 0, 2, 2, 2, 2, 2], dtype=float)
     expected_goals = np.array([0, 0, 1, 1, 2, 2, 2], dtype=float)
@@ -264,8 +284,30 @@ def test_adcs_timeline_python_objects_with_cpp_backend(
         commanded_wheel_torque=True,
         commanded_magnetic_dipole=True,
     )
-    py_res = py_backend.simulate(sat, env, dyn, state, solver, resultsformat=fmt, seed=0)
-    cpp_res = cpp_backend.simulate(sat, env, dyn, state, solver, resultsformat=fmt, seed=0)
+    py_res = py_backend.simulate(
+        sat,
+        env,
+        dyn,
+        state,
+        solver,
+        resultsformat=fmt,
+        seed=0,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
+        ),
+    )
+    cpp_res = cpp_backend.simulate(
+        sat,
+        env,
+        dyn,
+        state,
+        solver,
+        resultsformat=fmt,
+        seed=0,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
+        ),
+    )
 
     py_sat = py_res.satellites["sat_000"]
     cpp_sat = cpp_res.satellites["sat_000"]

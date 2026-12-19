@@ -5,6 +5,7 @@ from importlib import import_module
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS import ADCSSubsystem, ResultsFormat
 from GenADCS.backends.python.hardware import ADCSMode, ADCSStateMachine
 
@@ -34,6 +35,9 @@ def _run(backend: str, adcs: ADCSSubsystem, record: ResultsFormat) -> dict[str, 
         g.CoupledSolver(g.CoupledRK4Propagator(DT), tf=DT, progress=False),
         backend=backend,
         resultsformat=record,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
     )
     return result.satellites["sat_000"].fields
 

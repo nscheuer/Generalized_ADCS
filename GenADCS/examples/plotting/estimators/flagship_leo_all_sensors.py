@@ -31,6 +31,7 @@ from GenADCS import (
     Environment,
     IGRF14,
     NRLMSISE00,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -180,8 +181,16 @@ def main():
                                                    max_step=2., min_step=1e-5),
                            tf=duration_s, progress=True, progress_chunk_steps=2000)
     started = perf_counter()
-    result = simulate(satellite, environment, dynamics, state, solver,
-                      backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backend], resultsformat=ResultsFormat(**formats))
+    result = simulate(
+        satellite,
+        environment,
+        dynamics,
+        state,
+        solver,
+        onboard_inputs=OnboardInputs(orbit="ideal"),
+        backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backend],
+        resultsformat=ResultsFormat(**formats),
+    )
     sample = result.satellites["sat_000"]
     print(f"Python DOP853: {duration_s:g} s, {len(sample.times_s):,} recorded samples, "
           f"{len(sensors)} sensor units, {perf_counter()-started:.1f} s")

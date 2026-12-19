@@ -63,7 +63,6 @@ def test_gravity_gradient_uses_selected_navigation(backend: str, path: str, sour
         sensors=[receiver],
         estimator=predictor,
         orbit_estimator=nav,
-        use_estimated_orbit=source != "ideal",
         N=2,
     )
     fields = (
@@ -73,6 +72,7 @@ def test_gravity_gradient_uses_selected_navigation(backend: str, path: str, sour
             g.DynamicsConfig(forces=[], torques=[]),
             _state(),
             _solver(path),
+            onboard_inputs=g.OnboardInputs(orbit="ideal" if source == "ideal" else "estimated"),
             backend=backend,
             resultsformat=g.ResultsFormat(
                 N=2,

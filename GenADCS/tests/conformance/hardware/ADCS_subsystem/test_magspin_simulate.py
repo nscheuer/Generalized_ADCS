@@ -23,6 +23,7 @@ from functools import lru_cache
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS import (
     ADCSSubsystem,
     AttitudeSolver,
@@ -164,6 +165,7 @@ def _simulate(
                 magnetometer_reading=True,
                 commanded_magnetic_dipole=True,
             ),
+            onboard_inputs=OnboardInputs(attitude="ideal", angular_rate="ideal", orbit="ideal"),
         )
         .satellites["sat_000"]
         .fields

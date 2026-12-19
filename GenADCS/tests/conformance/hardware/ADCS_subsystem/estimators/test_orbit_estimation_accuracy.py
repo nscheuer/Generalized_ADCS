@@ -27,6 +27,7 @@ from GenADCS import (
     Environment,
     IGRF14,
     NRLMSISE00,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -93,7 +94,6 @@ def _run(gnss_std, orbit_estimator, use_estimated=True, tf=5_400.0, attitude=Fal
         estimator=estimator,
         N=EVERY,
         orbit_estimator=orbit_estimator,
-        use_estimated_orbit=use_estimated,
     )
     result = simulate(
         Satellite(geometry, adcs),
@@ -104,6 +104,7 @@ def _run(gnss_std, orbit_estimator, use_estimated=True, tf=5_400.0, attitude=Fal
             OrbitalState.from_cartesian(tuple(R0), tuple(V0), JD0),
         ),
         CoupledSolver(CoupledRK4Propagator(dt=DT), tf=tf, progress=False),
+        onboard_inputs=OnboardInputs(orbit="estimated" if use_estimated else "ideal"),
         backend="Python",
         resultsformat=ResultsFormat(
             N=EVERY,

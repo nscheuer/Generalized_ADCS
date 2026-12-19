@@ -196,17 +196,16 @@ Matrix6 numerical_transition(const V4 &q, const V3 &w, const ProcessModel &m,
   return phi;
 }
 
-// Van Loan's exp(F dt) against the RK4 step's own derivative: the gap,
-// 3.6e-7 here, is exp(F dt) with F frozen at the step start, not F.
+// The filters' transition is the RK4 step's own derivative (issue #882,
+// part 4), so it matches the Richardson difference to its error.
 void transition_matches_the_rk4_step() {
   const ProcessModel m = model(V3(0.12, 0.09, 0.05).asDiagonal());
   const ProcessInputs u = inputs(V3(1e-5, -2e-5, 3e-5));
   const V4 q = V4(0.9, 0.3, -0.2, 0.1).normalized();
   const V3 w(0.04, -0.03, 0.05);
-  const auto phi =
-      discrete_noise(q, w, Eigen::Matrix3d::Zero(), m, u, 0.02).first;
+  const Matrix6 phi = error_transition(q, w, m, u, 0.02).phi;
   const Matrix6 expected = numerical_transition(q, w, m, u, 0.02);
-  CHECK((phi - expected).cwiseAbs().maxCoeff() < 5e-7);
+  CHECK((phi - expected).cwiseAbs().maxCoeff() < 1e-10);
 }
 
 void zero_rate_matches_constant_rate() {
@@ -406,9 +405,9 @@ void attitude_torque_block_matches_the_rk4_step() {
   // 1.5 A m^2 along the body field, so the step-start torque is only the
   // 1e-7 N m gravity gradient and the start-of-step Jacobian holds over the
   // step, while d(m x R B)/dtheta is still |m| |B| / J ~ 5e-4 s^-2. With
-  // dt = 2 s the block is ~1e-3: a wrong sign would be off by ~2e-3. exp(F dt)
-  // differs from the RK4 step's own derivative by 8.9e-6, the linearization
-  // over the step.
+  // dt = 2 s the block is ~1e-3: a wrong sign would be off by ~2e-3. The
+  // transition is the RK4 step's own derivative (issue #882, part 4); exp(F
+  // dt) differed from it by 8.9e-6, the linearization over the step.
   const TorqueCase c;
   const ProcessModel m = c.make(kResidualDipole | kGravityGradient);
   ProcessInputs u = c.in();
@@ -418,12 +417,11 @@ void attitude_torque_block_matches_the_rk4_step() {
   u.commands = c.axes * (1.5 * field_b.normalized() - c.dipole);
   const V3 w(0.002, -0.0015, 0.0025);
   const double dt = 2.0;
-  const auto phi =
-      discrete_noise(c.q, w, Eigen::Matrix3d::Zero(), m, u, dt).first;
+  const Matrix6 phi = error_transition(c.q, w, m, u, dt).phi;
   const Matrix6 expected = numerical_transition(c.q, w, m, u, dt);
   const double block = expected.block<3, 3>(3, 0).cwiseAbs().maxCoeff();
   CHECK(block > 8e-4);
-  CHECK((phi - expected).cwiseAbs().maxCoeff() < 1.2e-5);
+  CHECK((phi - expected).cwiseAbs().maxCoeff() < 1e-10);
 }
 } // namespace
 

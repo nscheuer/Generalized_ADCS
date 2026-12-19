@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import numpy as np
 
+from GenADCS import ADCSSubsystem
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
 
 cpp_simulate = importlib.import_module("GenADCS.backends.cpp.simulate")
@@ -39,7 +40,7 @@ def test_simulate_passes_native_integrator_samples_to_result_recorder() -> None:
             propagator, tf=2.5, progress=False, progress_chunk_steps=500
         )
     )
-    satellite = SimpleNamespace(adcs=None)
+    satellite = SimpleNamespace(adcs=ADCSSubsystem())
     environment = SimpleNamespace(ephemeris=None)
     dynamics = object()
     runtime = SimpleNamespace(wheel_commands=np.zeros(0))

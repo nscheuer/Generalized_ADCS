@@ -48,6 +48,13 @@ void bind_estimator_ekf(py::module_ &m) {
       },
       py::arg("q"), py::arg("w"), py::arg("p"), py::arg("acceleration_psd"), py::arg("dt"));
   m.def(
+      "ekf_constant_rate_transition",
+      [](const Eigen::Vector4d &q, const Eigen::Vector3d &w, double dt) {
+        const EKFTransition t = AttitudeEKF::constant_rate_transition(q, w, dt);
+        return py::make_tuple(t.quaternion, t.f);
+      },
+      py::arg("quaternion"), py::arg("rate"), py::arg("dt"));
+  m.def(
       "ekf_correct",
       [](Eigen::Vector4d q, Eigen::Vector3d w, Matrix7 p, Eigen::Vector3d residual,
          Eigen::Matrix<double, 3, 7> h, Eigen::Matrix3d covariance) {

@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 import GenADCS as g
+from GenADCS import OnboardInputs
 from GenADCS.backends.python.hardware.ADCS_subsystem import ADCSMode, ADCSStateMachine
 from GenADCS.tests.conformance.propagation.test_model_satellite import (
     BACKENDS,
@@ -75,6 +76,7 @@ def _run(
             estimated_rate=True,
             gyroscope_reading=not isinstance(design, list) and bool(design.adcs.sensors),
         ),
+        onboard_inputs=OnboardInputs(wheel_momentum="ideal"),
     )
     assert not results.failures, results.failures
     return {name: sat.fields for name, sat in results[0].satellites.items()}
@@ -183,6 +185,7 @@ def test_custom_hardware_draw_cannot_mutate_design_or_other_draws(backend: str) 
         max_workers=2,
         backend=backend,
         resultsformat=g.ResultsFormat(commanded_wheel_torque=True, reaction_wheel_torque=True),
+        onboard_inputs=OnboardInputs(wheel_momentum="ideal"),
     )
     assert not ensemble.failures
     assert design.adcs.reaction_wheels[0].max_torque == 5e-3
@@ -250,6 +253,7 @@ def test_python_workers_only_receive_the_model_hardware(monkeypatch: pytest.Monk
         n_runs=2,
         max_workers=2,
         resultsformat=g.ResultsFormat(commanded_wheel_torque=True),
+        onboard_inputs=OnboardInputs(wheel_momentum="ideal"),
     )
     assert not result.failures
     assert len(result.runs) == 2
