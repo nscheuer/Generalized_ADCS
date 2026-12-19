@@ -59,6 +59,6 @@ void bind_philox(py::module_ &module) {
   module.def(
       "validate_seed", [](const py::object &seed) { return seed_from_python(seed); },
       py::arg("seed"),
-      "Return the seed as an unsigned 64-bit integer. Raises ValueError for an integer "
-      "that is negative or not below 2^64, and for a bool.");
+      "Return the seed as an unsigned 64-bit integer. Raises ValueError for a bool and for "
+      "any value that is not an integer in [0, 2^64).");
 }

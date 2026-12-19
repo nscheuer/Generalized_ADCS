@@ -2,7 +2,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::pyclass_init::PyClassInitializer;
 
-use super::attitude_mekf_py::{parse_sensor_config, warn_skipped};
+use super::attitude_mekf_py::{parse_sensor_config, reference_rows, warn_skipped};
 use super::augmented_attitude_mekf::AUGMENTED_DIAGNOSTIC_FIELDS;
 use super::augmented_attitude_mekf_py::{
     dyn_square_matrix, dyn_vector, flat_matrix, matrix, out, parse_acc_psd, parse_bias_map,
@@ -476,9 +476,10 @@ fn predict_augmented_srukf(
 /// Predict an augmented UKF state over dt seconds as predict_augmented_srukf, then apply each valid
 /// reading in sensor order in square-root form, and return (q, w, aug_state, p). sensor_bias_map
 /// gives the first bias state and bias width of each sensor, readings is the flat reading vector,
-/// sensor_config the sensor configuration arrays of the Python backend and references a 3 x 3 array
-/// whose rows are the inertial magnetic field (tesla), the vector to the Sun and the vector to the
-/// Earth centre. kappa None means 3 minus the size of the error state.
+/// sensor_config the sensor configuration arrays of the Python backend and references an array of
+/// shape (3, 3) whose rows are the inertial magnetic field (tesla), the vector to the Sun and the
+/// vector to the Earth centre. A fourth row, as attitude_references of the Python backend returns,
+/// is accepted and not read. kappa None means 3 minus the size of the error state.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 #[pyo3(signature=(q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config, references=None, alpha=1.0, beta=2.0, kappa=None))]
@@ -523,7 +524,7 @@ fn step_augmented_srukf(
     let sbm = parse_bias_map(py, sensor_bias_map, &cfg.code, meta.n_bias)?;
     // Row 0 of `references` is the inertial magnetic field, as in the Python kernel.
     let mag_i = match references {
-        Some(refs) if !refs.is_none() => matrix::<3, 3>(py, refs, "references")?[0],
+        Some(refs) if !refs.is_none() => reference_rows(py, refs)?[0],
         _ => [f64::NAN; 3],
     };
 

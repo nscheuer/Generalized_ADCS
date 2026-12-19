@@ -54,12 +54,12 @@ impl MRP {
         let q = rotation_vector_to_quaternion(py, rotation_vector)?;
         Self::from_quaternion(py, q.as_ref(py))
     }
-    /// Create the rotation from a 3 x 3 direction cosine matrix. The matrix is not checked for
-    /// orthonormality.
+    /// Create the rotation from a 3 x 3 direction cosine matrix. Raises ValueError unless the
+    /// matrix is a proper rotation (orthonormal with determinant +1).
     #[staticmethod]
     fn from_dcm(py: Python<'_>, matrix: &PyAny) -> PyResult<Self> {
-        let q = _dcm_to_quaternion(py, matrix)?;
-        Self::from_quaternion(py, q.as_ref(py))
+        let q = Quaternion::from_dcm(py, matrix)?;
+        Self::from_quaternion(py, q.into_py(py).as_ref(py))
     }
     /// Return the shadow set -p / (p . p), which describes the same rotation. Raises ValueError for
     /// the identity.
@@ -98,9 +98,9 @@ impl MRP {
             "Hamilton",
         )
     }
-    /// Return the rotation as a DCM object.
-    fn to_dcm(&self, py: Python<'_>) -> PyResult<DCM> {
-        DCM::from_quaternion(py, self.to_quaternion(py)?.into_py(py).as_ref(py))
+    /// Return the 3 x 3 direction cosine matrix R as an array. For an attitude, v_body = R v_gcrf.
+    fn to_dcm(&self, py: Python<'_>) -> PyResult<PyObject> {
+        self.to_quaternion(py)?.to_dcm(py)
     }
     /// Rotate a 3-vector by this rotation and return R v. For an attitude this maps GCRF
     /// coordinates into body axes.
@@ -116,9 +116,16 @@ impl MRP {
     fn body_to_inertial(&self, py: Python<'_>, vector_b: &PyAny) -> PyResult<PyObject> {
         self.to_quaternion(py)?.body_to_inertial(py, vector_b)
     }
-    /// Return a copy with the same components.
+    /// Return a copy in the primary set (norm at most 1).
     fn normalized(&self) -> Self {
-        Self { p: self.p }
+        let n = dot(&self.p, &self.p);
+        Self {
+            p: if n > 1.0 {
+                self.p.map(|v| -v / n)
+            } else {
+                self.p
+            },
+        }
     }
     /// Return the inverse rotation.
     fn conjugate(&self, py: Python<'_>) -> PyResult<Self> {

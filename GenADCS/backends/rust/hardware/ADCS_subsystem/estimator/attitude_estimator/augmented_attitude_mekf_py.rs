@@ -726,8 +726,10 @@ fn correct_augmented(
 /// Predict an augmented MEKF state over dt seconds as predict_augmented, then apply each valid
 /// reading in sensor order, and return (q, w, aug_state, p). sensor_bias_map gives the first bias
 /// state and bias width of each sensor, readings is the flat reading vector, sensor_config the
-/// sensor configuration arrays of the Python backend and references a 3 x 3 array whose rows are
-/// the inertial magnetic field (tesla), the vector to the Sun and the vector to the Earth centre.
+/// sensor configuration arrays of the Python backend and references an array of shape (3, 3) whose
+/// rows are the inertial magnetic field (tesla), the vector to the Sun and the vector to the Earth
+/// centre. A fourth row, as attitude_references of the Python backend returns, is accepted and not
+/// read.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 #[pyo3(signature=(q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config, references=None))]
