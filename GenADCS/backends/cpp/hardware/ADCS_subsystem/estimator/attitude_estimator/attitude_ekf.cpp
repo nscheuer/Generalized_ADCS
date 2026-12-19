@@ -27,20 +27,6 @@ using Matrix7x6 = Eigen::Matrix<double, 7, 6>;
 using Matrix6d = Eigen::Matrix<double, 6, 6>;
 using Vector7d = Eigen::Matrix<double, 7, 1>;
 
-Eigen::Vector4d propagate_quaternion(const Eigen::Vector4d &q,
-                                     const Eigen::Vector3d &w, double dt) {
-  // q maps inertial to body, so a body rate w turns it by -w * dt.
-  return vec(expmap(-w * dt) * quat(q));
-}
-Vector7d transition(const Vector7d &x, double dt) {
-  Vector7d result;
-  result.head<4>() = propagate_quaternion(x.head<4>(), x.tail<3>(), dt);
-  if (result.head<4>().dot(x.head<4>()) < 0.0) {
-    result.head<4>() *= -1.0;
-  }
-  result.tail<3>() = x.tail<3>();
-  return result;
-}
 Eigen::Matrix<double, 3, 4> attitude_jacobian(const Eigen::Vector4d &q) {
   Eigen::Matrix<double, 3, 4> result;
   result.col(0) = -2.0 * q.tail<3>();
@@ -107,32 +93,71 @@ AttitudeEKF::AttitudeEKF(Eigen::Vector4d q, Eigen::Vector3d w,
 }
 
 namespace {
+Matrix7x6 lift(const Eigen::Vector4d &q) {
+  Matrix7x6 result = Matrix7x6::Zero();
+  result.topLeftCorner<4, 3>() = quaternion_error_basis(q);
+  result.bottomRightCorner<3, 3>().setIdentity();
+  return result;
+}
 /// Seven-state prediction shared by the constant-rate and dynamics models:
-/// central-difference transition of `step` and the lifted error noise `q6`.
-template <typename Step>
-State predict_general(const State &state, Step step, const Matrix6d &q6) {
-  Vector7d x;
-  x << state.quaternion, state.rate;
-  const Vector7d xp = step(x);
-  Eigen::Matrix<double, 7, 7> f;
-  constexpr double epsilon = 1e-7;
-  for (Eigen::Index column = 0; column < 7; ++column) {
-    Vector7d plus = x, minus = x;
-    plus[column] += epsilon;
-    minus[column] -= epsilon;
-    f.col(column) = (step(plus) - step(minus)) / (2.0 * epsilon);
-  }
-  Matrix7x6 lift = Matrix7x6::Zero();
-  lift.topLeftCorner<1, 3>() = -0.5 * xp.segment<3>(1).transpose();
-  lift.block<3, 3>(1, 0) =
-      0.5 * (xp[0] * Eigen::Matrix3d::Identity() - skew(xp.segment<3>(1)));
-  lift.bottomRightCorner<3, 3>().setIdentity();
+/// the transition F, the lifted error noise q6 and the raw-state noise `held`.
+State predict_general(const State &state, const EKFTransition &transition, const Matrix6d &q6,
+                      const Eigen::MatrixXd &held) {
+  const Matrix7x6 g = lift(transition.quaternion);
   Eigen::Matrix<double, 7, 7> p =
-      f * state.covariance * f.transpose() + lift * q6 * lift.transpose();
-  p = tangent_covariance(xp.head<4>(), p);
-  return {xp.head<4>(), xp.tail<3>(), p};
+      transition.f * state.covariance * transition.f.transpose() + g * q6 * g.transpose() + held;
+  p = tangent_covariance(transition.quaternion, p);
+  return {transition.quaternion, transition.rate, p};
 }
 } // namespace
+
+EKFTransition AttitudeEKF::constant_rate_transition(const Eigen::Vector4d &q,
+                                                    const Eigen::Vector3d &w, double dt) {
+  // q maps inertial to body, so a body rate w turns it by -w * dt.
+  const Eigen::Vector3d rotation = -w * dt;
+  const Q increment = expmap(rotation);
+  Eigen::Matrix4d left;
+  left(0, 0) = increment.w();
+  left.block<1, 3>(0, 1) = -increment.vec().transpose();
+  left.block<3, 1>(1, 0) = increment.vec();
+  left.block<3, 3>(1, 1) = increment.w() * Eigen::Matrix3d::Identity() + skew(increment.vec());
+  // Exp(-w dt) q of the raw q: the normalisation is part of the step.
+  const Eigen::Vector4d product = left * q;
+  const double norm = product.norm();
+  Eigen::Vector4d q_next = product / norm;
+  const Eigen::Matrix4d normalization =
+      Eigen::Matrix4d::Identity() / norm - product * product.transpose() / (norm * norm * norm);
+  EKFTransition result{q_next, w, Eigen::Matrix<double, 7, 7>::Identity(),
+                       Eigen::MatrixXd::Zero(7, 0)};
+  result.f.topLeftCorner<4, 4>() = normalization * left;
+  result.f.topRightCorner<4, 3>() =
+      -dt * (quaternion_error_basis(q_next) * omni::math::so3_left_jacobian(rotation));
+  if (q_next.dot(q) < 0.0) {
+    result.quaternion *= -1.0;
+    result.f.topRows<4>() *= -1.0;
+  }
+  return result;
+}
+
+EKFTransition AttitudeEKF::dynamics_transition(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                                               const ProcessModel &model,
+                                               const ProcessInputs &inputs, double dt) {
+  const double norm = q.norm();
+  Eigen::MatrixXd seed = Eigen::MatrixXd::Zero(7, 7);
+  seed.topLeftCorner<4, 4>() =
+      Eigen::Matrix4d::Identity() / norm - q * q.transpose() / (norm * norm * norm);
+  seed.bottomRightCorner<3, 3>().setIdentity();
+  const Sensitivity s = propagate_sensitivity(Eigen::Vector4d(q.normalized()), w, seed, model,
+                                              inputs, dt, substeps(w, dt));
+  EKFTransition result{s.quaternion, s.rate, s.jacobian.leftCols<7>(),
+                       s.jacobian.rightCols(s.jacobian.cols() - 7)};
+  if (result.quaternion.dot(q) < 0.0) {
+    result.quaternion *= -1.0;
+    result.f.topRows<4>() *= -1.0;
+    result.gamma.topRows(4) *= -1.0;
+  }
+  return result;
+}
 
 State AttitudeEKF::predict(const State &state,
                            const Eigen::Matrix3d &acceleration_psd, double dt) {
@@ -145,8 +170,8 @@ State AttitudeEKF::predict(const State &state,
   q6.topRightCorner<3, 3>() = -acceleration_psd * (dt * dt / 2.0);
   q6.bottomLeftCorner<3, 3>() = q6.topRightCorner<3, 3>();
   q6.bottomRightCorner<3, 3>() = acceleration_psd * dt;
-  return predict_general(
-      state, [dt](const Vector7d &x) { return transition(x, dt); }, q6);
+  return predict_general(state, constant_rate_transition(state.quaternion, state.rate, dt), q6,
+                         Eigen::MatrixXd::Zero(7, 7));
 }
 
 State AttitudeEKF::predict_dynamics(const State &state,
@@ -157,24 +182,11 @@ State AttitudeEKF::predict_dynamics(const State &state,
   if (!std::isfinite(dt) || dt < 0.0) {
     throw std::invalid_argument("dt must be finite and nonnegative");
   }
-  const Matrix6d q6 = discrete_noise(state.quaternion.normalized(), state.rate,
-                                     acceleration_psd, model, inputs, dt)
-                          .second;
-  // Fixed substep count so the central differences see one smooth map.
-  const int steps = substeps(state.rate, dt);
-  return predict_general(
-      state,
-      [&](const Vector7d &x) {
-        const auto [q, w] = propagate(Eigen::Vector4d(x.head<4>()).normalized(),
-                                      x.tail<3>(), model, inputs, dt, steps);
-        Vector7d out;
-        out << q, w;
-        if (out.head<4>().dot(x.head<4>()) < 0.0) {
-          out.head<4>() *= -1.0;
-        }
-        return out;
-      },
-      q6);
+  const Matrix6d q6 = acceleration_noise(state.quaternion.normalized(), state.rate,
+                                         acceleration_psd, model, inputs, dt);
+  const EKFTransition transition =
+      dynamics_transition(state.quaternion, state.rate, model, inputs, dt);
+  return predict_general(state, transition, q6, held_command_noise(transition.gamma, model));
 }
 
 EKFCorrection AttitudeEKF::correct(const State &state,

@@ -258,8 +258,7 @@ void predict_fixed(Q &q, Eigen::Vector3d &w, Matrix6 &p,
       q_prop[k] = quat(q_k);
       w_prop.row(k) = w_k.transpose();
     }
-    noise = discrete_noise(vec(q), w, acceleration_psd, *model, *inputs, dt)
-                .second;
+    noise = discrete_noise(vec(q), w, acceleration_psd, *model, *inputs, dt);
   } else {
     for (int k = 0; k < kSigmaCount; ++k) {
       const Eigen::Vector3d w_k = w_pts.row(k).transpose();

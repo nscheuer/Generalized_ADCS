@@ -390,7 +390,7 @@ def predict_dynamics(
     q_mean = quaternion_mean(q_prop, w_m)
     w_mean = w_m @ w_prop
     deviations = _state_deviations(q_prop, w_prop, q_mean, w_mean)
-    _, noise = discrete_noise(q, w, acceleration_psd, model, inputs, dt)
+    noise = discrete_noise(q, w, acceleration_psd, model, inputs, dt)
     p_pred = (deviations.T * w_c) @ deviations + noise
     return q_mean, w_mean, 0.5 * (p_pred + p_pred.T)
 

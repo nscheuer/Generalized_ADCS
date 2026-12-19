@@ -19,6 +19,7 @@ from GenADCS import (
     Environment,
     KeplerianOrbitalPropagator,
     OrbitalSolver,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     RK4AttitudePropagator,
@@ -113,6 +114,7 @@ def test_decimal_switch_tick(backend, path, trigger, dt_us, tf_us, when_us) -> N
         state,
         _solver(path, dt_us / 1_000_000, tf),
         backend=backend,
+        onboard_inputs=OnboardInputs(angular_rate="ideal"),
         resultsformat=ResultsFormat(N=1, adcs_mode=True, obc_mode=True),
     ).satellites["sat_000"]
 

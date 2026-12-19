@@ -72,10 +72,8 @@ A missing fixed moment raises `ValueError` before integration.
 
 An augmented filter with `estimate_residual_dipole=True` predicts from
 its dipole state. It needs no fixed moment. Constant-rate filters and
-filters that omit this torque also need no fixed moment. Legacy saved
-runs that inherited the simulated moment replay with that recorded
-value and a warning. New runs record the explicit moment with the
-hardware model. Individual per-filter overrides still prevent replay.
+filters that omit this torque also need no fixed moment. Each filter's
+explicit moment is recorded with its hardware model. See {ref}`replaying a model satellite <model-satellite-replay>`.
 
 ## Other prediction settings
 
@@ -112,9 +110,7 @@ relative to the body, it uses full inertia with average reaction torque
 $-\sum_i \mathbf{a}_i (h_{i,k} - h_{i,k-1}) / \Delta t$.
 This torque includes the effect of body acceleration on relative wheel speed. The first sample records the starting momenta. A wheel that fills between samples contributes the impulse it delivered before reaching its limit. A wheel held at the limit for the entire interval contributes zero. Averaging preserves the impulse but approximates the attitude change when the torque varies within the interval.
 
-Saved configurations that predate these options restore bias-only filters
-with constant rate. For earlier physical-parameter estimates, replay warns
-that the updated dynamics and covariance can change the result. Low-level
+Replay restores the predictor settings stored for each filter. Low-level
 standalone helpers continue to accept caller-supplied torque and momentum.
 
 The augmented filters record `normalized_estimation_error_squared` from the six attitude and rate components and the corresponding covariance block. Their innovation, gain and residual describe the last accepted measurement at that update. Without an accepted measurement these fields remain NaN.

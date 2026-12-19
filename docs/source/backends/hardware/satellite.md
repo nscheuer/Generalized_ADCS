@@ -21,13 +21,23 @@ $$
 
 `simulate(..., model_satellite=...)` (and `simulate_constellation(..., model_satellites=...)`) gives the flight software its own description of the hardware, as the estimated satellite did in GenADCS 0.2.2. It is an ordinary `Satellite` of the same backend. The plant always integrates the truth `satellite`, and its sensors sample the truth. Each attitude estimator can use a different model.
 
-The saved configuration keeps a separate model alongside the plant.
-`rerun()` and `to_inputs()` restore the original hardware assumptions,
-including a shared model or a mixture of models and `None` in a constellation.
-These runs use version 2 of the run configuration so older readers refuse to
-replay them with different assumptions. The result file layout is unchanged.
-Per-estimator overrides (`estimator_models`) still require the original inputs.
-For those runs, both methods raise `NotStoredError`.
+(model-satellite-replay)=
+### Replaying a model satellite
+
+Every replayable run records the hardware for each filter, including fixed
+magnetic moments. `rerun()` restores these assignments. `to_inputs()` omits
+`estimator_models` when all filters inherit the default. Otherwise it returns
+a list of `(estimator, model)` pairs, or one list per constellation member.
+An empty list means every filter inherits that member's default.
+An explicit `(estimator, None)` selects the physical hardware.
+
+The rebuilt estimator belongs to the new spacecraft. Use that estimator
+when editing a run. A filter shared by several modes remains one filter.
+Two distinct calibrations with equal settings remain separate. If you pass
+the same plant twice in a list, each rebuilt member keeps its own plant
+reference. Passing a single spacecraft for the whole fleet keeps it shared.
+
+### Hardware used in flight software
 
 - **Hardware assumptions** include total inertia, wheel axes and rotor inertias, wheel torque and magnetorquer dipole limits, and magnetorquer axes. Magnetic control laws use the model's mounting to interpret raw gyro and magnetometer readings.
 - **Actuator limits** apply twice. The controller allocates using its model and the active hardware masks. The `commanded_wheel_torque` and `commanded_magnetic_dipole` records keep those requests. The plant then limits each wheel torque and each magnetic dipole to the actual device rating. For example, if the controller requests 20 µN·m from a 10 µN·m wheel, the command record shows 20 µN·m and the motor delivers at most 10 µN·m. Wheel momentum limits still apply.
@@ -40,10 +50,17 @@ For those runs, both methods raise `NotStoredError`.
 
 `model_satellite` sets the default for controllers, attitude estimators and the orbit filter. Pass `estimator_models` as a mapping or an iterable of `(estimator, model)` pairs to override it for individual estimators. Use the actual estimator object from `satellite.adcs.estimator` or an ADCS mode. A `None` override selects the plant, with its true sensor misalignment and bias. When a mode changes the active estimator, its measurement model, nominal inertia and actuator axes switch with it.
 
+Hardware parameters and live readings are independent. The following example
+assumes an attitude estimator, a known orbit and ideal wheel readings. See
+{doc}`Onboard inputs <obc_subsystem>` for estimator-free operation.
+
 ```python
+from GenADCS import OnboardInputs
+
 result = simulate(
     satellite, environment, dynamics, state, solver,
     model_satellite=model,  # the controllers and every other estimator
+    onboard_inputs=OnboardInputs(orbit="ideal", wheel_momentum="ideal"),
     estimator_models={safe_mode.estimator: coarse_model, fine_mode.estimator: None},
 )
 ```
@@ -84,10 +101,15 @@ To study a 10% total inertia error in the Python backend, copy the plant and cha
 
 ```python
 import copy
+from GenADCS import OnboardInputs
 
 model = copy.deepcopy(satellite)
 model.geometry.inertia = 1.1 * satellite.geometry.inertia
-result = simulate(satellite, environment, dynamics, state, solver, model_satellite=model)
+result = simulate(
+    satellite, environment, dynamics, state, solver,
+    model_satellite=model,
+    onboard_inputs=OnboardInputs(orbit="ideal", wheel_momentum="ideal"),
+)
 ```
 
 ## API Reference

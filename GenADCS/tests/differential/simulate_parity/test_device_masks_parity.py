@@ -29,6 +29,7 @@ import pytest
 from GenADCS import (
     ADCSSubsystem,
     Magnetorquer,
+    OnboardInputs,
     ReactionWheel,
     Satellite,
     SatelliteGeometry,
@@ -125,6 +126,9 @@ def _build(
             N=1, commanded_magnetic_dipole=True, commanded_wheel_torque=True, satellite_rate=True,
             magnetometer_reading=True, gyroscope_reading=True,
         ),
+        onboard_inputs=OnboardInputs(attitude="ideal", angular_rate="ideal", wheel_momentum="ideal")
+        if wheels
+        else None,
     )
 
 
@@ -364,8 +368,17 @@ def test_unknown_device_key_raises_the_same_error(key: str, placement: str, back
                   QuaternionGoal((math.cos(0.1), 0.0, math.sin(0.1), 0.0)), placement, wheels=True)
     message = f"unknown {kind[:-1]} reference in state machine: {bad!r}"
     with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
-        simulate(case.satellite, case.environment, case.dynamics, case.state, case.solver,
-                 backend=backend, seed=case.seed, resultsformat=case.resultsformat)
+        simulate(
+            case.satellite,
+            case.environment,
+            case.dynamics,
+            case.state,
+            case.solver,
+            backend=backend,
+            seed=case.seed,
+            resultsformat=case.resultsformat,
+            onboard_inputs=case.onboard_inputs,
+        )
 
 
 def _simulate_without_devices(placement: str, backend: str, sensors: dict, actuators: dict) -> None:

@@ -108,14 +108,117 @@ pub fn predict(
             q6[i + 3][j + 3] = acceleration_psd[i][j] * dt;
         }
     }
-    predict_general(q, w, p, |x| Ok(transition(x, dt)), q6)
+    let (q_next, f) = constant_rate_transition(q, w, dt);
+    Ok(predict_general(p, q_next, w, f, q6, None))
+}
+
+/// `(q+, F)` of `q+ = normalize(Exp(-w dt) q)`, `w+ = w` in the raw seven-state.
+///
+/// `q` maps inertial to body, so a body rate `w` turns it by `-w dt`. With
+/// `p = Exp(-w dt) q`: `d q+ / d q = N(p) L(Exp(-w dt))` (`N` the
+/// normalisation Jacobian, `L` the left-product matrix); a rate change `dw`
+/// turns `q+` by the left error `-J_l(-w dt) dt dw`, so
+/// `d q+ / d w = -G(q+) J_l(-w dt) dt`; `d w+ / d w = I`. `q+` is put in the
+/// hemisphere of `q`, with `F`'s quaternion rows.
+pub fn constant_rate_transition(q: [f64; 4], w: [f64; 3], dt: f64) -> ([f64; 4], Mat7) {
+    let rotation = w.map(|x| -x * dt);
+    let increment = rotation_to_q(rotation);
+    let product = mul(increment, q);
+    let mut q_next = normalize(product);
+    let d = increment;
+    let left = [
+        [d[0], -d[1], -d[2], -d[3]],
+        [d[1], d[0], -d[3], d[2]],
+        [d[2], d[3], d[0], -d[1]],
+        [d[3], -d[2], d[1], d[0]],
+    ];
+    let n = process_model::normalization_jacobian(product);
+    let basis = process_model::quaternion_error_basis(q_next);
+    let jl = math_native::so3_left_jacobian(rotation);
+    let mut f = identity7();
+    for i in 0..4 {
+        for j in 0..4 {
+            f[i][j] = (0..4).map(|k| n[i][k] * left[k][j]).sum();
+        }
+        for j in 0..3 {
+            f[i][4 + j] = -dt * (0..3).map(|k| basis[i][k] * jl[k][j]).sum::<f64>();
+        }
+    }
+    if dot4(q_next, q) < 0.0 {
+        q_next = q_next.map(|x| -x);
+        for row in f.iter_mut().take(4) {
+            for x in row.iter_mut() {
+                *x = -*x;
+            }
+        }
+    }
+    (q_next, f)
+}
+
+/// `(q+, w+, F, Gamma)`: the RK4 step and its exact raw seven-state derivative.
+///
+/// The mean is [`process_model::propagate_steps`] of `(q / |q|, w)` with the
+/// substep count of the prior rate. `F = S blkdiag(N(q), I)` and
+/// `Gamma = d[q+, w+] / du` (7 x m, row-major), `S` the derivative of the
+/// RK4 step ([`process_model::propagate_sensitivity`]), `N` the normalisation
+/// Jacobian. `q+` is put in the hemisphere of `q`.
+#[allow(clippy::type_complexity)]
+pub fn dynamics_transition(
+    q: [f64; 4],
+    w: [f64; 3],
+    model: &ProcessModel,
+    inputs: &ProcessInputs,
+    dt: f64,
+) -> Result<([f64; 4], [f64; 3], Mat7, Vec<f64>), &'static str> {
+    let n = process_model::normalization_jacobian(q);
+    let mut seed = vec![0.0; 49];
+    for i in 0..4 {
+        for j in 0..4 {
+            seed[i * 7 + j] = n[i][j];
+        }
+    }
+    for i in 4..7 {
+        seed[i * 7 + i] = 1.0;
+    }
+    let s = process_model::propagate_sensitivity(
+        normalize(q),
+        w,
+        &seed,
+        7,
+        model,
+        inputs,
+        dt,
+        process_model::substeps(w, dt),
+        None,
+        0,
+    )?;
+    let cols = s.columns;
+    let m = cols - 7;
+    let mut f: Mat7 = std::array::from_fn(|i| std::array::from_fn(|j| s.jacobian[i * cols + j]));
+    let mut gamma: Vec<f64> = (0..7)
+        .flat_map(|i| s.jacobian[i * cols + 7..(i + 1) * cols].to_vec())
+        .collect();
+    let mut q_next = s.quaternion;
+    if dot4(q_next, q) < 0.0 {
+        q_next = q_next.map(|x| -x);
+        for i in 0..4 {
+            for x in f[i].iter_mut() {
+                *x = -*x;
+            }
+            for x in gamma[i * m..(i + 1) * m].iter_mut() {
+                *x = -*x;
+            }
+        }
+    }
+    Ok((q_next, s.rate, f, gamma))
 }
 
 /// Propagate with the rigid-body process model.
 ///
-/// The transition is the central difference of the RK4 step in the full
-/// seven-state, as in [`predict`]; the noise is the Van Loan error-state `Qd`
-/// plus the held actuator-noise term, lifted to the quaternion tangent space.
+/// The transition is the exact derivative of the RK4 step in the full
+/// seven-state ([`dynamics_transition`]); the noise is the Van Loan
+/// error-state acceleration `Qd`, lifted to the quaternion tangent space, plus
+/// the held actuator noise through the exact command columns.
 pub fn predict_dynamics(
     q: [f64; 4],
     w: [f64; 3],
@@ -128,22 +231,12 @@ pub fn predict_dynamics(
     if !dt.is_finite() || dt < 0.0 {
         return Err("dt must be finite and nonnegative");
     }
-    let (_, q6) =
-        process_model::discrete_noise(normalize(q), w, acceleration_psd, model, inputs, dt)?;
-    // Fixed substep count so the central differences see one smooth map.
-    let steps = process_model::substeps(w, dt);
-    let step = |x: [f64; 7]| {
-        let (qn, wn) = process_model::propagate_steps(
-            normalize([x[0], x[1], x[2], x[3]]),
-            [x[4], x[5], x[6]],
-            model,
-            inputs,
-            dt,
-            steps,
-        )?;
-        Ok([qn[0], qn[1], qn[2], qn[3], wn[0], wn[1], wn[2]])
-    };
-    predict_general(q, w, p, step, q6)
+    let q6 =
+        process_model::acceleration_noise(normalize(q), w, acceleration_psd, model, inputs, dt)?;
+    let (q_next, w_next, f, gamma) = dynamics_transition(q, w, model, inputs, dt)?;
+    let held = process_model::held_command_noise(&gamma, 7, model);
+    let held: Mat7 = std::array::from_fn(|i| std::array::from_fn(|j| held[i * 7 + j]));
+    Ok(predict_general(p, q_next, w_next, f, q6, Some(held)))
 }
 
 /// Dynamics prediction when a process model is given, constant rate otherwise.
@@ -161,52 +254,16 @@ pub fn predict_with(
     }
 }
 
-/// Shared seven-state prediction: central-difference transition of `step`
-/// and the lifted error-state noise `q6`.
+/// Shared seven-state prediction: `F P F^T`, the lifted error-state noise
+/// `q6` and the raw-state noise `held`, projected on the tangent space.
 fn predict_general(
-    q: [f64; 4],
-    w: [f64; 3],
     p: Mat7,
-    step: impl Fn([f64; 7]) -> Result<[f64; 7], &'static str>,
+    q_next: [f64; 4],
+    w_next: [f64; 3],
+    f: Mat7,
     q6: Mat6,
-) -> Result<([f64; 4], [f64; 3], Mat7), &'static str> {
-    let mut x = [0.0; 7];
-    x[..4].copy_from_slice(&q);
-    x[4..].copy_from_slice(&w);
-
-    let mut xp = step(x)?;
-    if dot4([xp[0], xp[1], xp[2], xp[3]], q) < 0.0 {
-        for i in 0..4 {
-            xp[i] = -xp[i];
-        }
-    }
-    let q_next = [xp[0], xp[1], xp[2], xp[3]];
-    let w_next = [xp[4], xp[5], xp[6]];
-
-    let mut f = [[0.0; 7]; 7];
-    let eps = 1e-7;
-    for col in 0..7 {
-        let mut plus = x;
-        let mut minus = x;
-        plus[col] += eps;
-        minus[col] -= eps;
-        let mut yp = step(plus)?;
-        let mut ym = step(minus)?;
-        if dot4([yp[0], yp[1], yp[2], yp[3]], q_next) < 0.0 {
-            for i in 0..4 {
-                yp[i] = -yp[i];
-            }
-        }
-        if dot4([ym[0], ym[1], ym[2], ym[3]], q_next) < 0.0 {
-            for i in 0..4 {
-                ym[i] = -ym[i];
-            }
-        }
-        for row in 0..7 {
-            f[row][col] = (yp[row] - ym[row]) / (2.0 * eps);
-        }
-    }
-
+    held: Option<Mat7>,
+) -> ([f64; 4], [f64; 3], Mat7) {
     let mut lift = [[0.0; 6]; 7];
     for j in 0..3 {
         lift[0][j] = -0.5 * q_next[j + 1];
@@ -235,9 +292,12 @@ fn predict_general(
             lql[i][j] = (0..6).map(|k| lq[i][k] * lift[j][k]).sum();
         }
     }
-    let combined = add7(fpf, lql);
+    let mut combined = add7(fpf, lql);
+    if let Some(held) = held {
+        combined = add7(combined, held);
+    }
     let p_next = tangent_covariance(q_next, combined);
-    Ok((q_next, w_next, p_next))
+    (q_next, w_next, p_next)
 }
 
 struct EkfCorrection {
@@ -737,13 +797,6 @@ pub fn tracker_jacobian(q: [f64; 4], residual: [f64; 3], mount: [f64; 4]) -> [[f
     std::array::from_fn(|row| {
         std::array::from_fn(|col| (0..3).map(|k| left[row][k] * lift[k][col]).sum())
     })
-}
-
-fn transition(x: [f64; 7], dt: f64) -> [f64; 7] {
-    let q = [x[0], x[1], x[2], x[3]];
-    let w = [x[4], x[5], x[6]];
-    let q_next = normalize(mul(rotation_to_q([-w[0] * dt, -w[1] * dt, -w[2] * dt]), q));
-    [q_next[0], q_next[1], q_next[2], q_next[3], w[0], w[1], w[2]]
 }
 
 fn state_error_jacobian(q: [f64; 4]) -> [[f64; 7]; 6] {

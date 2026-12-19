@@ -32,7 +32,7 @@ from GenADCS.backends.python.helpers.math.vector import skew
 
 from .base import AttitudeFilter
 from .direction_updates import update_one as update_direction
-from .process_model import discrete_noise, propagate
+from .process_model import acceleration_noise, error_transition, held_command_noise
 from .saturated_updates import linear_observation, mask_discarded, saturated
 from .innovation import attitude_nees, innovation_nis, innovation_solve, report_skipped_update
 
@@ -96,14 +96,19 @@ def predict_dynamics(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Propagate with the rigid-body process model.
 
-    The mean follows normalized RK4 of the estimator dynamics; ``Phi`` and
-    ``Qd`` come from Van Loan on the left-error Jacobian at the prior mean,
-    plus the held actuator-noise term.
+    The mean follows normalized RK4 of the estimator dynamics. ``Phi`` is
+    the exact derivative of that RK4 step in the left error
+    (``process_model.error_transition``). ``Qd`` is the Van Loan acceleration
+    noise at the prior mean plus the held actuator noise through the exact
+    command columns ``Gamma = d x+ / d u``.
     """
     if not np.isfinite(dt) or dt < 0.0:
         raise ValueError("dt must be finite and nonnegative")
-    phi, noise = discrete_noise(q, w, acceleration_psd, model, inputs, dt)
-    q_next, w_next = propagate(q, w, model, inputs, dt)
+    q_next, w_next, phi, gamma, _ = error_transition(
+        q, w, model, inputs, dt, np.zeros(8, dtype=np.int64), 0
+    )
+    noise = acceleration_noise(q, w, acceleration_psd, model, inputs, dt)
+    noise = noise + held_command_noise(gamma, model)
     result = phi @ p @ phi.T + noise
     return q_next, w_next, 0.5 * (result + result.T)
 

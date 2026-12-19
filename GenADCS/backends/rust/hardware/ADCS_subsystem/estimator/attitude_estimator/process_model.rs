@@ -5,12 +5,17 @@
 //! torques and magnetorquer dipoles held over the step, the simulated (true)
 //! wheel momentum as the augmented filters use (there is no wheel-speed
 //! sensor model yet), and the disturbance torques the estimator is configured with.
-//! Covariance uses the continuous left-error Jacobian (analytic in every
-//! block, including the attitude derivative of the disturbance torques), Van
-//! Loan discretization
-//! of the angular-acceleration PSD and the held actuator-noise term
-//! (Markley and Crassidis 2014, doi:10.1007/978-1-4939-0802-8;
-//! Van Loan 1978, doi:10.1109/TAC.1978.1101743).
+//! The linearised filters (EKF, MEKF, augmented MEKF) propagate covariance
+//! with the exact derivative of the RK4 step the mean takes
+//! ([`propagate_sensitivity`]): the transition, the held-command columns and
+//! the augmented-parameter columns. The angular-acceleration noise is the Van
+//! Loan discretization of the continuous left-error Jacobian at the prior
+//! mean (analytic in every block, including the attitude derivative of the
+//! disturbance torques); the held actuator noise enters through the exact
+//! command columns. The UKFs propagate sigma points and use the Van Loan noise
+//! with the zero-order-hold actuator term ([`discrete_noise`]) (Markley and
+//! Crassidis 2014, doi:10.1007/978-1-4939-0802-8; Van Loan 1978,
+//! doi:10.1109/TAC.1978.1101743).
 //!
 //! Environment layout (`ENVIRONMENT_SIZE`, inertial frame): `[0..3]`
 //! position [m], `[3..6]` velocity relative to the atmosphere [m/s], `[6..9]`
@@ -19,6 +24,7 @@
 //! body axes [N m]. Position, relative velocity and field are interpolated
 //! linearly over the step; the rest is held at the end value.
 
+use super::augmented_attitude_mekf::{build_inertia, AugmentedMeta};
 use super::base::{Mat3, Mat6};
 use crate::runtime_codes::{
     SATURATION_AS_REPORTED, SATURATION_CENSORED, SATURATION_DISCARD, SATURATION_INFLATE,
@@ -739,8 +745,39 @@ pub fn error_jacobians(
     Ok((f, b))
 }
 
-/// `(Phi, Qd)` for the 6-state left error: Van Loan of
-/// `Qc = blkdiag(0, acceleration_psd)` plus the held actuator-noise term.
+fn continuous_noise(acceleration_psd: Mat3) -> Vec<f64> {
+    let mut qc = vec![0.0; 36];
+    for i in 0..3 {
+        for j in 0..3 {
+            qc[(i + 3) * 6 + j + 3] = acceleration_psd[i][j];
+        }
+    }
+    qc
+}
+
+fn mat6(flat: &[f64]) -> Mat6 {
+    std::array::from_fn(|i| std::array::from_fn(|j| flat[i * 6 + j]))
+}
+
+/// Van Loan `Qd` (6x6) of `Qc = blkdiag(0, acceleration_psd)` over `dt`, with
+/// the continuous left-error Jacobian at the prior mean.
+pub fn acceleration_noise(
+    q: [f64; 4],
+    w: [f64; 3],
+    acceleration_psd: Mat3,
+    model: &ProcessModel,
+    inputs: &ProcessInputs,
+    dt: f64,
+) -> Result<Mat6, &'static str> {
+    let (f, _) = error_jacobians(q, w, model, inputs)?;
+    let flat_f: Vec<f64> = f.iter().flatten().copied().collect();
+    let (_, qd) = van_loan_discretize(&flat_f, &continuous_noise(acceleration_psd), 6, dt)?;
+    Ok(mat6(&qd))
+}
+
+/// `Qd` (6x6) of the sigma-point filters, which propagate the mean only:
+/// [`acceleration_noise`] plus the held actuator-noise term
+/// `Gamma Q_u Gamma^T` with `Gamma = int_0^dt exp(F s) B ds`.
 pub fn discrete_noise(
     q: [f64; 4],
     w: [f64; 3],
@@ -748,16 +785,10 @@ pub fn discrete_noise(
     model: &ProcessModel,
     inputs: &ProcessInputs,
     dt: f64,
-) -> Result<(Mat6, Mat6), &'static str> {
+) -> Result<Mat6, &'static str> {
     let (f, b) = error_jacobians(q, w, model, inputs)?;
     let flat_f: Vec<f64> = f.iter().flatten().copied().collect();
-    let mut qc = vec![0.0; 36];
-    for i in 0..3 {
-        for j in 0..3 {
-            qc[(i + 3) * 6 + j + 3] = acceleration_psd[i][j];
-        }
-    }
-    let (phi, mut qd) = van_loan_discretize(&flat_f, &qc, 6, dt)?;
+    let (_, mut qd) = van_loan_discretize(&flat_f, &continuous_noise(acceleration_psd), 6, dt)?;
     let m = model.control_variance.len();
     if m > 0 {
         let mut qu = vec![0.0; m * m];
@@ -769,10 +800,520 @@ pub fn discrete_noise(
             qd[k] += held[k];
         }
     }
-    Ok((
-        std::array::from_fn(|i| std::array::from_fn(|j| phi[i * 6 + j])),
-        std::array::from_fn(|i| std::array::from_fn(|j| qd[i * 6 + j])),
-    ))
+    Ok(mat6(&qd))
+}
+
+/// `Gamma diag(control variance) Gamma^T` (rows x rows, row-major): command
+/// noise held over the step. `gamma` (rows x m, row-major) holds the
+/// derivative of the propagated state with respect to each command (wheels,
+/// then magnetorquers).
+pub fn held_command_noise(gamma: &[f64], rows: usize, model: &ProcessModel) -> Vec<f64> {
+    let m = model.control_variance.len();
+    let mut noise = vec![0.0; rows * rows];
+    for (k, variance) in model.control_variance.iter().enumerate() {
+        for i in 0..rows {
+            for j in 0..rows {
+                noise[i * rows + j] += variance * gamma[i * m + k] * gamma[j * m + k];
+            }
+        }
+    }
+    let mut symmetric = noise.clone();
+    for i in 0..rows {
+        for j in 0..rows {
+            symmetric[i * rows + j] = 0.5 * (noise[i * rows + j] + noise[j * rows + i]);
+        }
+    }
+    symmetric
+}
+
+/// `G(q)` (4x3) with `Exp(dtheta) q = q + G(q) dtheta` to first order,
+/// `G = 0.5 [-q_v^T; q_0 I - [q_v]x]`. For a unit `q`, `4 G^T G = I` and
+/// `dtheta = 4 G(q)^T dq` for a change `dq` tangent to the unit sphere.
+pub fn quaternion_error_basis(q: [f64; 4]) -> [[f64; 3]; 4] {
+    let sk = skew([q[1], q[2], q[3]]);
+    std::array::from_fn(|r| {
+        std::array::from_fn(|c| {
+            if r == 0 {
+                -0.5 * q[c + 1]
+            } else {
+                0.5 * ((if r - 1 == c { q[0] } else { 0.0 }) - sk[r - 1][c])
+            }
+        })
+    })
+}
+
+/// `d wdot / d p` (3 x `count`, row-major) at `t0 + fraction dt`, for a model
+/// and inputs that already hold the parameters (`AugmentedProcess`) and the
+/// acceleration `wdot` there. With `wdot = M (tau - w x (J w + sum a_i h_i))`,
+/// `M` the inverse of the bus inertia `J - sum J_i a_i a_i^T` (rebuilt from the
+/// estimated `J`, so `dM^-1/dp_k = E_k`), `E_k = dJ/dp_k`: inertia
+/// `M (-E_k wdot - w x E_k w + k r_b x E_k r_b)`, the last term only with
+/// gravity gradient (`k = 3 mu / r^3`); residual dipole `-M [B_b]x` when the
+/// field is defined; external torque `M`; sensor biases zero.
+#[allow(clippy::too_many_arguments)]
+pub fn parameter_rate_jacobian(
+    q: [f64; 4],
+    w: [f64; 3],
+    wdot: [f64; 3],
+    model: &ProcessModel,
+    inputs: &ProcessInputs,
+    fraction: f64,
+    meta: &AugmentedMeta,
+    count: usize,
+) -> Result<Vec<f64>, &'static str> {
+    let inverse = model.inverse_bus;
+    let rot = dcm(q);
+    let mut columns = vec![0.; 3 * count];
+    let mut set = |column: usize, value: [f64; 3]| {
+        for i in 0..3 {
+            columns[i * count + column] = value[i];
+        }
+    };
+    if meta.estimate_inertia {
+        let gravity = model.flags & GRAVITY_GRADIENT != 0;
+        let (mut radial, mut scale) = ([0.; 3], 0.);
+        if gravity {
+            let position = interp(&inputs.start, &inputs.end, 0, fraction);
+            let r = norm3(position);
+            if r == 0. {
+                return Err("gravity gradient is undefined at the body's centre");
+            }
+            radial = mul3v(rot, scale3(position, 1. / r));
+            scale = 3. * model.mu / r.powi(3);
+        }
+        for k in 0..6 {
+            let mut unit = [0.; 6];
+            unit[k] = 1.;
+            let basis = build_inertia(&unit);
+            let ew = mul3v(basis, wdot);
+            let gyro = cross3(w, mul3v(basis, w));
+            let mut term: [f64; 3] = std::array::from_fn(|i| -ew[i] - gyro[i]);
+            if gravity {
+                let gg = cross3(radial, mul3v(basis, radial));
+                for i in 0..3 {
+                    term[i] += scale * gg[i];
+                }
+            }
+            set(meta.idx_inertia + k, mul3v(inverse, term));
+        }
+    }
+    if meta.estimate_residual_dipole {
+        let field = interp(&inputs.start, &inputs.end, 6, fraction);
+        if field.iter().all(|x| x.is_finite()) {
+            let block = skew(mul3v(rot, field));
+            for j in 0..3 {
+                let column = mul3v(inverse, [block[0][j], block[1][j], block[2][j]]);
+                set(meta.idx_dipole + j, column.map(|x| -x));
+            }
+        }
+    }
+    if meta.estimate_external_torque {
+        for j in 0..3 {
+            set(
+                meta.idx_torque + j,
+                [inverse[0][j], inverse[1][j], inverse[2][j]],
+            );
+        }
+    }
+    Ok(columns)
+}
+
+/// `d quaternion_derivative(q, w) / dq` (4x4), linear in `w`.
+fn quaternion_derivative_jacobian(w: [f64; 3]) -> [[f64; 4]; 4] {
+    [
+        [0.0, 0.5 * w[0], 0.5 * w[1], 0.5 * w[2]],
+        [-0.5 * w[0], 0.0, 0.5 * w[2], -0.5 * w[1]],
+        [-0.5 * w[1], -0.5 * w[2], 0.0, 0.5 * w[0]],
+        [-0.5 * w[2], 0.5 * w[1], -0.5 * w[0], 0.0],
+    ]
+}
+
+/// `d quaternion_derivative(q, w) / dw` (4x3).
+fn quaternion_rate_matrix(q: [f64; 4]) -> [[f64; 3]; 4] {
+    [
+        [0.5 * q[1], 0.5 * q[2], 0.5 * q[3]],
+        [-0.5 * q[0], -0.5 * q[3], 0.5 * q[2]],
+        [0.5 * q[3], -0.5 * q[0], -0.5 * q[1]],
+        [-0.5 * q[2], 0.5 * q[1], -0.5 * q[0]],
+    ]
+}
+
+/// `d (v / |v|) / dv` (4x4).
+pub(crate) fn normalization_jacobian(v: [f64; 4]) -> [[f64; 4]; 4] {
+    let m = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2] + v[3] * v[3]).sqrt();
+    let m3 = m * m * m;
+    std::array::from_fn(|i| {
+        std::array::from_fn(|j| (if i == j { 1.0 / m } else { 0.0 }) - v[i] * v[j] / m3)
+    })
+}
+
+/// Row-major `rows x cols` matrix of the forward sensitivities.
+#[derive(Clone, Debug)]
+struct Tangent {
+    rows: usize,
+    cols: usize,
+    data: Vec<f64>,
+}
+
+impl Tangent {
+    fn zeros(rows: usize, cols: usize) -> Self {
+        Self {
+            rows,
+            cols,
+            data: vec![0.0; rows * cols],
+        }
+    }
+    fn at(&self, r: usize, c: usize) -> f64 {
+        self.data[r * self.cols + c]
+    }
+    /// `self + c * other`.
+    fn plus(&self, c: f64, other: &Tangent) -> Tangent {
+        Tangent {
+            rows: self.rows,
+            cols: self.cols,
+            data: self
+                .data
+                .iter()
+                .zip(&other.data)
+                .map(|(a, b)| a + c * b)
+                .collect(),
+        }
+    }
+    /// Replace the quaternion rows by `n * rows`.
+    fn normalize_rows(&mut self, n: [[f64; 4]; 4]) {
+        for c in 0..self.cols {
+            let column: [f64; 4] = std::array::from_fn(|r| self.at(r, c));
+            for r in 0..4 {
+                self.data[r * self.cols + c] = (0..4).map(|k| n[r][k] * column[k]).sum();
+            }
+        }
+    }
+}
+
+/// `d_i = A t + B` of the rates `[qdot, wdot, hdot]` at one RK4 stage. `A`
+/// is `d rates / d [q, w, h]` in the raw components, with the attitude
+/// columns `J_bus^-1 d(tau)/d(dtheta) 4 G(q)^T`, exact along the unit sphere
+/// where every stage quaternion moves; `B` holds the explicit derivatives with
+/// respect to the columns `[n_seed directions, commands, parameters]`. The
+/// wheel-momentum rows follow from `hdot_i = -u_i - J_r,i a_i . wdot`.
+#[allow(clippy::too_many_arguments)]
+fn stage_derivative(
+    q: [f64; 4],
+    w: [f64; 3],
+    h: &[f64],
+    wdot: [f64; 3],
+    t: &Tangent,
+    model: &ProcessModel,
+    inputs: &ProcessInputs,
+    fraction: f64,
+    meta: Option<&AugmentedMeta>,
+    n_seed: usize,
+    count: usize,
+) -> Result<Tangent, &'static str> {
+    let n_w = model.wheel_axes.len();
+    let n_m = model.mtq_axes.len();
+    let inverse = model.inverse_bus;
+    let cols = t.cols;
+    let mut d = Tangent::zeros(t.rows, cols);
+    let omega = quaternion_derivative_jacobian(w);
+    let rate = quaternion_rate_matrix(q);
+    let mut momentum = mul3v(model.inertia, w);
+    for (axis, &hi) in model.wheel_axes.iter().zip(h) {
+        momentum = add3(momentum, scale3(*axis, hi));
+    }
+    let sh = skew(momentum);
+    let swj = matmul3(skew(w), model.inertia);
+    let gyro = matmul3(
+        inverse,
+        std::array::from_fn(|i| std::array::from_fn(|j| sh[i][j] - swj[i][j])),
+    );
+    let coupling: Vec<[f64; 3]> = model
+        .wheel_axes
+        .iter()
+        .map(|axis| mul3v(inverse, cross3(w, *axis)).map(|x| -x))
+        .collect();
+    // With only body-fixed wheel torques, the attitude derivative is zero.
+    let attitude = if model.flags != 0 || n_m > 0 {
+        let block = matmul3(
+            inverse,
+            body_torque_attitude_jacobian(q, model, inputs, fraction)?,
+        );
+        let basis = quaternion_error_basis(q);
+        Some(std::array::from_fn::<[f64; 4], 3, _>(|i| {
+            std::array::from_fn(|j| 4.0 * (0..3).map(|k| block[i][k] * basis[j][k]).sum::<f64>())
+        }))
+    } else {
+        None
+    };
+    for c in 0..cols {
+        let tq: [f64; 4] = std::array::from_fn(|r| t.at(r, c));
+        let tw: [f64; 3] = std::array::from_fn(|r| t.at(4 + r, c));
+        for r in 0..4 {
+            d.data[r * cols + c] = (0..4).map(|k| omega[r][k] * tq[k]).sum::<f64>()
+                + (0..3).map(|k| rate[r][k] * tw[k]).sum::<f64>();
+        }
+        let mut dw = mul3v(gyro, tw);
+        if let Some(att) = &attitude {
+            for r in 0..3 {
+                dw[r] += (0..4).map(|k| att[r][k] * tq[k]).sum::<f64>();
+            }
+        }
+        for (i, column) in coupling.iter().enumerate() {
+            let th = t.at(7 + i, c);
+            for r in 0..3 {
+                dw[r] += column[r] * th;
+            }
+        }
+        for r in 0..3 {
+            d.data[(4 + r) * cols + c] = dw[r];
+        }
+    }
+    // Explicit columns: commands, then parameters.
+    for (i, axis) in model.wheel_axes.iter().enumerate() {
+        let column = mul3v(inverse, *axis);
+        for r in 0..3 {
+            d.data[(4 + r) * cols + n_seed + i] += column[r];
+        }
+    }
+    if n_m > 0 {
+        let field = interp(&inputs.start, &inputs.end, 6, fraction);
+        if field.iter().all(|x| x.is_finite()) {
+            let field_b = mul3v(dcm(q), field);
+            for (j, axis) in model.mtq_axes.iter().enumerate() {
+                let column = mul3v(inverse, cross3(*axis, field_b));
+                for r in 0..3 {
+                    d.data[(4 + r) * cols + n_seed + n_w + j] += column[r];
+                }
+            }
+        }
+    }
+    if let (Some(meta), true) = (meta, count > 0) {
+        let columns = parameter_rate_jacobian(q, w, wdot, model, inputs, fraction, meta, count)?;
+        for r in 0..3 {
+            for k in 0..count {
+                d.data[(4 + r) * cols + n_seed + n_w + n_m + k] += columns[r * count + k];
+            }
+        }
+    }
+    for (i, axis) in model.wheel_axes.iter().enumerate() {
+        let rotor = model.wheel_inertias[i];
+        for c in 0..cols {
+            let dw: [f64; 3] = std::array::from_fn(|r| d.at(4 + r, c));
+            d.data[(7 + i) * cols + c] = -rotor * dot3(*axis, dw);
+        }
+        d.data[(7 + i) * cols + n_seed + i] -= 1.0;
+    }
+    Ok(d)
+}
+
+/// [`rk4_span`] and the forward sensitivity `t` of `[q, w, h]`: the stage
+/// rates' derivatives, `t + c dt d_i` for the next stage, and the
+/// normalisation Jacobian on the quaternion rows wherever the quaternion is
+/// renormalised. The mean uses the same arithmetic as [`rk4_span`].
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn rk4_span_sensitivity(
+    q: [f64; 4],
+    w: [f64; 3],
+    h: &[f64],
+    t: &Tangent,
+    model: &ProcessModel,
+    inputs: &ProcessInputs,
+    dt: f64,
+    f0: f64,
+    f1: f64,
+    meta: Option<&AugmentedMeta>,
+    n_seed: usize,
+    count: usize,
+) -> Result<([f64; 4], [f64; 3], Vec<f64>, Tangent), &'static str> {
+    let fm = 0.5 * (f0 + f1);
+    let lin4 =
+        |a: [f64; 4], b: [f64; 4], c: f64| -> [f64; 4] { std::array::from_fn(|i| a[i] + c * b[i]) };
+    let lin3 =
+        |a: [f64; 3], b: [f64; 3], c: f64| -> [f64; 3] { std::array::from_fn(|i| a[i] + c * b[i]) };
+    let linv = |a: &[f64], b: &[f64], c: f64| -> Vec<f64> {
+        a.iter().zip(b).map(|(x, y)| x + c * y).collect()
+    };
+    let stage =
+        |q: [f64; 4], w: [f64; 3], h: &[f64], t: &Tangent, s: f64| -> Result<_, &'static str> {
+            let (wd, hd) = rates(q, w, h, model, inputs, s)?;
+            let d = stage_derivative(q, w, h, wd, t, model, inputs, s, meta, n_seed, count)?;
+            Ok((quaternion_derivative(q, w), wd, hd, d))
+        };
+    let (k1q, k1w, k1h, d1) = stage(q, w, h, t, f0)?;
+    let v2 = lin4(q, k1q, 0.5 * dt);
+    let mut t2 = t.plus(0.5 * dt, &d1);
+    t2.normalize_rows(normalization_jacobian(v2));
+    let (k2q, k2w, k2h, d2) = stage(
+        normalize(v2),
+        lin3(w, k1w, 0.5 * dt),
+        &linv(h, &k1h, 0.5 * dt),
+        &t2,
+        fm,
+    )?;
+    let v3 = lin4(q, k2q, 0.5 * dt);
+    let mut t3 = t.plus(0.5 * dt, &d2);
+    t3.normalize_rows(normalization_jacobian(v3));
+    let (k3q, k3w, k3h, d3) = stage(
+        normalize(v3),
+        lin3(w, k2w, 0.5 * dt),
+        &linv(h, &k2h, 0.5 * dt),
+        &t3,
+        fm,
+    )?;
+    let v4 = lin4(q, k3q, dt);
+    let mut t4 = t.plus(dt, &d3);
+    t4.normalize_rows(normalization_jacobian(v4));
+    let (k4q, k4w, k4h, d4) = stage(normalize(v4), lin3(w, k3w, dt), &linv(h, &k3h, dt), &t4, f1)?;
+    let c = dt / 6.0;
+    let v_next: [f64; 4] =
+        std::array::from_fn(|i| q[i] + c * (k1q[i] + 2.0 * k2q[i] + 2.0 * k3q[i] + k4q[i]));
+    let w_next =
+        std::array::from_fn(|i| w[i] + c * (k1w[i] + 2.0 * k2w[i] + 2.0 * k3w[i] + k4w[i]));
+    let h_next = (0..h.len())
+        .map(|i| h[i] + c * (k1h[i] + 2.0 * k2h[i] + 2.0 * k3h[i] + k4h[i]))
+        .collect();
+    let mut t_next = Tangent {
+        rows: t.rows,
+        cols: t.cols,
+        data: (0..t.data.len())
+            .map(|k| {
+                t.data[k] + c * (d1.data[k] + 2.0 * d2.data[k] + 2.0 * d3.data[k] + d4.data[k])
+            })
+            .collect(),
+    };
+    t_next.normalize_rows(normalization_jacobian(v_next));
+    Ok((normalize(v_next), w_next, h_next, t_next))
+}
+
+/// [`propagate`] and the exact derivative of its result.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sensitivity {
+    pub quaternion: [f64; 4],
+    pub rate: [f64; 3],
+    /// `d[q+, w+] / d[seed directions, commands, parameters]`, 7 x `columns`,
+    /// row-major.
+    pub jacobian: Vec<f64>,
+    pub columns: usize,
+}
+
+/// The columns are the `seed` directions of the raw `[q, w]` (7 x `n_seed`,
+/// row-major), then the held commands (wheels, then magnetorquers), then the
+/// `count` parameters of `meta`. The derivative follows every RK4 stage of
+/// every substep (the count chosen from `w` unless `steps` is positive), with
+/// the stage fractions of the interpolated inputs, the renormalisation of
+/// each stage quaternion and the internal wheel momentum `h`, which is not a
+/// filter state but feeds `wdot`. The mean is bit-for-bit [`propagate_steps`].
+#[allow(clippy::too_many_arguments)]
+pub fn propagate_sensitivity(
+    q: [f64; 4],
+    w: [f64; 3],
+    seed: &[f64],
+    n_seed: usize,
+    model: &ProcessModel,
+    inputs: &ProcessInputs,
+    dt: f64,
+    steps: usize,
+    meta: Option<&AugmentedMeta>,
+    count: usize,
+) -> Result<Sensitivity, &'static str> {
+    if seed.len() != 7 * n_seed {
+        return Err("seed must have seven rows (q, w)");
+    }
+    let n = if steps > 0 { steps } else { substeps(w, dt) };
+    let n_w = model.wheel_axes.len();
+    let n_u = n_w + model.mtq_axes.len();
+    let cols = n_seed + n_u + count;
+    let mut t = Tangent::zeros(7 + n_w, cols);
+    for r in 0..7 {
+        t.data[r * cols..r * cols + n_seed].copy_from_slice(&seed[r * n_seed..(r + 1) * n_seed]);
+    }
+    let mut state = (q, w, inputs.momentum.clone());
+    for k in 0..n {
+        let (qn, wn, hn, tn) = rk4_span_sensitivity(
+            state.0,
+            state.1,
+            &state.2,
+            &t,
+            model,
+            inputs,
+            dt / n as f64,
+            k as f64 / n as f64,
+            (k + 1) as f64 / n as f64,
+            meta,
+            n_seed,
+            count,
+        )?;
+        state = (qn, wn, hn);
+        t = tn;
+    }
+    t.data.truncate(7 * cols);
+    Ok(Sensitivity {
+        quaternion: state.0,
+        rate: state.1,
+        jacobian: t.data,
+        columns: cols,
+    })
+}
+
+/// [`propagate`] and its exact derivative in the left error `[dtheta, dw]`,
+/// `q_true = Exp(dtheta) q`: `dq = G(q) dtheta` at the start,
+/// `dtheta+ = 4 G(q+)^T dq+` at the end.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ErrorTransition {
+    pub quaternion: [f64; 4],
+    pub rate: [f64; 3],
+    pub phi: Mat6,
+    /// `d x+ / d commands`, 6 x m, row-major.
+    pub gamma: Vec<f64>,
+    /// `d x+ / d parameters`, 6 x `count`, row-major; zero for sensor biases.
+    pub parameters: Vec<f64>,
+}
+
+pub fn error_transition(
+    q: [f64; 4],
+    w: [f64; 3],
+    model: &ProcessModel,
+    inputs: &ProcessInputs,
+    dt: f64,
+    meta: Option<&AugmentedMeta>,
+    count: usize,
+) -> Result<ErrorTransition, &'static str> {
+    let basis = quaternion_error_basis(q);
+    let mut seed = vec![0.0; 42];
+    for r in 0..4 {
+        for c in 0..3 {
+            seed[r * 6 + c] = basis[r][c];
+        }
+    }
+    for i in 0..3 {
+        seed[(4 + i) * 6 + 3 + i] = 1.0;
+    }
+    let s = propagate_sensitivity(q, w, &seed, 6, model, inputs, dt, 0, meta, count)?;
+    let cols = s.columns;
+    let end = quaternion_error_basis(s.quaternion);
+    let mut full = vec![0.0; 6 * cols];
+    for c in 0..cols {
+        for r in 0..3 {
+            full[r * cols + c] = 4.0
+                * (0..4)
+                    .map(|k| end[k][r] * s.jacobian[k * cols + c])
+                    .sum::<f64>();
+            full[(3 + r) * cols + c] = s.jacobian[(4 + r) * cols + c];
+        }
+    }
+    let n_u = model.wheel_axes.len() + model.mtq_axes.len();
+    let block = |first: usize, width: usize| -> Vec<f64> {
+        (0..6)
+            .flat_map(|r| full[r * cols + first..r * cols + first + width].to_vec())
+            .collect()
+    };
+    Ok(ErrorTransition {
+        quaternion: s.quaternion,
+        rate: s.rate,
+        phi: std::array::from_fn(|i| std::array::from_fn(|j| full[i * cols + j])),
+        gamma: block(6, n_u),
+        parameters: block(6 + n_u, count),
+    })
 }
 
 /// Body-from-inertial rotation of the scalar-first quaternion `q`.

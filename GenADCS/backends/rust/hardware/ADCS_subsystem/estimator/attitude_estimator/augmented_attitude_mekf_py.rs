@@ -8,8 +8,8 @@ use pyo3::pyclass_init::PyClassInitializer;
 
 use super::attitude_mekf_py::{parse_sensor_config, warn_skipped};
 use super::augmented_attitude_mekf::{
-    self, to_inertia_vec6_from_matrix, AugmentedAttitudeMEKF, AugmentedMeta, PsdSpec,
-    AUGMENTED_DIAGNOSTIC_FIELDS,
+    self, to_inertia_vec6_from_matrix, AugmentedAttitudeMEKF, AugmentedMeta, AugmentedRuntimeState,
+    PsdSpec, AUGMENTED_DIAGNOSTIC_FIELDS,
 };
 use super::augmented_process::AugmentedProcess;
 use super::base::{AttitudeEstimator, Mat3, DIAGNOSTIC_FIELDS};
@@ -18,6 +18,7 @@ use super::base_py::PyAttitudeEstimator;
 use super::handoff::AugmentedEstimateHandoff;
 use super::handoff_py;
 use super::process_model::{ProcessInputs, ProcessModel, ENVIRONMENT_SIZE};
+use super::{attitude_ekf, attitude_mekf};
 
 pub(crate) fn vector<const N: usize>(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<[f64; N]> {
     let arr = py
@@ -918,6 +919,229 @@ fn process_rate(
     Ok(pyo3::types::PyTuple::new(py, tuple).into())
 }
 
+/// Rows of a row-major `rows x cols` buffer (`rows` empty rows when `cols` is 0).
+fn rows_of(data: &[f64], rows: usize, cols: usize) -> Vec<Vec<f64>> {
+    if cols == 0 {
+        return vec![Vec::new(); rows];
+    }
+    data.chunks(cols).map(<[f64]>::to_vec).collect()
+}
+
+/// Test support for the exact RK4 transition (issue #882, part 4). `kind`:
+/// "propagate" -> (q+, w+) of `propagate` with the parameters `state`
+/// substituted and `steps` substeps (0: from w); "transition" -> (q+, w+,
+/// Phi, Gamma, parameter columns) of `error_transition`; "ekf_transition"
+/// -> (q+, w+, F, Gamma) of the EKF's dynamics transition; "predict_mekf",
+/// "predict_ekf", "predict_augmented" -> (q+, w+, P+) of the filters'
+/// dynamics predictions with covariance `p`.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (
+    kind, flags, inertia, wheel_axes, wheel_inertias, mtq_axes, normals, arms, areas,
+    drag_coefficients, optical_coefficients, dipole, mu, commands, momentum, start, end, meta,
+    q, w, state, dt, steps=0, control_noise=None, p=None, acceleration_psd=None, aug_psd=None
+))]
+fn process_jacobians(
+    py: Python<'_>,
+    kind: &str,
+    flags: u32,
+    inertia: &PyAny,
+    wheel_axes: &PyAny,
+    wheel_inertias: &PyAny,
+    mtq_axes: &PyAny,
+    normals: &PyAny,
+    arms: &PyAny,
+    areas: &PyAny,
+    drag_coefficients: &PyAny,
+    optical_coefficients: &PyAny,
+    dipole: &PyAny,
+    mu: f64,
+    commands: &PyAny,
+    momentum: &PyAny,
+    start: &PyAny,
+    end: &PyAny,
+    meta: &PyAny,
+    q: &PyAny,
+    w: &PyAny,
+    state: &PyAny,
+    dt: f64,
+    steps: usize,
+    control_noise: Option<&PyAny>,
+    p: Option<&PyAny>,
+    acceleration_psd: Option<&PyAny>,
+    aug_psd: Option<&PyAny>,
+) -> PyResult<PyObject> {
+    let err = |e: &'static str| PyValueError::new_err(e);
+    let wheel_axes = rows3(py, wheel_axes, "wheel_axes")?;
+    let mtq_axes = rows3(py, mtq_axes, "mtq_axes")?;
+    let noise = match control_noise {
+        Some(value) => dyn_vector(py, value, "control_noise")?,
+        None => vec![0.0; wheel_axes.len() + mtq_axes.len()],
+    };
+    let model = ProcessModel::new(
+        flags,
+        matrix::<3, 3>(py, inertia, "inertia")?,
+        wheel_axes,
+        dyn_vector(py, wheel_inertias, "wheel_inertias")?,
+        mtq_axes,
+        &noise,
+        rows3(py, normals, "normals")?,
+        rows3(py, arms, "arms")?,
+        dyn_vector(py, areas, "areas")?,
+        dyn_vector(py, drag_coefficients, "drag_coefficients")?,
+        rows3(py, optical_coefficients, "optical_coefficients")?,
+        vector::<3>(py, dipole, "dipole")?,
+        mu,
+    )
+    .map_err(err)?;
+    let inputs = ProcessInputs {
+        commands: dyn_vector(py, commands, "commands")?,
+        momentum: dyn_vector(py, momentum, "momentum")?,
+        start: vector::<ENVIRONMENT_SIZE>(py, start, "start")?,
+        end: vector::<ENVIRONMENT_SIZE>(py, end, "end")?,
+    };
+    let state = dyn_vector(py, state, "state")?;
+    let n = state.len();
+    let (q, w) = (vector::<4>(py, q, "q")?, vector::<3>(py, w, "w")?);
+    let psd = match acceleration_psd {
+        Some(value) => matrix::<3, 3>(py, value, "acceleration_psd")?,
+        None => [[0.0; 3]; 3],
+    };
+    let mut process = AugmentedProcess::new(&model, inputs, meta_of(py, meta, n)?);
+    match kind {
+        "propagate" => {
+            let (qn, wn) = process
+                .propagate_with(q, w, &state, dt, steps)
+                .map_err(err)?;
+            let values = [out(py, qn.to_vec())?, out(py, wn.to_vec())?];
+            return Ok(pyo3::types::PyTuple::new(py, values).into());
+        }
+        "transition" => {
+            let t = process.transition(q, w, &state, dt).map_err(err)?;
+            let values = [
+                out(py, t.quaternion.to_vec())?,
+                out(py, t.rate.to_vec())?,
+                out(py, t.phi.to_vec())?,
+                out(py, rows_of(&t.gamma, 6, noise.len()))?,
+                out(py, rows_of(&t.parameters, 6, n))?,
+            ];
+            return Ok(pyo3::types::PyTuple::new(py, values).into());
+        }
+        _ => {}
+    }
+    process.acceleration(q, w, &state).map_err(err)?;
+    let (local, interval) = process.substituted();
+    if kind == "ekf_transition" {
+        let (qn, wn, f, gamma) =
+            attitude_ekf::dynamics_transition(q, w, local, interval, dt).map_err(err)?;
+        let values = [
+            out(py, qn.to_vec())?,
+            out(py, wn.to_vec())?,
+            out(py, f.to_vec())?,
+            out(py, rows_of(&gamma, 7, noise.len()))?,
+        ];
+        return Ok(pyo3::types::PyTuple::new(py, values).into());
+    }
+    let p = p.ok_or_else(|| PyValueError::new_err("the predictions need a covariance p"))?;
+    let (qn, wn, rows) = match kind {
+        "predict_mekf" => {
+            let (qn, wn, next) = attitude_mekf::predict_dynamics(
+                q,
+                w,
+                matrix::<6, 6>(py, p, "p")?,
+                psd,
+                dt,
+                local,
+                interval,
+            )
+            .map_err(err)?;
+            (qn, wn, next.iter().map(|r| r.to_vec()).collect::<Vec<_>>())
+        }
+        "predict_ekf" => {
+            let (qn, wn, next) = attitude_ekf::predict_dynamics(
+                q,
+                w,
+                matrix::<7, 7>(py, p, "p")?,
+                psd,
+                dt,
+                local,
+                interval,
+            )
+            .map_err(err)?;
+            (qn, wn, next.iter().map(|r| r.to_vec()).collect::<Vec<_>>())
+        }
+        "predict_augmented" => {
+            let size = 6 + n;
+            let (covariance, columns) = flat_matrix(py, p, "p")?;
+            if columns != size || covariance.len() != size * size {
+                return Err(PyValueError::new_err("p must have shape (6 + n, 6 + n)"));
+            }
+            let walk = match aug_psd {
+                Some(value) => dyn_vector(py, value, "aug_psd")?,
+                None => vec![0.0; n],
+            };
+            let mut runtime = AugmentedRuntimeState {
+                quaternion: q,
+                rate: w,
+                aug_state: state.clone(),
+                covariance,
+                n_total: size,
+                acceleration_psd: psd,
+                aug_psd: walk,
+                aug_meta: meta_of(py, meta, n)?,
+                sensor_bias_map: Vec::new(),
+                nominal_inertia: matrix::<3, 3>(py, inertia, "inertia")?,
+            };
+            process.predict_mekf(&mut runtime, dt).map_err(err)?;
+            (
+                runtime.quaternion,
+                runtime.rate,
+                rows_of(&runtime.covariance, size, size),
+            )
+        }
+        _ => return Err(PyValueError::new_err("unknown kind")),
+    };
+    let values = [out(py, qn.to_vec())?, out(py, wn.to_vec())?, out(py, rows)?];
+    Ok(pyo3::types::PyTuple::new(py, values).into())
+}
+
+/// The standalone augmented prediction's exact RK4 step: (q+, w+, the
+/// error-state rows `[d/d dtheta, d/d w, d/d aug_state]`, 6 x (6 + n)).
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn standalone_transition(
+    py: Python<'_>,
+    q: &PyAny,
+    w: &PyAny,
+    aug_state: &PyAny,
+    aug_meta: &PyAny,
+    nominal_inertia: &PyAny,
+    applied_torque: &PyAny,
+    wheel_momentum: &PyAny,
+    mag_field_i: &PyAny,
+    dt: f64,
+) -> PyResult<PyObject> {
+    let state = dyn_vector(py, aug_state, "aug_state")?;
+    let (qn, wn, rows) = augmented_attitude_mekf::rk4_transition_state(
+        vector::<4>(py, q, "q")?,
+        vector::<3>(py, w, "w")?,
+        &state,
+        &meta_of(py, aug_meta, state.len())?,
+        matrix::<3, 3>(py, nominal_inertia, "nominal_inertia")?,
+        vector::<3>(py, applied_torque, "applied_torque")?,
+        vector::<3>(py, wheel_momentum, "wheel_momentum")?,
+        vector::<3>(py, mag_field_i, "mag_field_i")?,
+        dt,
+    )
+    .map_err(PyValueError::new_err)?;
+    let values = [
+        out(py, qn.to_vec())?,
+        out(py, wn.to_vec())?,
+        out(py, rows_of(&rows, 6, 6 + state.len()))?,
+    ];
+    Ok(pyo3::types::PyTuple::new(py, values).into())
+}
+
 pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_class::<PyAugmentedAttitudeMEKF>()?;
     module.add_function(wrap_pyfunction!(predict_augmented, module)?)?;
@@ -926,5 +1150,7 @@ pub fn register(module: &PyModule) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(omega_dot, module)?)?;
     module.add_function(wrap_pyfunction!(omega_dot_jacobian, module)?)?;
     module.add_function(wrap_pyfunction!(process_rate, module)?)?;
+    module.add_function(wrap_pyfunction!(process_jacobians, module)?)?;
+    module.add_function(wrap_pyfunction!(standalone_transition, module)?)?;
     Ok(())
 }

@@ -15,6 +15,7 @@ from GenADCS import (
     DynamicsConfig,
     Earth,
     Environment,
+    OnboardInputs,
     OrbitalState,
     ReactionWheel,
     ResultsFormat,
@@ -247,6 +248,9 @@ def test_lp_allocator_closed_loop_slew_conformance(adcs_api: Any) -> None:
         CoupledSolver(CoupledRK4Propagator(dt=0.2), tf=120.0),
         backend=backend,
         resultsformat=ResultsFormat(N=5, satellite_attitude=True, goal_attitude=True),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
     ).satellites["sat_000"]
 
     h = np.abs(np.asarray(res.satellite_wheel_momenta))

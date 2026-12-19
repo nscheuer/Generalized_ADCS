@@ -120,12 +120,12 @@ State AttitudeMEKF::predict_dynamics(const State &state,
   if (!std::isfinite(dt) || dt < 0) {
     throw std::invalid_argument("dt must be finite and nonnegative");
   }
-  const auto [phi, noise] =
-      discrete_noise(state.quaternion, state.rate, a, model, inputs, dt);
-  const auto [q_next, w_next] =
-      propagate(state.quaternion, state.rate, model, inputs, dt);
-  const Matrix6 p = phi * state.covariance * phi.transpose() + noise;
-  return {q_next, w_next, 0.5 * (p + p.transpose())};
+  // Phi and Gamma: the exact derivative of the RK4 step of the mean.
+  const ErrorTransition t = error_transition(state.quaternion, state.rate, model, inputs, dt);
+  const Matrix6 noise = acceleration_noise(state.quaternion, state.rate, a, model, inputs, dt) +
+                        held_command_noise(t.gamma, model);
+  const Matrix6 p = t.phi * state.covariance * t.phi.transpose() + noise;
+  return {t.quaternion, t.rate, 0.5 * (p + p.transpose())};
 }
 State AttitudeMEKF::step(const State &state, const Eigen::Matrix3d &a,
                          double dt, const Eigen::VectorXd &readings,

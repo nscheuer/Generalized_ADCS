@@ -8,8 +8,9 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[5]))
 
+from GenADCS import OnboardInputs
 from GenADCS.backends.python.config import DynamicsConfig
-from GenADCS.backends.python.environment import DE421, Earth, Environment, IGRF14
+from GenADCS.backends.python.environment import DE421, IGRF14, Earth, Environment
 from GenADCS.backends.python.hardware import (
     ADCSSubsystem,
     Satellite,
@@ -150,6 +151,7 @@ def _build_and_run(mode: str, *, tf: float = 60.0, progress: bool = False):
         DynamicsConfig(forces=[], torques=[]),
         state,
         CoupledSolver(CoupledRK4Propagator(1.0), tf=tf, progress=progress),
+        onboard_inputs=OnboardInputs(orbit="ideal"),
         resultsformat=ResultsFormat(
             N=1,
             satellite_attitude=True,

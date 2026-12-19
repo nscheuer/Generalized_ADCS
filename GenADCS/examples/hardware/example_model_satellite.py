@@ -23,6 +23,7 @@ from GenADCS import (
     CoupledSolver,
     DynamicsConfig,
     Environment,
+    OnboardInputs,
     OrbitalState,
     ReactionWheel,
     ResultsFormat,
@@ -86,6 +87,9 @@ def main(show: bool = True, backend: str = "Python"):
             backend=backend,
             resultsformat=ResultsFormat(N=10),
             model_satellite=model,
+            onboard_inputs=OnboardInputs(
+                attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+            ),
         )
         fields = result.satellites["sat_000"]
         q = np.asarray(fields.satellite_attitude)
