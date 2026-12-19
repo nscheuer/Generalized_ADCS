@@ -124,6 +124,13 @@ Apply the shortest rotation from the direction of $P(t_c)$ to that of $P(\tau)$ 
 
 Outside the window the goal returns nadir pointing with the nadir rate. The reference steps at the boundaries. Allow time for the controller to settle before exposing an image. The goal keeps no memory of earlier passes.
 
+**Circular equatorial passes.** Ground longitude drifts at a constant rate.
+At level $n$, the footprint longitude relative to the target is the
+spacecraft's signed longitude difference divided by $n$. The calculation
+uses this angle directly to avoid losing precision near synchronous motion.
+An exactly stationary ground track has no unique closest pass, so the goal
+uses nadir pointing.
+
 **Two-body step.** The orbit at $t_c$ and $\tau$ comes from a two-body Kepler step of the current position and velocity, in every backend. On a 500 km orbit with $J_2$, at level 5, the resulting pointing error is about 0.001° at 90 s from closest approach and smaller nearer to it. It grows with the time from closest approach, so a wide window (small $n$ or a large `max_off_nadir_deg`) has a larger error at its edges.
 
 ```python

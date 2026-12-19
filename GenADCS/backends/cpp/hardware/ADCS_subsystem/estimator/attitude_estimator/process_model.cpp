@@ -347,22 +347,29 @@ Eigen::Matrix3d body_torque_attitude_jacobian(const V4 &q, const ProcessModel &m
   return g;
 }
 
-std::pair<V3, Eigen::VectorXd> rates(const V4 &q, const V3 &w,
-                                     const Eigen::VectorXd &h,
-                                     const ProcessModel &model,
-                                     const ProcessInputs &inputs,
-                                     double fraction) {
+namespace {
+// rates() with hdot written into `hdot` (sized to the wheel count).
+V3 rates_into(const V4 &q, const V3 &w, const Eigen::VectorXd &h, const ProcessModel &model,
+              const ProcessInputs &inputs, double fraction, Eigen::VectorXd &hdot) {
   V3 momentum = model.inertia * w;
   for (Eigen::Index i = 0; i < model.wheel_axes.rows(); ++i) {
     momentum += model.wheel_axes.row(i).transpose() * h[i];
   }
   const V3 wdot = model.inverse_bus *
                   (body_torque(q, model, inputs, fraction) - w.cross(momentum));
-  Eigen::VectorXd hdot(model.wheel_axes.rows());
   for (Eigen::Index i = 0; i < model.wheel_axes.rows(); ++i) {
     hdot[i] = -inputs.commands[i] -
               model.wheel_inertias[i] * model.wheel_axes.row(i).dot(wdot);
   }
+  return wdot;
+}
+} // namespace
+
+std::pair<V3, Eigen::VectorXd> rates(const V4 &q, const V3 &w, const Eigen::VectorXd &h,
+                                     const ProcessModel &model, const ProcessInputs &inputs,
+                                     double fraction) {
+  Eigen::VectorXd hdot(model.wheel_axes.rows());
+  const V3 wdot = rates_into(q, w, h, model, inputs, fraction, hdot);
   return {wdot, hdot};
 }
 
@@ -422,9 +429,9 @@ std::pair<V4, V3> propagate(const V4 &q, const V3 &w, const ProcessModel &model,
   return {state.quaternion, state.rate};
 }
 
-std::pair<M6, Eigen::MatrixXd> error_jacobians(const V4 &q, const V3 &w,
-                                               const ProcessModel &model,
-                                               const ProcessInputs &inputs) {
+// Acceleration diffusion requires only F, not the actuator columns B.
+static M6 error_dynamics(const V4 &q, const V3 &w, const ProcessModel &model,
+                         const ProcessInputs &inputs) {
   const Eigen::Index n_w = model.wheel_axes.rows(),
                      n_m = model.mtq_axes.rows();
   M6 f = M6::Zero();
@@ -441,6 +448,13 @@ std::pair<M6, Eigen::MatrixXd> error_jacobians(const V4 &q, const V3 &w,
     f.bottomLeftCorner<3, 3>() =
         model.inverse_bus * body_torque_attitude_jacobian(q, model, inputs, 0.0);
   }
+  return f;
+}
+
+std::pair<M6, Eigen::MatrixXd> error_jacobians(const V4 &q, const V3 &w, const ProcessModel &model,
+                                               const ProcessInputs &inputs) {
+  const Eigen::Index n_w = model.wheel_axes.rows(), n_m = model.mtq_axes.rows();
+  const M6 f = error_dynamics(q, w, model, inputs);
   Eigen::MatrixXd b = Eigen::MatrixXd::Zero(6, n_w + n_m);
   for (Eigen::Index i = 0; i < n_w; ++i) {
     b.block<3, 1>(3, i) = model.inverse_bus * model.wheel_axes.row(i).transpose();
@@ -461,7 +475,9 @@ std::pair<M6, Eigen::MatrixXd> error_jacobians(const V4 &q, const V3 &w,
 
 M6 acceleration_noise(const V4 &q, const V3 &w, const Eigen::Matrix3d &acceleration_psd,
                       const ProcessModel &model, const ProcessInputs &inputs, double dt) {
-  const auto [f, b] = error_jacobians(q, w, model, inputs);
+  const M6 f = error_dynamics(q, w, model, inputs);
+  if (dt >= 0.0 && std::isfinite(dt) && acceleration_psd.isZero(0.0) && f.allFinite())
+    return M6::Zero();
   Eigen::MatrixXd qc = Eigen::MatrixXd::Zero(6, 6);
   qc.bottomRightCorner<3, 3>() = acceleration_psd;
   return M6(omni::math::van_loan_discretize(f, qc, dt).second);
@@ -491,13 +507,14 @@ Eigen::Matrix<double, 4, 3> quaternion_error_basis(const V4 &q) {
   return g;
 }
 
-Eigen::MatrixXd parameter_rate_jacobian(const V4 &q, const V3 &w, const V3 &wdot,
-                                        const ProcessModel &model, const ProcessInputs &inputs,
-                                        double fraction, const ParameterLayout &layout,
-                                        Eigen::Index count) {
+namespace {
+// parameter_rate_jacobian written into `columns` (3 x count).
+void parameter_rate_columns(const V4 &q, const V3 &w, const V3 &wdot, const ProcessModel &model,
+                            const ProcessInputs &inputs, double fraction,
+                            const ParameterLayout &layout, Eigen::Ref<Eigen::MatrixXd> columns) {
   const Eigen::Matrix3d &inverse = model.inverse_bus;
   const Eigen::Matrix3d rot = rotation(q);
-  Eigen::MatrixXd columns = Eigen::MatrixXd::Zero(3, count);
+  columns.setZero();
   if (layout[1]) {
     const bool gravity = (model.flags & kGravityGradient) != 0;
     V3 radial = V3::Zero();
@@ -531,6 +548,15 @@ Eigen::MatrixXd parameter_rate_jacobian(const V4 &q, const V3 &w, const V3 &wdot
   }
   if (layout[5])
     columns.block<3, 3>(0, layout[6]) = inverse;
+}
+} // namespace
+
+Eigen::MatrixXd parameter_rate_jacobian(const V4 &q, const V3 &w, const V3 &wdot,
+                                        const ProcessModel &model, const ProcessInputs &inputs,
+                                        double fraction, const ParameterLayout &layout,
+                                        Eigen::Index count) {
+  Eigen::MatrixXd columns(3, count);
+  parameter_rate_columns(q, w, wdot, model, inputs, fraction, layout, columns);
   return columns;
 }
 
@@ -555,17 +581,35 @@ Eigen::Matrix4d normalization_jacobian(const V4 &v) {
   return Eigen::Matrix4d::Identity() / m - v * v.transpose() / (m * m * m);
 }
 
-// (A, B) of the rates [qdot, wdot, hdot] at one RK4 stage: A = d rates /
-// d [q, w, h] in the raw components, the attitude columns
-// J_bus^-1 d(tau)/d(dtheta) 4 G(q)^T, exact along the unit sphere where every
-// stage quaternion moves; B the explicit derivatives with respect to the
-// columns [n_seed directions, commands, parameters].
+// Buffers of the sensitivity chain, sized once per propagate_sensitivity call
+// and reused by every stage of every substep: the stage Jacobians (a, b),
+// the stage tangent derivatives d1..d4, the tangent at the current stage, the
+// normalised quaternion rows, the wheel rows of (a, b), the stage wheel
+// momentum and the stage wheel-momentum rates.
+struct SensitivityWorkspace {
+  SensitivityWorkspace(Eigen::Index n_w, Eigen::Index cols)
+      : a(7 + n_w, 7 + n_w), b(7 + n_w, cols), d1(7 + n_w, cols), d2(7 + n_w, cols),
+        d3(7 + n_w, cols), d4(7 + n_w, cols), stage(7 + n_w, cols), top(4, cols), a_row(7 + n_w),
+        b_row(cols), h(n_w), k1h(n_w), k2h(n_w), k3h(n_w), k4h(n_w) {}
+  Eigen::MatrixXd a, b, d1, d2, d3, d4, stage;
+  Eigen::Matrix<double, 4, Eigen::Dynamic> top;
+  Eigen::RowVectorXd a_row, b_row;
+  Eigen::VectorXd h, k1h, k2h, k3h, k4h;
+};
+
+// (A, B) of the rates [qdot, wdot, hdot] at one RK4 stage, into
+// (workspace.a, workspace.b): A = d rates / d [q, w, h] in the raw
+// components, the attitude columns J_bus^-1 d(tau)/d(dtheta) 4 G(q)^T, exact
+// along the unit sphere where every stage quaternion moves; B the explicit
+// derivatives with respect to the columns [n_seed directions, commands,
+// parameters].
 void stage_jacobians(const V4 &q, const V3 &w, const Eigen::VectorXd &h, const V3 &wdot,
                      const ProcessModel &model, const ProcessInputs &inputs, double fraction,
                      const ParameterLayout &layout, Eigen::Index n_seed, Eigen::Index count,
-                     Eigen::MatrixXd &a, Eigen::MatrixXd &b) {
+                     SensitivityWorkspace &workspace) {
   const Eigen::Index n_w = model.wheel_axes.rows(), n_m = model.mtq_axes.rows();
   const Eigen::Matrix3d &inverse = model.inverse_bus;
+  Eigen::MatrixXd &a = workspace.a, &b = workspace.b;
   a.setZero(7 + n_w, 7 + n_w);
   b.setZero(7 + n_w, n_seed + n_w + n_m + count);
   a.topLeftCorner<4, 4>() = quaternion_derivative_jacobian(w);
@@ -601,76 +645,85 @@ void stage_jacobians(const V4 &q, const V3 &w, const Eigen::VectorXd &h, const V
     }
   }
   if (count > 0) {
-    b.block(4, n_seed + n_w + n_m, 3, count) =
-        parameter_rate_jacobian(q, w, wdot, model, inputs, fraction, layout, count);
+    parameter_rate_columns(q, w, wdot, model, inputs, fraction, layout,
+                           b.block(4, n_seed + n_w + n_m, 3, count));
   }
   for (Eigen::Index i = 0; i < n_w; ++i) {
     const Eigen::RowVector3d axis = model.wheel_axes.row(i);
     const double rotor = model.wheel_inertias[i];
-    const Eigen::RowVectorXd a_row = -rotor * (axis * a.middleRows(4, 3));
-    const Eigen::RowVectorXd b_row = -rotor * (axis * b.middleRows(4, 3));
-    a.row(7 + i) = a_row;
-    b.row(7 + i) = b_row;
+    workspace.a_row.noalias() = -rotor * (axis * a.middleRows(4, 3));
+    workspace.b_row.noalias() = -rotor * (axis * b.middleRows(4, 3));
+    a.row(7 + i) = workspace.a_row;
+    b.row(7 + i) = workspace.b_row;
     b(7 + i, n_seed + i) -= 1.0;
   }
 }
 
-struct SpanSensitivity {
-  ProcessState state;
-  Eigen::MatrixXd tangent;
-};
+// d = A t + B of one stage, the tangent derivative.
+void stage_derivative(const Eigen::MatrixXd &t, const SensitivityWorkspace &workspace,
+                      Eigen::MatrixXd &d) {
+  d.noalias() = workspace.a * t;
+  d += workspace.b;
+}
 
-// rk4_span and the forward sensitivity t of [q, w, h]: d_i = A_i t_i + B_i
-// for the stage rates, t + c dt d_i for the next stage, and the
-// normalisation Jacobian on the quaternion rows wherever the quaternion is
-// renormalised.
-SpanSensitivity rk4_span_sensitivity(const V4 &q, const V3 &w, const Eigen::VectorXd &h,
-                                     const Eigen::MatrixXd &t, const ProcessModel &model,
-                                     const ProcessInputs &inputs, double dt, double f0, double f1,
-                                     const ParameterLayout &layout, Eigen::Index n_seed,
-                                     Eigen::Index count) {
+// The quaternion rows of t through the normalisation Jacobian at v.
+void normalize_rows(const V4 &v, Eigen::MatrixXd &t, SensitivityWorkspace &workspace) {
+  workspace.top.noalias() = normalization_jacobian(v) * t.topRows<4>();
+  t.topRows<4>() = workspace.top;
+}
+
+// rk4_span and the forward sensitivity t of [q, w, h], both updated in place:
+// d_i = A_i t_i + B_i for the stage rates, t + c dt d_i for the next stage,
+// and the normalisation Jacobian on the quaternion rows wherever the
+// quaternion is renormalised.
+void rk4_span_sensitivity(ProcessState &state, Eigen::MatrixXd &t, const ProcessModel &model,
+                          const ProcessInputs &inputs, double dt, double f0, double f1,
+                          const ParameterLayout &layout, Eigen::Index n_seed, Eigen::Index count,
+                          SensitivityWorkspace &ws) {
   const double fm = 0.5 * (f0 + f1);
-  Eigen::MatrixXd a, b;
+  const V4 q = state.quaternion;
+  const V3 w = state.rate;
+  Eigen::VectorXd &h = state.momentum;
   const V4 k1q = quaternion_derivative(q, w);
-  const auto [k1w, k1h] = rates(q, w, h, model, inputs, f0);
-  stage_jacobians(q, w, h, k1w, model, inputs, f0, layout, n_seed, count, a, b);
-  const Eigen::MatrixXd d1 = a * t + b;
+  const V3 k1w = rates_into(q, w, h, model, inputs, f0, ws.k1h);
+  stage_jacobians(q, w, h, k1w, model, inputs, f0, layout, n_seed, count, ws);
+  stage_derivative(t, ws, ws.d1);
   const V4 v2 = q + 0.5 * dt * k1q;
   const V4 q2 = normalized(v2);
   const V3 w2 = w + 0.5 * dt * k1w;
-  const Eigen::VectorXd h2 = h + 0.5 * dt * k1h;
-  Eigen::MatrixXd t2 = t + 0.5 * dt * d1;
-  t2.topRows<4>() = (normalization_jacobian(v2) * t2.topRows<4>()).eval();
+  ws.h = h + 0.5 * dt * ws.k1h;
+  ws.stage = t + 0.5 * dt * ws.d1;
+  normalize_rows(v2, ws.stage, ws);
   const V4 k2q = quaternion_derivative(q2, w2);
-  const auto [k2w, k2h] = rates(q2, w2, h2, model, inputs, fm);
-  stage_jacobians(q2, w2, h2, k2w, model, inputs, fm, layout, n_seed, count, a, b);
-  const Eigen::MatrixXd d2 = a * t2 + b;
+  const V3 k2w = rates_into(q2, w2, ws.h, model, inputs, fm, ws.k2h);
+  stage_jacobians(q2, w2, ws.h, k2w, model, inputs, fm, layout, n_seed, count, ws);
+  stage_derivative(ws.stage, ws, ws.d2);
   const V4 v3 = q + 0.5 * dt * k2q;
   const V4 q3 = normalized(v3);
   const V3 w3 = w + 0.5 * dt * k2w;
-  const Eigen::VectorXd h3 = h + 0.5 * dt * k2h;
-  Eigen::MatrixXd t3 = t + 0.5 * dt * d2;
-  t3.topRows<4>() = (normalization_jacobian(v3) * t3.topRows<4>()).eval();
+  ws.h = h + 0.5 * dt * ws.k2h;
+  ws.stage = t + 0.5 * dt * ws.d2;
+  normalize_rows(v3, ws.stage, ws);
   const V4 k3q = quaternion_derivative(q3, w3);
-  const auto [k3w, k3h] = rates(q3, w3, h3, model, inputs, fm);
-  stage_jacobians(q3, w3, h3, k3w, model, inputs, fm, layout, n_seed, count, a, b);
-  const Eigen::MatrixXd d3 = a * t3 + b;
+  const V3 k3w = rates_into(q3, w3, ws.h, model, inputs, fm, ws.k3h);
+  stage_jacobians(q3, w3, ws.h, k3w, model, inputs, fm, layout, n_seed, count, ws);
+  stage_derivative(ws.stage, ws, ws.d3);
   const V4 v4 = q + dt * k3q;
   const V4 q4 = normalized(v4);
   const V3 w4 = w + dt * k3w;
-  const Eigen::VectorXd h4 = h + dt * k3h;
-  Eigen::MatrixXd t4 = t + dt * d3;
-  t4.topRows<4>() = (normalization_jacobian(v4) * t4.topRows<4>()).eval();
+  ws.h = h + dt * ws.k3h;
+  ws.stage = t + dt * ws.d3;
+  normalize_rows(v4, ws.stage, ws);
   const V4 k4q = quaternion_derivative(q4, w4);
-  const auto [k4w, k4h] = rates(q4, w4, h4, model, inputs, f1);
-  stage_jacobians(q4, w4, h4, k4w, model, inputs, f1, layout, n_seed, count, a, b);
-  const Eigen::MatrixXd d4 = a * t4 + b;
+  const V3 k4w = rates_into(q4, w4, ws.h, model, inputs, f1, ws.k4h);
+  stage_jacobians(q4, w4, ws.h, k4w, model, inputs, f1, layout, n_seed, count, ws);
+  stage_derivative(ws.stage, ws, ws.d4);
   const V4 v_next = q + (dt / 6.0) * (k1q + 2.0 * k2q + 2.0 * k3q + k4q);
-  Eigen::MatrixXd t_next = t + (dt / 6.0) * (d1 + 2.0 * d2 + 2.0 * d3 + d4);
-  t_next.topRows<4>() = (normalization_jacobian(v_next) * t_next.topRows<4>()).eval();
-  return {{normalized(v_next), w + (dt / 6.0) * (k1w + 2.0 * k2w + 2.0 * k3w + k4w),
-           h + (dt / 6.0) * (k1h + 2.0 * k2h + 2.0 * k3h + k4h)},
-          std::move(t_next)};
+  t += (dt / 6.0) * (ws.d1 + 2.0 * ws.d2 + 2.0 * ws.d3 + ws.d4);
+  normalize_rows(v_next, t, ws);
+  state.quaternion = normalized(v_next);
+  state.rate = w + (dt / 6.0) * (k1w + 2.0 * k2w + 2.0 * k3w + k4w);
+  h += (dt / 6.0) * (ws.k1h + 2.0 * ws.k2h + 2.0 * ws.k3h + ws.k4h);
 }
 } // namespace
 
@@ -684,15 +737,15 @@ Sensitivity propagate_sensitivity(const V4 &q, const V3 &w, const Eigen::MatrixX
   const Eigen::Index n_w = model.wheel_axes.rows();
   const Eigen::Index n_u = n_w + model.mtq_axes.rows();
   const Eigen::Index n_seed = seed.cols();
-  SpanSensitivity span{{q, w, inputs.momentum},
-                       Eigen::MatrixXd::Zero(7 + n_w, n_seed + n_u + count)};
-  span.tangent.topLeftCorner(7, n_seed) = seed;
+  ProcessState state{q, w, inputs.momentum};
+  Eigen::MatrixXd tangent = Eigen::MatrixXd::Zero(7 + n_w, n_seed + n_u + count);
+  tangent.topLeftCorner(7, n_seed) = seed;
+  SensitivityWorkspace workspace(n_w, tangent.cols());
   for (int k = 0; k < n; ++k) {
-    span = rk4_span_sensitivity(span.state.quaternion, span.state.rate, span.state.momentum,
-                                span.tangent, model, inputs, dt / n, static_cast<double>(k) / n,
-                                static_cast<double>(k + 1) / n, layout, n_seed, count);
+    rk4_span_sensitivity(state, tangent, model, inputs, dt / n, static_cast<double>(k) / n,
+                         static_cast<double>(k + 1) / n, layout, n_seed, count, workspace);
   }
-  return {span.state.quaternion, span.state.rate, span.tangent.topRows(7)};
+  return {state.quaternion, state.rate, tangent.topRows(7)};
 }
 
 ErrorTransition error_transition(const V4 &q, const V3 &w, const ProcessModel &model,

@@ -83,7 +83,7 @@ for entry in "${packages[@]}"; do
     options=(build --locked --manifest-path "$package_dir/Cargo.toml" --quiet)
     if [[ "$directory" == "." ]]; then
         # The root simulation crate is excluded from Cargo's default-members.
-        options+=(--package adcs-omni-rust-simulate)
+        options+=(--package genadcs-rust-simulate)
     fi
     case "$directory" in
         bias|state|helpers/math|helpers/math/frames|helpers/random|hardware/satellite_geometry|hardware/ADCS_subsystem|hardware/OBC_subsystem|hardware/satellite|environment/atmosphere|environment/ephemeris|environment/gravity|environment/magnetic_field_model|environment/planetary_body|environment/star_catalogue|dynamics|config|solver|propagation/coupled_propagators|.)

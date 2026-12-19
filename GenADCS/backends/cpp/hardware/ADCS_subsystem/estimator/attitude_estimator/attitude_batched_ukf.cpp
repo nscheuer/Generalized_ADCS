@@ -327,15 +327,12 @@ inline bool direction_measurement_fixed(const Sensor &sensor,
   } else if constexpr (M == 1) {
     // The cosine law needs the Sun direction, not the vector in metres.
     if (!clipped) {
-      out[0] = sensor.sensitivity * sensor.normal.dot(direction.normalized()) +
-               sensor.bias[0];
+      out[0] = sensor.sensitivity * coarse_projection(sensor, direction) + sensor.bias[0];
       return std::isfinite(out[0]);
     }
-    out[0] = std::clamp(
-        sensor.sensitivity *
-                std::max(0.0, sensor.normal.dot(direction.normalized())) +
-            sensor.bias[0],
-        0.0, sensor.saturation);
+    out[0] = std::clamp(sensor.sensitivity * std::max(0.0, coarse_projection(sensor, direction)) +
+                            sensor.bias[0],
+                        0.0, sensor.saturation);
     return std::isfinite(out[0]);
   } else {
     const double angle_x = std::atan2(direction[0], direction[2]);

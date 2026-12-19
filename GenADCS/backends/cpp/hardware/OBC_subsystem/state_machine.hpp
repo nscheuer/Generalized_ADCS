@@ -130,6 +130,15 @@ private:
   std::shared_ptr<Trigger> trigger_;
 };
 
+class Unavailable final : public Trigger {
+public:
+  explicit Unavailable(std::shared_ptr<Trigger> trigger);
+  const std::shared_ptr<Trigger> &trigger() const { return trigger_; }
+
+private:
+  std::shared_ptr<Trigger> trigger_;
+};
+
 class ThresholdTrigger : public Trigger {
 public:
   explicit ThresholdTrigger(double threshold, const char *name);

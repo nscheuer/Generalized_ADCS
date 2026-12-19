@@ -446,7 +446,7 @@ SeparateSimulation simulate_uncoupled(
       ctrl_ctx ? ctrl_ctx->mode_estimators()
                : std::vector<const omni::hardware::estimator::AttitudeEstimator *>{},
       orbit_estimator, use_estimated_orbit, ctrl_ctx ? &ctrl_ctx->estimator_models : nullptr,
-      ctrl_ctx ? &ctrl_ctx->gnss_model : nullptr);
+      ctrl_ctx ? &ctrl_ctx->gnss_model : nullptr, dt * sensor_every);
   std::size_t completed = 0;
   const auto started = std::chrono::steady_clock::now();
   SeparateProgress update;
@@ -513,7 +513,7 @@ SeparateSimulation simulate_coupled(
       ctrl_ctx ? ctrl_ctx->mode_estimators()
                : std::vector<const omni::hardware::estimator::AttitudeEstimator *>{},
       orbit_estimator, use_estimated_orbit, ctrl_ctx ? &ctrl_ctx->estimator_models : nullptr,
-      ctrl_ctx ? &ctrl_ctx->gnss_model : nullptr);
+      ctrl_ctx ? &ctrl_ctx->gnss_model : nullptr, dt * sensor_every);
   sampler.allocate(alloc_rows);
   Eigen::Index row = 0;
   long long last_tick = -1;
@@ -645,7 +645,7 @@ simulate_constellation_coupled(std::vector<ConstellationMember> &members, double
                               : std::vector<const omni::hardware::estimator::AttitudeEstimator *>{},
                           m.orbit_estimator, m.use_estimated_orbit,
                           m.ctrl_ctx ? &m.ctrl_ctx->estimator_models : nullptr,
-                          m.ctrl_ctx ? &m.ctrl_ctx->gnss_model : nullptr);
+                          m.ctrl_ctx ? &m.ctrl_ctx->gnss_model : nullptr, dt * m.sensor_every);
     samplers.back().set_satellite_index(s);
     samplers.back().allocate(alloc_rows);
     Vector y = m.initial;

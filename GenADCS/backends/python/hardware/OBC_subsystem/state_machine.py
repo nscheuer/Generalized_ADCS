@@ -95,6 +95,16 @@ class Not(Trigger):
 
 
 @dataclass(frozen=True, slots=True)
+class Unavailable(Trigger):
+    """True only when the enclosed condition cannot yet be decided."""
+
+    trigger: Trigger
+
+    def __post_init__(self) -> None:
+        _check_condition_trigger(self.trigger)
+
+
+@dataclass(frozen=True, slots=True)
 class Telecommand(Trigger):
     """Transition when the named telecommand arrives, optionally overriding ADCS goal or hardware."""
 
@@ -484,6 +494,13 @@ class Mode:
         object.__setattr__(self, "bindings", freeze_mapping(self.bindings))
         if not self.name or "." in self.name or "*" in self.name:
             raise ValueError(f"invalid mode name: {self.name!r}")
+        # Store the same plain text as the native bindings. str(enum_member)
+        # can include the class name instead of the underlying mode name.
+        object.__setattr__(self, "name", str.__str__(self.name))
+        if self.initial_submode is not None:
+            object.__setattr__(self, "initial_submode", str.__str__(self.initial_submode))
+        if self.auto_target is not None:
+            object.__setattr__(self, "auto_target", str.__str__(self.auto_target))
         if self.duration is not None and (
             not math.isfinite(self.duration) or self.duration <= 0.0
         ):
@@ -514,6 +531,8 @@ class Transition:
     def __post_init__(self) -> None:
         if not self.source or not self.target:
             raise ValueError("transition source and target must be nonempty")
+        object.__setattr__(self, "source", str.__str__(self.source))
+        object.__setattr__(self, "target", str.__str__(self.target))
         if not isinstance(self.trigger, Trigger):
             raise TypeError(f"invalid trigger: {type(self.trigger).__name__}")
 
@@ -537,6 +556,7 @@ class StateMachine:
             raise ValueError("duplicate top-level mode names")
         if not self.initial:
             raise ValueError("initial mode must be nonempty")
+        object.__setattr__(self, "initial", str.__str__(self.initial))
         object.__setattr__(self, "timeline", command_timeline(self.timeline))
 
     def to_puml(self, title: str | None = None) -> str:

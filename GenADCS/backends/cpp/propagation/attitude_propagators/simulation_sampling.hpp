@@ -63,16 +63,18 @@ public:
       std::vector<const omni::hardware::estimator::AttitudeEstimator *> mode_estimators = {},
       const omni::hardware::estimator::orbit::OrbitEstimator *orbit_estimator = nullptr,
       bool use_estimated_orbit = true, const EstimatorModels *models = nullptr,
-      const GNSSNoiseFactors *gnss_model = nullptr);
+      const GNSSNoiseFactors *gnss_model = nullptr, double sensor_period = 0.0);
   void allocate(Eigen::Index rows);
   void sample(const Vector &state, double time, std::uint64_t tick, int mode = 0);
   void record(Eigen::Index row);
   void set_sensor_enabled(const std::vector<bool> &enabled);
   void set_ignore_thruster_force(bool ignore) { sensors_.set_ignore_thruster_force(ignore); }
   // Close a held-torque interval before an actuator mask takes effect.
-  void remember_thruster_switch(const Vector &state, double time,
-                                const std::vector<bool> &next_enabled);
+  void remember_actuator_switch(const Vector &state, double time, const std::vector<bool> &wheels,
+                                const std::vector<bool> &rods, const std::vector<bool> &thrusters);
   const Eigen::VectorXd &readings() const { return readings_; }
+  /// Latest signed encoder readings (rad/s), unavailable before the first sample.
+  const Vector &wheel_speeds() const { return wheel_speeds_; }
   void set_estimator_recovery(bool enabled) { recover_ = enabled; }
   void set_satellite_index(std::size_t index) { satellite_index_ = index; }
   bool rate_available() const {
@@ -80,6 +82,7 @@ public:
            ((quest_ || triad_ || request_) ? gyro_valid_ : estimator_valid());
   }
   bool estimator_valid() const { return health_ == Health::Valid; }
+  bool estimator_blocked() const { return health_ == Health::Blocked; }
   bool estimator_failed() const { return health_ == Health::Lost || health_ == Health::Blocked; }
   bool has_estimator() const { return estimator_ != nullptr; }
   const omni::hardware::estimator::State &estimate() const { return estimate_; }
@@ -117,6 +120,7 @@ private:
   bool recover_ = false;
   std::size_t satellite_index_ = 0;
   bool missing_attitude_orbit(double time) const;
+  bool prediction_inhibited(double time);
   void update_attitude(const Vector &state, double time);
   void check_solution();
   const char *estimator_name() const;
@@ -124,6 +128,11 @@ private:
   Runtime &runtime_;
   double epoch_;
   SensorSampler sensors_;
+  std::vector<omni::hardware::sensors::WheelSpeedSensor> wheel_sensors_;
+  std::uint64_t seed_;
+  double sensor_period_;
+  Vector wheel_speeds_, previous_speeds_;
+  void sample_wheels(const Vector &state, double time, std::uint64_t tick);
   const omni::hardware::estimator::AttitudeEstimator *estimator_;
   // Identity survives modes with no estimator and aliases of the failed filter.
   const omni::hardware::estimator::AttitudeEstimator *blocked_estimator_ = nullptr;
@@ -144,16 +153,29 @@ private:
   /// Dynamics model of the live filter, built from that estimator's own
   /// options when it is loaded; empty keeps constant-rate prediction.
   std::optional<omni::hardware::estimator::ProcessModel> process_;
-  struct ThrusterBoundary {
+  struct ActuatorBoundary {
     double time;
     Vector state;
     Vector commands;
     std::vector<bool> enabled;
+    bool command_cut;
+    bool applies(bool use_thrusters) const { return command_cut || use_thrusters; }
   };
   // Only changes since the last estimator tick. The filter selected at the
   // next tick decides whether to replay these prediction intervals.
   bool tracks_thrusters_ = false;
-  std::vector<ThrusterBoundary> thruster_boundaries_;
+  std::vector<ActuatorBoundary> actuator_boundaries_;
+  // A navigation gap can be replayed as one continuous hold. Never
+  // reconstruct an interior change of inputs from a later fix.
+  struct PredictionGap {
+    double start;
+    Vector commands;
+    std::vector<bool> thrusters;
+    Vector wheel_momenta;
+    bool history_lost = false;
+  };
+  std::optional<PredictionGap> prediction_gap_;
+  bool attitude_started_ = false; // Run-wide, including across mode switches.
   bool uses_wheel_impulse() const;
   void predict_augmented_interval(
       double dt, const omni::hardware::estimator::ProcessInputs &inputs);

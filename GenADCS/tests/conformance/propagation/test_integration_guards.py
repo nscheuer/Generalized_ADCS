@@ -20,6 +20,7 @@ import math
 import signal
 import threading
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -160,7 +161,9 @@ def test_dop853_sparse_output_over_ten_million_base_ticks(backend: str) -> None:
     np.testing.assert_array_equal(times, expected)
 
 
-def test_attitude_step_moves_the_epoch_and_freezes_the_orbit(propagation_backend):
+def test_attitude_step_moves_the_epoch_and_freezes_the_orbit(
+    propagation_backend: SimpleNamespace,
+) -> None:
     propagation = propagation_backend.propagation
     if propagation_backend.name == "rust":
         pytest.skip("the Rust RK4 attitude propagator is a configuration marker without step()")
@@ -182,9 +185,7 @@ def test_attitude_step_moves_the_epoch_and_freezes_the_orbit(propagation_backend
         state = stepper.step(
             state, satellite, environment.Environment(), config.DynamicsConfig(forces=[], torques=[])
         )
-    # 1800 additions to a Julian date near 2.46e6 days round at 4.7e-10 days each.
-    elapsed_s = (state.orbit.julian_date - JD) * 86400.0
-    assert elapsed_s == pytest.approx(steps * 1.0, abs=0.5)
+    assert state.orbit.julian_date == JD + steps / 86400.0
     np.testing.assert_array_equal(state.orbit.position, position)
     np.testing.assert_array_equal(state.orbit.velocity, velocity)
 

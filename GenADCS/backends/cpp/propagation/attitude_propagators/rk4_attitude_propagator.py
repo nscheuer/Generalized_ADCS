@@ -4,6 +4,7 @@ import math
 
 import numpy as np
 
+from GenADCS.backends.shared._sgp4_time import stepped_orbit
 from GenADCS.backends.cpp.propagation.coupled_propagators._coupled_dynamics import (
     _prepare,
 )
@@ -49,11 +50,12 @@ class RK4AttitudePropagator:
         value = rk4_attitude_step(y, state.orbit.julian_date, self.dt, runtime)
         # The orbit stays frozen but its epoch advances by dt, so a loop of
         # step() calls evaluates time-dependent torques at the right time.
-        orbit = OrbitalState.from_cartesian(
+        orbit = stepped_orbit(
+            OrbitalState.from_cartesian,
+            state.orbit,
+            self.dt,
             state.orbit.position,
             state.orbit.velocity,
-            state.orbit.julian_date + self.dt / 86400.0,
-            state.orbit.ephemeris,
         )
         return State(
             AttitudeState(value[:4].copy(), value[4:7].copy()),

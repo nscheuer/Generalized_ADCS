@@ -41,7 +41,7 @@ use obc_subsystem::state_machine::{
     ADCSBinding, After, And, Completion, EstimatorFailed, EstimatorValid, FDIRTriggered,
     GroundStationElevationAbove, HardwareMaskSpec, HoldFor, InEclipse, InFOV, MissionTimeAfter,
     Mode, ModeBindings, Not, Or, StateMachine, SunAngleAbove, SunAngleBelow, Telecommand,
-    ThresholdTrigger, TimelineEntry, Transition, Trigger,
+    ThresholdTrigger, TimelineEntry, Transition, Trigger, Unavailable,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -687,6 +687,12 @@ fn extract_obc_trigger(trig_obj: &PyAny, masks: &PyAny, eph: &mut GoalEphemeris<
             let sub = extract_obc_trigger(trig_obj.getattr("trigger")?, masks, eph)?;
             Ok(Trigger::Not(Not::new(sub).map_err(PyValueError::new_err)?))
         }
+        "Unavailable" => {
+            let sub = extract_obc_trigger(trig_obj.getattr("trigger")?, masks, eph)?;
+            Ok(Trigger::Unavailable(
+                Unavailable::new(sub).map_err(PyValueError::new_err)?,
+            ))
+        }
         "RateBelow" => Ok(Trigger::RateBelow(
             ThresholdTrigger::new(trig_obj.getattr("threshold")?.extract()?, "RateBelow")
                 .map_err(PyValueError::new_err)?,
@@ -949,6 +955,16 @@ pub(super) fn build_control_loop_context(
     ephemerides: &mut ephemeris_native::EphemerisCache,
     member: usize,
 ) -> PyResult<Option<ControlLoopContext>> {
+    if runtime_py.hasattr("wheel_speed_config")? {
+        let config = runtime_py.getattr("wheel_speed_config")?;
+        if !config.is_none() {
+            let rows: Vec<[f64; 10]> = config.call_method0("tolist")?.extract()?;
+            if rows.len() != runtime.wheel_inertias.len() {
+                return Err(PyValueError::new_err("expected one encoder per wheel"));
+            }
+            sampler.wheel_speeds = Some(super::wheel_speed::WheelSpeedSampler::new(rows, dt_ctrl));
+        }
+    }
     let adcs = match adcs_opt.filter(|o| !o.is_none()) {
         Some(a) => a,
         None => {
@@ -1088,7 +1104,7 @@ pub(super) fn build_control_loop_context(
         Some(model) => &model.wheel_max_momentum,
         None => &runtime.wheel_max_momentum,
     };
-    let obc_rt = prepare_obc_with_rw_limits(
+    let mut obc_rt = prepare_obc_with_rw_limits(
         obc_native.as_ref(),
         &adcs_mode_to_id,
         Some(&mut obc_gt),
@@ -1099,6 +1115,7 @@ pub(super) fn build_control_loop_context(
         capacity,
     )
     .map_err(PyValueError::new_err)?;
+    obc_rt.reference_radius_m = runtime.radius;
     for obj in obc_gt.objects.into_iter().skip(adcs_sm_rt.goal_objects.len()) {
         adcs_sm_rt.goal_objects.push(obj);
     }

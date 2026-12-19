@@ -1,4 +1,5 @@
 #include "attitude_determination.hpp"
+#include "../../sensor_layout.hpp"
 
 #include <Eigen/Dense>
 #include <Eigen/Geometry>
@@ -201,9 +202,9 @@ bool css_check_bounds(const std::vector<CssRow> &rows, const Eigen::Vector3d &su
       perpendicular = cross / length;
     }
   }
-  const auto allowed = [&](const Eigen::Vector3d &candidate) {
+  const auto allowed = [&](const Eigen::Vector3d &candidate, double margin) {
     return std::all_of(rows.begin(), rows.end(), [&](const CssRow &row) {
-      return row.bound <= 0.0 || row.axis.dot(candidate) >= row.bound;
+      return row.bound <= 0.0 || row.axis.dot(candidate) - row.bound >= -margin;
     });
   };
   const bool planar =
@@ -213,23 +214,34 @@ bool css_check_bounds(const std::vector<CssRow> &rows, const Eigen::Vector3d &su
   if (planar) {
     const Eigen::Vector3d in_plane = sun - sun.dot(perpendicular) * perpendicular;
     const double missing2 = 1.0 - in_plane.squaredNorm();
-    if (missing2 > CSS_LIT_SIGMAS * CSS_RIDGE) {
-      const Eigen::Vector3d offset = std::sqrt(missing2) * perpendicular;
-      const Eigen::Vector3d plus = in_plane + offset, minus = in_plane - offset;
-      const bool allow_plus = allowed(plus);
-      if (allow_plus == allowed(minus))
-        return false;
-      unit = allow_plus ? plus : minus;
-      // For height h above the clean plane, dh = -p.dp/h.
-      const double trace = noise.trace() - perpendicular.dot(noise * perpendicular) +
-                           in_plane.dot(noise * in_plane) / missing2;
-      sigma = std::max(SIGMA_FLOOR, std::sqrt(0.5 * std::max(0.0, trace)));
-      return true;
-    }
+    // Enclose the clean three-sigma ellipse in a disk. At the rim
+    // the two signs meet and the sphere derivative is singular.
+    const double planar_trace =
+        std::max(0.0, noise.trace() - perpendicular.dot(noise * perpendicular));
+    const double radius = CSS_LIT_SIGMAS * std::sqrt(planar_trace);
+    const double outer = in_plane.norm() + radius;
+    if (outer >= 1.0 || missing2 <= CSS_LIT_SIGMAS * CSS_RIDGE)
+      return false;
+    const double h = std::sqrt(missing2);
+    const Eigen::Vector3d offset = h * perpendicular;
+    const Eigen::Vector3d plus = in_plane + offset, minus = in_plane - offset;
+    // The largest change of height is at the outer edge. The
+    // resulting displacement bounds the change along any unit axis.
+    const double margin = std::hypot(radius, h - std::sqrt(1.0 - outer * outer));
+    if (allowed(plus, 0.0) && !allowed(minus, margin))
+      unit = plus;
+    else if (allowed(minus, 0.0) && !allowed(plus, margin))
+      unit = minus;
+    else
+      return false;
+    // For height h above the clean plane, dh = -p.dp/h.
+    const double trace = planar_trace + in_plane.dot(noise * in_plane) / missing2;
+    sigma = std::max(SIGMA_FLOOR, std::sqrt(0.5 * std::max(0.0, trace)));
+    return true;
   } else if (span < PARALLEL_SINE && sun.squaredNorm() < 1.0 - CSS_LIT_SIGMAS * CSS_RIDGE) {
     return false;
   }
-  return allowed(unit);
+  return allowed(unit, 0.0);
 }
 
 // One body-frame Sun direction from all lit coarse Sun sensors; see the
@@ -305,20 +317,12 @@ determination_observations(const Eigen::VectorXd &readings,
                            Eigen::Vector3d &rate) {
   std::vector<Observation> out;
   out.reserve(sensors.size() + 1);
-  has_rate = false;
+  has_rate = determination_rate(readings, sensors, rate);
   for (const auto &s : sensors) {
     if (!s.enabled) {
       continue;
     }
-    if (s.code == SENSOR_GYROSCOPE) {
-      if (s.offset + 3 <= readings.size()) {
-        const Eigen::Vector3d value = readings.segment<3>(s.offset) - s.bias;
-        if (value.allFinite()) {
-          rate = rotate_back(s.orientation, s.misalignment, value);
-          has_rate = true;
-        }
-      }
-    } else if (s.code == SENSOR_MAGNETOMETER) {
+    if (s.code == SENSOR_MAGNETOMETER) {
       if (s.offset + 3 > readings.size()) {
         continue;
       }
@@ -394,7 +398,32 @@ determination_observations(const Eigen::VectorXd &readings,
   return out;
 }
 
+// A full-scale component is a bound, even when calibration would bring
+// that component below the limit. Use the same gyro for rate and noise.
+const Sensor *determination_gyro(const Eigen::VectorXd &readings,
+                                 const std::vector<Sensor> &sensors) {
+  for (auto it = sensors.rbegin(); it != sensors.rend(); ++it) {
+    if (!it->enabled || it->code != SENSOR_GYROSCOPE || it->offset + 3 > readings.size())
+      continue;
+    const auto raw = readings.segment<3>(it->offset);
+    if (it->saturation > 0.0 && raw.cwiseAbs().maxCoeff() >= it->saturation)
+      continue;
+    if ((raw - it->bias).allFinite())
+      return &*it;
+  }
+  return nullptr;
+}
+
 } // namespace
+
+bool determination_rate(const Eigen::VectorXd &readings, const std::vector<Sensor> &sensors,
+                        Eigen::Vector3d &rate) {
+  const auto *s = determination_gyro(readings, sensors);
+  if (!s)
+    return false;
+  rate = rotate_back(s->orientation, s->misalignment, readings.segment<3>(s->offset) - s->bias);
+  return true;
+}
 
 namespace {
 
@@ -805,27 +834,18 @@ Eigen::Matrix3d body_turn(const Eigen::Vector3d &rotation) {
          ((1.0 - std::cos(angle)) / angle2) * (k * k);
 }
 
-// Body-frame noise covariance of the gyroscope that sets the rate (the last
-// enabled one with a finite reading); zeros without one.
+// Body-frame noise covariance of the gyroscope that sets the rate.
 Eigen::Matrix3d gyro_noise(const Eigen::VectorXd &readings,
                            const std::vector<Sensor> &sensors) {
-  Eigen::Matrix3d covariance = Eigen::Matrix3d::Zero();
-  for (const auto &s : sensors) {
-    if (!s.enabled || s.code != SENSOR_GYROSCOPE || s.offset + 3 > readings.size()) {
-      continue;
-    }
-    const Eigen::Vector3d value = readings.segment<3>(s.offset) - s.bias;
-    if (!value.allFinite()) {
-      continue;
-    }
-    Eigen::Matrix3d factor;
-    for (int k = 0; k < 3; ++k) {
-      const Eigen::Vector3d column = s.noise_cholesky.block<3, 1>(0, k);
-      factor.col(k) = rotate_back(s.orientation, s.misalignment, column);
-    }
-    covariance = factor * factor.transpose();
+  const auto *s = determination_gyro(readings, sensors);
+  if (!s)
+    return Eigen::Matrix3d::Zero();
+  Eigen::Matrix3d factor;
+  for (int k = 0; k < 3; ++k) {
+    const Eigen::Vector3d column = s->noise_cholesky.block<3, 1>(0, k);
+    factor.col(k) = rotate_back(s->orientation, s->misalignment, column);
   }
-  return covariance;
+  return factor * factor.transpose();
 }
 
 // Each direction's projector has trace two. Normalize by the total weight
