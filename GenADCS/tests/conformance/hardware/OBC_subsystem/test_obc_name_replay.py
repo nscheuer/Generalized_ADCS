@@ -1,11 +1,13 @@
 """OBC paths survive result storage when their text comes from NumPy or enums."""
 
 from enum import Enum
+from importlib import import_module
 from pathlib import Path
 
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS.backends.shared.simulationresult import SimulationResult
 
 from ...configuration.conftest import BACKEND_NAMES, geometry, load_backend
@@ -26,12 +28,16 @@ def test_obc_name_replay(backend: str, initial: str, target: str, tmp_path: Path
     h = api.hardware
     mission = h.OBCStateMachine(
         initial,
-        [h.Mode(initial), h.Mode(target)],
+        [h.Mode(initial, bindings={"adcs": initial}), h.Mode(target)],
         [h.Transition(initial, target, h.Telecommand("ARM"))],
         timeline=[(0.5, "ARM")],
     )
-    obc = h.OBCSubsystem(mission)
-    satellite = h.Satellite(geometry(api), h.ADCSSubsystem(), obc=obc)
+    monitor = h.ACEMonitor(0.5, name=initial, target_mode=target, modes=(initial,))
+    obc = h.OBCSubsystem(mission, fdir=h.FDIR([monitor], safe_mode=target))
+    goals = import_module(f"GenADCS.backends.{backend}.hardware.ADCS_subsystem.goals")
+    mode = h.ADCSMode("idle", goal=goals.QuaternionGoal([1.0, 0.0, 0.0, 0.0]))
+    adcs = h.ADCSSubsystem(state_machine=h.ADCSStateMachine("idle", [mode]))
+    satellite = h.Satellite(geometry(api), adcs, obc=obc)
     state = api.state.State(
         api.state.AttitudeState([1.0, 0.0, 0.0, 0.0], np.zeros(3)),
         api.state.OrbitalState.from_cartesian([7e6, 0, 0], [0, 7500, 0], 2461041.5),
@@ -46,10 +52,18 @@ def test_obc_name_replay(backend: str, initial: str, target: str, tmp_path: Path
         state,
         solver,
         backend=api.backend,
+        onboard_inputs=OnboardInputs(attitude="ideal"),
         resultsformat=api.ResultsFormat(N=1, obc_mode=True),
     )
     loaded = SimulationResult.load(run.save(tmp_path / "modes.h5"))
-    restored = loaded.to_inputs()["satellite"].obc.state_machine
+    restored_obc = loaded.to_inputs()["satellite"].obc
+    assert restored_obc.fdir.safe_mode == "armed"
+    restored_monitor = restored_obc.fdir.monitors[0]
+    assert restored_monitor.name == "idle"
+    assert restored_monitor.target_mode == "armed"
+    assert tuple(restored_monitor.modes) == ("idle",)
+    restored = restored_obc.state_machine
+    assert restored.modes[0].bindings["adcs"] == "idle"
     assert restored.initial == "idle"
     assert [mode.name for mode in restored.modes] == ["idle", "armed"]
     assert restored.transitions[0].source == "idle"

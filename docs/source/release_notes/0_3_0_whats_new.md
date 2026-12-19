@@ -37,9 +37,12 @@ A result from 3.0 can differ from the same setup on 0.2.2 or on an earlier 3.0 b
 ### Conventions
 
 - **Attitude quaternion.** The state stores `q_body_from_gcrf`, the rotation from inertial to body. 0.2.2 stored the body-to-inertial quaternion. Take the conjugate when you move a quaternion between them. See [Migrating](migrating_from_0_2.md).
+- **Rodrigues and modified Rodrigues parameters (3.0 series).** Both `from_quaternion_array` constructors require a finite, nonzero vector of shape `(4,)`. Pass only the quaternion from a packed state. For a seven-element input, Python and Rust raise `ValueError` and C++ raises `TypeError`. Error messages vary by backend (#1006).
 - **Euler angles.** `quaternion_to_euler321` returns the 3-2-1 angles of the body relative to the inertial frame, the same as `EulerAnglePlot` (#357, #270). It applied the 0.2.2 formula to the new quaternion and returned the angles of the inverse attitude before. `MRPPlot` and `RodriguezPlot` plot the parameters of the body relative to the inertial frame (#270).
 - **Epoch.** `OrbitalState.julian_date` is a UTC Julian date. Body positions from `OrbitalState.sun_position`, `moon_position` and `body_position` are in metres at the TDB epoch (#301).
+- **Standalone steps (3.0 series).** The C++ `OrbitalSolver.step()` now carries the fraction of a second lost to rounding the Julian date, like the standalone propagators. Repeated calls no longer accumulate that rounding error (#977).
 - **Result files.** Replay now requires run configuration version 4. Every run records the selected onboard inputs and each filter's hardware model, including inherited defaults. Earlier configurations (versions 1–3) raise an unsupported-version error on replay. Recorded samples remain readable in the same HDF5 containers, schema 5 for simulations and schema 6 for ensembles.
+- **Modified Earth models (3.0 series).** Saved runs now preserve changes to the name, gravitational parameter and reference radius of `Earth`. Earlier versions reject replay of these modified records. The default Earth record is unchanged. Older files cannot recover edits they never stored (#1002).
 - **Native keyword names.** The C++ and Rust bindings take the Python backend's parameter names as keywords. C++ bindings that showed `arg0`-style names now accept keywords. 101 Rust functions and methods changed their keyword names to match (for example `v` to `vector_i`, `jd` to `utc_jd`, `density_kg_m3` to `density`); a call that used an old Rust keyword raises `TypeError`. Positional calls are unchanged (#635).
 - **Rust sensor calls (3.0 series).** The Rust `Sensor` takes the keyword-only `owner`, which names the sensor in bias-model size errors as in Python (it raised `TypeError` before). The Rust `scalar_sun_measurement` kernel takes `earthshine=0.0`, added before bias, noise and clamping, and accepts a one-element `noise_draw` array as the Python kernel does as well as a number (#934).
 
@@ -97,6 +100,7 @@ The C++ and Rust orbit EKFs now use the same EGM2008 gravity scaling as Python (
 
 ### Mission logic (3.0 series)
 
+- **Saving mission names.** OBC bindings, fault monitors and recovery modes now save NumPy strings and string enum members as their text values (#995).
 - **Delayed navigation.** An attitude filter can wait for the first fix from a configured orbit estimator even with `on_missing="raise"`. If the filter needs an orbit and no source is configured, the default still raises. At the first fix, the filter propagates its prior over the full wait if commands stayed constant. If command changes cannot be reconstructed, it starts from the configured prior at the fix and applies the current readings. This omits the unobserved manoeuvre. Choose a prior and covariance appropriate for acquisition. This rule cannot restart a filter that has already run or failed (#912).
 - **Onboard inputs.** New runs use onboard estimates for attitude, angular
   rate and orbit. A missing required signal stops the run by default.
