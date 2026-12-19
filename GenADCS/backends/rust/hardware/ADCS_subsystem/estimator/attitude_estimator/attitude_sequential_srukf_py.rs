@@ -126,7 +126,7 @@ impl PyAttitudeSequentialSRUKF {
     const COVARIANCE_SIZE: usize = AttitudeSequentialSRUKF::COVARIANCE_SIZE;
 
     #[new]
-    #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, alpha=1.0, beta=2.0, kappa=0.0, record=None, fine_sensor_underweighting=true, fine_sensor_no_reading_update=false, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None))]
+    #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, alpha=1.0, beta=2.0, kappa=0.0, fine_sensor_underweighting=true, fine_sensor_no_reading_update=false, record=None, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -137,9 +137,9 @@ impl PyAttitudeSequentialSRUKF {
         alpha: f64,
         beta: f64,
         kappa: f64,
-        record: Option<&PyAny>,
         fine_sensor_underweighting: bool,
         fine_sensor_no_reading_update: bool,
+        record: Option<&PyAny>,
         propagation: &str,
         inertia: Option<&PyAny>,
         disturbance_torques: Option<&PyAny>,

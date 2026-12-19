@@ -1,8 +1,8 @@
 //! PyO3 adapters for the native Philox implementation.
 
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyFloat, PyInt};
+use pyo3::types::PyBool;
 
 use crate::philox as native;
 
@@ -29,20 +29,13 @@ pub fn standard_normals(
     Ok(numpy.call_method1("asarray", (values,))?.into())
 }
 
-/// Return the seed as an unsigned 64-bit integer. Raises ValueError for an integer that is negative
-/// or not below 2^64, and for a bool.
+/// Return the seed as an unsigned 64-bit integer. Raises ValueError for a bool and for any value
+/// that is not an integer in [0, 2^64).
 #[pyfunction]
 pub fn validate_seed(seed: &PyAny) -> PyResult<u64> {
+    let invalid = || PyValueError::new_err("seed must be an integer in [0, 2**64)");
     if seed.is_instance_of::<PyBool>() {
-        return Err(PyValueError::new_err(
-            "seed must be an integer in [0, 2**64)",
-        ));
+        return Err(invalid());
     }
-    seed.extract::<u64>().map_err(|_| {
-        if seed.is_instance_of::<PyFloat>() || seed.is_instance_of::<PyInt>() {
-            PyValueError::new_err("seed must be an integer in [0, 2**64)")
-        } else {
-            PyTypeError::new_err("seed must be an integer in [0, 2**64)")
-        }
-    })
+    seed.extract::<u64>().map_err(|_| invalid())
 }

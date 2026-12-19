@@ -39,9 +39,9 @@ for compatibility. Pass a flat measurement of shape `(n,)` to `Bias.apply`.
 For a single channel pass `[value]` and expect a one-element vector, including
 on C++. To expand a scalar bias model to a vector of length `n`, use
 `model = model.broadcast_to(n)` before the first advance. Sensors do this
-automatically. The Rust Python bindings also accept a vector directly on
-a named scalar model. In that case every component shares the same bias,
-including the same random walk.
+automatically. A named scalar model such as `FixedBias` has one component
+until it is broadcast: on every backend its `apply` raises `ValueError` for
+a vector of another length.
 
 Pass the initial bias, diffusion, drift rate, scale error and each bound
 as a scalar or a nonempty vector of channel values. Scalars broadcast to

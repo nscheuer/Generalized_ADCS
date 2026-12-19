@@ -24,7 +24,7 @@ void bind_estimator_sequential_ukf(py::module_ &m) {
       .def(
           py::init([](Eigen::Vector4d q, Eigen::Vector3d w, Matrix6 p, py::object acceleration_psd,
                       double alpha, double beta, double kappa, bool fine_sensor_underweighting,
-                      std::set<std::string> record, bool fine_sensor_no_reading_update,
+                      bool fine_sensor_no_reading_update, std::set<std::string> record,
                       std::string propagation, std::optional<Eigen::Matrix3d> inertia,
                       std::vector<std::string> disturbance_torques,
                       std::optional<Eigen::VectorXd> control_noise) {
@@ -43,8 +43,8 @@ void bind_estimator_sequential_ukf(py::module_ &m) {
           py::arg("quaternion"), py::arg("rate"), py::arg("covariance"),
           py::arg("acceleration_psd"), py::kw_only(), py::arg("alpha") = 1.0, py::arg("beta") = 2.0,
           py::arg("kappa") = 0.0, py::arg("fine_sensor_underweighting") = true,
-          py::arg("record") = std::set<std::string>{},
-          py::arg("fine_sensor_no_reading_update") = false, py::arg("propagation") = "dynamics",
+          py::arg("fine_sensor_no_reading_update") = false,
+          py::arg("record") = std::set<std::string>{}, py::arg("propagation") = "dynamics",
           py::arg("inertia") = std::optional<Eigen::Matrix3d>{},
           py::arg("disturbance_torques") = std::vector<std::string>{},
           py::arg("control_noise") = std::optional<Eigen::VectorXd>{},
