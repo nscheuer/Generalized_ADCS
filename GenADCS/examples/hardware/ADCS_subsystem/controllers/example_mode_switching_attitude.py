@@ -22,6 +22,7 @@ from GenADCS import (
     IGRF14,
     KeplerianOrbitalPropagator,
     Magnetorquer,
+    OnboardInputs,
     OrbitalSolver,
     OrbitalState,
     RK4AttitudePropagator,
@@ -150,6 +151,9 @@ def main(show: bool = True):
             reference_torque=True,
             commanded_wheel_torque=True,
             commanded_magnetic_dipole=True,
+        ),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", orbit="ideal", wheel_momentum="ideal"
         ),
     )
     sat_res = result.satellites["sat_000"]

@@ -92,20 +92,30 @@ def step(
 
     # 2. Feedback
     if fb_kind == FB_MRP_FEEDBACK_LINEARIZED:
-        tau_c = mrp_feedback_linearized_step(
-            q,
-            omega,
-            q_d,
-            w_d,
-            w_d_dot,
-            ff_torque,
-            wheel_momenta,
-            total_inertia,
-            bus_inertia,
-            wheel_axes,
-            kp,
-            kd,
-        )
+        if np.isnan(q_goal[0]):
+            # A rate target supplies no MRP trajectory. In particular, do
+            # not differentiate a desired attitude copied from the estimate.
+            q_d[:] = np.nan
+            angular_momentum = total_inertia @ omega
+            for i in range(wheel_axes.shape[0]):
+                angular_momentum += wheel_axes[i] * wheel_momenta[i]
+            acceleration = w_d_dot + kd @ (w_d - omega)
+            tau_c = np.cross(omega, angular_momentum) + bus_inertia @ acceleration + ff_torque
+        else:
+            tau_c = mrp_feedback_linearized_step(
+                q,
+                omega,
+                q_d,
+                w_d,
+                w_d_dot,
+                ff_torque,
+                wheel_momenta,
+                total_inertia,
+                bus_inertia,
+                wheel_axes,
+                kp,
+                kd,
+            )
     elif fb_kind == FB_QUATERNION_PD:
         tau_c = quaternion_pd_step(
             q,

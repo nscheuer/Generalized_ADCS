@@ -15,6 +15,7 @@ from GenADCS import (
     Earth,
     Environment,
     Magnetorquer,
+    OnboardInputs,
     OrbitalState,
     ReactionWheel,
     ResultsFormat,
@@ -144,7 +145,16 @@ def test_disabled_reaction_wheel_without_state_machine_differential() -> None:
     )
 
     results = {
-        b: simulate(sat, env, dyn, state, solver, backend=b, resultsformat=rf).satellites["sat_000"]
+        b: simulate(
+            sat,
+            env,
+            dyn,
+            state,
+            solver,
+            backend=b,
+            resultsformat=rf,
+            onboard_inputs=OnboardInputs(angular_rate="ideal", wheel_momentum="ideal"),
+        ).satellites["sat_000"]
         for b in BACKENDS
     }
 
@@ -272,7 +282,16 @@ def test_degraded_spacecraft_4rw_pyramid_differential() -> None:
     )
 
     results = {
-        b: simulate(sat, env, dyn, state, solver, backend=b, resultsformat=rf).satellites["sat_000"]
+        b: simulate(
+            sat,
+            env,
+            dyn,
+            state,
+            solver,
+            backend=b,
+            resultsformat=rf,
+            onboard_inputs=OnboardInputs(angular_rate="ideal", wheel_momentum="ideal"),
+        ).satellites["sat_000"]
         for b in BACKENDS
     }
 

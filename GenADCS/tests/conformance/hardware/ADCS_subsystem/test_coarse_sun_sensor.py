@@ -114,6 +114,7 @@ def _simulate(
         backend=backend,
         resultsformat=fmt,
         seed=7,
+        onboard_inputs=GenADCS.OnboardInputs(orbit="ideal"),
     )
     return result.satellites["sat_000"].fields
 

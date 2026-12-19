@@ -27,6 +27,7 @@ from GenADCS import (  # noqa: E402
     Earth,
     Environment,
     IGRF14,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -93,10 +94,25 @@ initial = State(
     orbit=OrbitalState.from_cartesian(position=radius * sun_direction, velocity=speed * tangent, julian_date=jd0),
 )
 solver = CoupledSolver(CoupledRK4Propagator(dt=1.0), tf=6000.0, progress=False)
-result = simulate(satellite, environment, DynamicsConfig(forces=[], torques=[]), initial, solver,
-                  backend=lesson.backend, seed=17,
-                  resultsformat=ResultsFormat(satellite_position=True, satellite_velocity=True, N=10, estimated_attitude=True, estimated_attitude_covariance=True,
-                                              coarse_sun_sensor_reading=True, eclipse_state=True))
+result = simulate(
+    satellite,
+    environment,
+    DynamicsConfig(forces=[], torques=[]),
+    initial,
+    solver,
+    backend=lesson.backend,
+    seed=17,
+    onboard_inputs=OnboardInputs(orbit="ideal"),
+    resultsformat=ResultsFormat(
+        satellite_position=True,
+        satellite_velocity=True,
+        N=10,
+        estimated_attitude=True,
+        estimated_attitude_covariance=True,
+        coarse_sun_sensor_reading=True,
+        eclipse_state=True,
+    ),
+)
 
 run = result.satellites["sat_000"]
 t_min = run.times_s / 60.0

@@ -23,6 +23,7 @@ from GenADCS import (
     Earth,
     Environment,
     IGRF14,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -106,6 +107,7 @@ def _run(cls: Any, backend: str) -> dict[str, np.ndarray]:
         DynamicsConfig(forces=[], torques=[StaticResidualDipoleModel(TRUE_DIPOLE)]),
         state,
         CoupledSolver(CoupledRK4Propagator(dt=DT), tf=TF, progress=False),
+        onboard_inputs=OnboardInputs(orbit="ideal"),
         backend=backend,
         resultsformat=ResultsFormat(
             N=EVERY,

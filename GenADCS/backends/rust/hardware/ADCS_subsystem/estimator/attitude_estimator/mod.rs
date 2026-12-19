@@ -95,6 +95,9 @@ mod test_measurement_jacobians;
 #[cfg(test)]
 #[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_process_model.rs"]
 mod test_process_model;
+#[cfg(test)]
+#[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_rk4_transition.rs"]
+mod test_rk4_transition;
 
 pub fn register(module: &pyo3::types::PyModule) -> pyo3::PyResult<()> {
     attitude_mekf_py::register(module)?;

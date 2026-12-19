@@ -568,7 +568,7 @@ pub fn predict_dynamics(
     }
     let q_mean = quaternion_mean(&q_prop, &w_m);
     let deviations = state_deviations(&q_prop, &w_prop, q_mean, w_mean);
-    let (_, noise) = process_model::discrete_noise(q, w, acceleration_psd, model, inputs, dt)?;
+    let noise = process_model::discrete_noise(q, w, acceleration_psd, model, inputs, dt)?;
     let mut p_pred = [[0.0; 6]; 6];
     for a in 0..6 {
         for b in 0..6 {
