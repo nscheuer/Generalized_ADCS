@@ -362,7 +362,7 @@ def _first_stops(
     )
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(cache=True, nogil=True)
 def _trial_step(
     t: float,
     h: float,
@@ -494,7 +494,7 @@ def _grow_records(
     return capacity, (times, states, sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log)
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(cache=True, nogil=True)
 def _tick_schedule(
     t: float,
     dt_base: float,
@@ -1027,9 +1027,10 @@ def _integrate_adaptive(
     if progress:
         from tqdm import tqdm
 
-        with tqdm(total=1, desc="Compiling Numba kernels", unit="stage") as bar:
+        from .._compile_progress import compile_progress_bar
+
+        with compile_progress_bar():
             chunk.call(y, f, t, h, 0, 0, trials_left, tuple(a.copy() for a in chunk.work))
-            bar.update(1)
     else:
         tqdm = _QuietBar
     init_sm_trace, init_ctrl_log, init_cmd_wheel, init_cmd_dipole = init_logs

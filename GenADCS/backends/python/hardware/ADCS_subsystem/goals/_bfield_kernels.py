@@ -48,7 +48,7 @@ from ._orbital_kernels import orbit_axes, pointing_reference, unit_rate
 PERP_FALLBACK_TOLERANCE = 1e-6
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _bfield_reference(
     state: np.ndarray,
     b_eci: np.ndarray,
@@ -94,7 +94,7 @@ def _bfield_reference(
     return pointing_reference(state, z, z_dot, x_raw, x_dot_raw, boresight, constrain_roll)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _runtime_field_and_rate(
     position: np.ndarray, velocity: np.ndarray, epoch_jd: float, runtime: Any
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -134,7 +134,7 @@ def _runtime_field_and_rate(
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _bfield_goal(
     state: np.ndarray,
     epoch_jd: float,
@@ -154,16 +154,16 @@ def _bfield_goal(
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _bfield(state, epoch_jd, runtime, boresight, constrain_roll=False):
     return _bfield_goal(state, epoch_jd, runtime, 0, boresight, constrain_roll)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _anti_bfield(state, epoch_jd, runtime, boresight, constrain_roll=False):
     return _bfield_goal(state, epoch_jd, runtime, 1, boresight, constrain_roll)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _perp_bfield(state, epoch_jd, runtime, boresight, constrain_roll=False):
     return _bfield_goal(state, epoch_jd, runtime, 2, boresight, constrain_roll)

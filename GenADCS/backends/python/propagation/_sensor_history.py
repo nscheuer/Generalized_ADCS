@@ -19,7 +19,7 @@ def history_rows(full_steps: int, sensor_every: int, stride: int) -> int:
     return 1 + full_steps // sensor_every // stride + (2 if stride > 1 else 0)
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def history_index(tick: int, stride: int, rows: int) -> int:
     """Keep intersections in order, alternating scratch rows for other ticks."""
     if stride == 1:
@@ -29,7 +29,7 @@ def history_index(tick: int, stride: int, rows: int) -> int:
     return rows - 1 - tick % 2
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def prepare_history_row(tick, stride, clean, reading, estimates):
     """Clear recycled rows before disabled sensors or inactive filters skip writes."""
     row = history_index(tick, stride, clean.shape[0])

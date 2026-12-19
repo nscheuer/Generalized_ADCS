@@ -194,7 +194,7 @@ def apply_hw_mask(mask: np.ndarray, enabled: np.ndarray) -> None:
             enabled[i] = True
 
 
-@njit(cache=True, inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def enabled_bitmask(enabled: np.ndarray) -> int:
     """Pack up to 62 enable flags into an integer, bit ``i`` for item ``i``."""
     mask = 0

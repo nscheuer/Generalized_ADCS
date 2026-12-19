@@ -18,7 +18,7 @@ from .allocator import (
 from .lpallocator import allocate_lp
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _bounded_candidate(u, u_base, a_pinv, null_proj, max_torque):
     """Recover a feasible torque before clipping, minimizing peak fractional load."""
     # B = (A+)^T has the same null space as A. For B v = s B u_base,

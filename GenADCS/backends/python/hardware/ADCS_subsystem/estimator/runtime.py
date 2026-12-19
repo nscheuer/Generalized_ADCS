@@ -1251,7 +1251,7 @@ def prepare_ukf_params(estimator: AttitudeEstimator | None) -> np.ndarray:
 
 # Inline inside the diagnostics branch so Numba can discard the filter's
 # diagnostic call when a caller omits the optional arrays.
-@njit(inline="always")
+@njit(cache=True, nogil=True, inline="always")
 def _validate_diagnostics(truth_q, truth_w, diagnostics) -> None:
     """Raise when a diagnostic update lacks the truth state or storage."""
     if truth_q is None or truth_w is None or diagnostics is None:

@@ -716,9 +716,10 @@ def _integrate_steps(
     if progress and step_count:
         from tqdm import tqdm
 
-        with tqdm(total=1, desc="Compiling Numba kernels", unit="stage") as bar:
+        from .._compile_progress import compile_progress_bar
+
+        with compile_progress_bar():
             integrate(y, *head, 0, 0, *tail)
-            bar.update(1)
         with tqdm(total=step_count, desc="Running Python (Numba)", unit="step") as bar:
             for start in range(0, step_count, progress_chunk_steps):
                 count = min(progress_chunk_steps, step_count - start)

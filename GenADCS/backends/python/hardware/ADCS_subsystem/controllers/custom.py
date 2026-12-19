@@ -63,7 +63,7 @@ class PointingReference(NamedTuple):
     constrain_roll: bool
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def pointing_reference(
     q_goal: np.ndarray, w_goal: np.ndarray, goal_axis: tuple[float, float, float], roll: int
 ) -> PointingReference:
@@ -154,7 +154,7 @@ class CustomController(Controller):
     kind: ClassVar[int] = CTRL_CUSTOM
 
     @staticmethod
-    @njit
+    @njit(cache=True, nogil=True)
     def _detached_kernel(inputs, state, wheel_torque, magnetic_dipole):
         raise ValueError("Reattach the original CustomController before replay")
 
@@ -293,7 +293,7 @@ def prepare_custom(controllers: Sequence[Controller]) -> CustomRuntime:
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _limit_commands(commands: np.ndarray, limits: np.ndarray) -> None:
     for i in range(commands.size):
         if not np.isfinite(commands[i]):
@@ -301,7 +301,7 @@ def _limit_commands(commands: np.ndarray, limits: np.ndarray) -> None:
         commands[i] = min(limits[i], max(-limits[i], commands[i]))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def step_custom(
     idx: int,
     time_s,

@@ -1094,10 +1094,11 @@ def simulate_uncoupled(
     if progress and total_steps:
         from tqdm import tqdm
 
-        with tqdm(total=1, desc="Compiling Numba kernels", unit="stage") as bar:
+        from ._compile_progress import compile_progress_bar
+
+        with compile_progress_bar():
             _init_step0()
             _run_chunk(0, 0)
-            bar.update(1)
 
         with tqdm(
             total=total_steps,

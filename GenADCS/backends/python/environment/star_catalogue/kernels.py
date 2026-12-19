@@ -24,14 +24,14 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
 MOON_RADIUS_M = 1737400.0
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def disc_cosine(body_radius: float, distance: float) -> float:
     """Cosine of the angular radius of a sphere of ``body_radius`` at ``distance``."""
     ratio = min(body_radius / distance, 1.0)
     return np.sqrt(1.0 - ratio * ratio)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _occluders(position, earth_radius, moon):
     nadir = np.zeros(3)
     cos_earth = 2.0
@@ -48,7 +48,7 @@ def _occluders(position, earth_radius, moon):
     return nadir, cos_earth, moon_dir, cos_moon
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def visible_star_mask(
     directions: np.ndarray,
     boresight: np.ndarray,
@@ -71,7 +71,7 @@ def visible_star_mask(
     return mask
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def count_visible_stars(
     directions: np.ndarray,
     boresight: np.ndarray,
@@ -98,7 +98,7 @@ def count_visible_stars(
     return count
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def sensor_boresight_inertial(
     attitude: np.ndarray, orientation: np.ndarray, misalignment: np.ndarray
 ) -> np.ndarray:
@@ -111,7 +111,7 @@ def sensor_boresight_inertial(
     return boresight
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def in_forward_cone(vector_sensor: np.ndarray, half_angle: float) -> bool:
     """Whether a sensor-frame vector lies strictly inside the +Z cone of ``half_angle``."""
     return (

@@ -70,7 +70,7 @@ def saturate_wheels(u_rw: np.ndarray, max_torque: np.ndarray) -> np.ndarray:
     return u_rw
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(cache=True, nogil=True)
 def apply_nullspace_desaturation(
     u_ctrl: np.ndarray,
     u_null: np.ndarray,

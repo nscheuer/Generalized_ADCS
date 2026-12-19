@@ -78,7 +78,7 @@ class CustomEstimator(AttitudeEstimator):
     )
 
     @staticmethod
-    @njit
+    @njit(cache=True, nogil=True)
     def _detached_kernel(inputs, state, attitude, rate, covariance):
         raise ValueError("Reattach the original CustomEstimator before replay")
 
@@ -198,7 +198,7 @@ def prepare_custom_estimator(estimator: object) -> CustomEstimatorRuntime:
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def step_custom_estimator(
     runtime: CustomEstimatorRuntime,
     time_s: float,

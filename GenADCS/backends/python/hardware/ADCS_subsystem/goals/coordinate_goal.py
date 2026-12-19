@@ -95,13 +95,13 @@ def _coordinate_fmc_dcm(position, velocity, epoch_jd, target_ecef, fmc_level):
     return inertial_to_body
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _wgs84_metric(vector: np.ndarray) -> np.ndarray:
     """Multiply by D = diag(1, 1, a²/b²) for the WGS84 quadric."""
     return np.array([vector[0], vector[1], vector[2] * (_WGS84_A / _WGS84_B)**2])
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _ground_kinematics(r: np.ndarray, v: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Radial WGS84 intercept and its two time derivatives in inertial axes."""
     # Project p = a r / sqrt(r.Dr). On a Kepler arc the acceleration is
@@ -118,7 +118,7 @@ def _ground_kinematics(r: np.ndarray, v: np.ndarray) -> tuple[np.ndarray, np.nda
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _fmc_aim(
     position: np.ndarray,
     velocity: np.ndarray,
@@ -155,7 +155,7 @@ def _fmc_aim(
     return True, line_of_sight, rate, cos_off_nadir, sin_elevation
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _fmc_line_of_sight(
     position: np.ndarray,
     velocity: np.ndarray,
