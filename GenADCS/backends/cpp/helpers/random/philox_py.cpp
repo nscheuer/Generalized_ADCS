@@ -42,7 +42,9 @@ void bind_philox(py::module_ &module) {
          const std::uint32_t block) {
         return random_helper::philox4x32(seed_from_python(seed), tick, sensor, block);
       },
-      py::arg("seed"), py::arg("tick"), py::arg("sensor"), py::arg("block"));
+      py::arg("seed"), py::arg("tick"), py::arg("sensor"), py::arg("block"),
+      "Return the four 32-bit output words of Philox4x32-10 for the 64-bit seed (the key) "
+      "and the counter block (tick, sensor, block).");
   module.def(
       "standard_normals",
       [](const py::object &seed, const std::uint64_t tick,
@@ -50,8 +52,13 @@ void bind_philox(py::module_ &module) {
         return random_helper::standard_normals(seed_from_python(seed), tick,
                                                sensor, count);
       },
-      py::arg("seed"), py::arg("tick"), py::arg("sensor"), py::arg("count"));
+      py::arg("seed"), py::arg("tick"), py::arg("sensor"), py::arg("count"),
+      "Return count standard normal variates from Philox4x32-10 and the Box-Muller "
+      "transform. seed is the 64-bit key, tick the sample tick and sensor the stream "
+      "number.");
   module.def(
       "validate_seed", [](const py::object &seed) { return seed_from_python(seed); },
-      py::arg("seed"));
+      py::arg("seed"),
+      "Return the seed as an unsigned 64-bit integer. Raises ValueError for a bool and for "
+      "any value that is not an integer in [0, 2^64).");
 }

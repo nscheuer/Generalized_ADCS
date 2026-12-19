@@ -70,8 +70,8 @@ class AttitudeEstimator:
     :param propagation: ``"dynamics"`` (default) propagates the
         mean with the rigid-body dynamics of the estimator model: nominal
         inertia, the commanded wheel torques and magnetorquer dipoles held
-        over the step, the simulated (true) wheel momentum as the augmented
-        filters use (there is no wheel-speed sensor model yet) and the
+        over the step, the selected wheel momentum (measured speed times
+        assumed rotor inertia or explicitly ideal momentum) and the
         configured disturbance torques. ``"constant_rate"`` keeps the body rate constant
         with white angular acceleration.
     :param inertia: Estimator inertia [kg m^2] including the wheel rotors.

@@ -24,15 +24,14 @@ class OnboardInputs:
     Hardware calibration remains a separate model_satellite argument.
 
     on_missing="raise" stops a run that requires an unavailable input.
-    "inhibit" suppresses dependent actions. Devices with no wheel
-    telemetry model must explicitly select wheel_momentum="ideal" if
-    any configured consumer needs wheel readings.
+    "inhibit" suppresses dependent actions. Choose wheel_momentum="measured" for
+    per-wheel speed sensors or "ideal" for direct rotor momentum.
     """
 
     attitude: Source = "estimated"
     angular_rate: Source = "estimated"
     orbit: Source = "estimated"
-    wheel_momentum: Literal["ideal"] | None = None
+    wheel_momentum: Literal["ideal", "measured"] | None = None
     on_missing: Literal["raise", "inhibit"] = "raise"
 
     def __post_init__(self) -> None:
@@ -41,9 +40,9 @@ class OnboardInputs:
             if type(value) is not str or value not in ("estimated", "ideal"):
                 raise ValueError(f"{name} must be 'estimated' or 'ideal'")
         if self.wheel_momentum is not None and (
-            type(self.wheel_momentum) is not str or self.wheel_momentum != "ideal"
+            type(self.wheel_momentum) is not str or self.wheel_momentum not in ("ideal", "measured")
         ):
-            raise ValueError("wheel_momentum must be None or 'ideal'")
+            raise ValueError("wheel_momentum must be None, 'ideal' or 'measured'")
         if type(self.on_missing) is not str or self.on_missing not in ("raise", "inhibit"):
             raise ValueError("on_missing must be 'raise' or 'inhibit'")
 
@@ -82,6 +81,9 @@ class _FlightView:
         self._satellite = satellite
         self._onboard_member = member
         self._onboard_inputs = policy
+        self._wheel_speed_config = (
+            _measured_wheels(satellite) if policy.wheel_momentum == "measured" else None
+        )
         self.adcs = _ADCSView(satellite.adcs, policy)
 
     def __getattr__(self, name: str) -> Any:
@@ -109,6 +111,39 @@ def _predicts_wheels(estimator: Any) -> bool:
     if isinstance(estimator, AttitudeEstimator):
         return isinstance(estimator, AttitudeFilter)
     return type(estimator).__name__ not in ("AttitudeQUEST", "AttitudeTRIAD", "AttitudeREQUEST")
+
+
+def _measured_wheels(satellite: Any):
+    """Pack actual rotor inertias after dispersion, independently of the onboard model."""
+    from .wheel_speed import speed_config
+
+    adcs = satellite.adcs
+    config = speed_config(adcs.reaction_wheels)
+    if not len(config):
+        return None
+    modes = getattr(getattr(adcs, "state_machine", None), "modes", ())
+    for mode in modes or (adcs,):
+        estimator = getattr(mode, "estimator", None) or adcs.estimator
+        if not _predicts_wheels(estimator):
+            continue
+        if not config[:, 1].all():
+            raise ValueError("Dynamics estimation needs an enabled speed sensor on every wheel")
+        # These filters difference endpoint momenta to infer delivered impulse.
+        # Differencing encoder noise introduces time-correlated errors. Never
+        # silently substitute physical momentum or treat it as measured torque.
+        if any(
+            getattr(estimator, field, False)
+            for field in (
+                "estimate_inertia",
+                "estimate_residual_dipole",
+                "estimate_external_torque",
+            )
+        ):
+            raise ValueError(
+                "Measured wheel speed is unsupported for filters inferring delivered impulse "
+                "while estimating inertia, residual dipole or external torque"
+            )
+    return config
 
 
 def _wheel_consumer(satellite: Any) -> str | None:
@@ -222,6 +257,6 @@ def flight_view(satellite: Any, inputs: SingleInputs, member: int | None = None)
         if consumer:
             raise ValueError(
                 f"sat_{member:03d}: {consumer} needs wheel telemetry. "
-                "Select wheel_momentum='ideal' in OnboardInputs."
+                "Select wheel_momentum='ideal' in OnboardInputs or configure measured wheel speeds."
             )
     return _FlightView(satellite, inputs, member)

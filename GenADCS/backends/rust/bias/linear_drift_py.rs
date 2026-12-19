@@ -3,6 +3,10 @@ use pyo3::prelude::*;
 
 use super::{bias_py::PyBias, linear_drift::LinearDrift as NativeLinearDrift};
 
+/// Additive sensor bias that grows linearly with time.
+///
+/// Create a bias that starts at initial_value and grows by rate per second, in sensor output units.
+/// A sensor repeats it on every axis.
 #[pyclass(name = "LinearDrift", extends = PyBias)]
 pub struct LinearDrift {
     inner: NativeLinearDrift,
@@ -44,17 +48,5 @@ impl LinearDrift {
         let model = self_.inner.to_bias(1);
         self_.as_mut().inner = model;
         Ok(())
-    }
-
-    #[pyo3(signature = (value, dt, rng=None))]
-    fn apply(
-        slf: PyRef<'_, Self>,
-        py: Python<'_>,
-        value: &PyAny,
-        dt: f64,
-        rng: Option<&PyAny>,
-    ) -> PyResult<PyObject> {
-        let _ = (dt, rng);
-        slf.as_ref().apply_named(py, value)
     }
 }

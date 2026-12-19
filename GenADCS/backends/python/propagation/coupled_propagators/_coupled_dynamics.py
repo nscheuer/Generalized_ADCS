@@ -4,7 +4,7 @@ from collections import namedtuple
 from collections.abc import Callable
 from dataclasses import replace
 from operator import attrgetter
-from typing import NamedTuple, cast
+from typing import TYPE_CHECKING, NamedTuple, cast
 
 import numpy as np
 from numba import njit
@@ -95,6 +95,23 @@ from GenADCS.backends.shared._runtime_spec import (
 )
 from GenADCS.backends.shared.actuator_records import prepare_actuators
 from GenADCS.backends.shared.validation import symmetric_geometry_inertia
+from GenADCS.backends.shared.wheel_stops import resolve_wheel_stops
+
+register_jitable(resolve_wheel_stops)
+
+if TYPE_CHECKING:
+    from GenADCS.backends.python.dynamics import (
+        LunisolarForceModel,
+        ProjectedAreaDragForceModel,
+        ProjectedAreaDragTorqueModel,
+        ProjectedAreaSRPForceModel,
+        ProjectedAreaSRPTorqueModel,
+        SentmanDragForceModel,
+        SentmanDragTorqueModel,
+        StaticGravityGradientModel,
+        StaticResidualDipoleModel,
+        ZonalForceModel,
+    )
 
 SECONDS_PER_DAY = 86400.0
 
@@ -603,35 +620,18 @@ def _wheel_derivative(
             any_at_limit = True
             break
     if any_at_limit:
-        active = np.ones(n_wheels, dtype=np.bool_)
-        eff_torque = torque.copy()
-        while True:
-            changed = False
-            for wheel in range(n_wheels):
-                if not active[wheel]:
-                    continue
-                rate = -applied_wheel[wheel] - p.wheel_inertias[wheel] * np.dot(
-                    p.wheel_axes[wheel], angular_acceleration
-                )
-                momentum = y[13 + wheel]
-                limit = p.wheel_max_momentum[wheel]
-                before = step_start[13 + wheel]
-                if (before >= limit and momentum >= limit and rate > 0.0) or (
-                    before <= -limit and momentum <= -limit and rate < 0.0
-                ):
-                    active[wheel] = False
-                    eff_torque -= p.wheel_axes[wheel] * applied_wheel[wheel]
-                    changed = True
-            if not changed:
-                break
-            eff_inertia = p.inertia.copy()
-            for wheel in range(n_wheels):
-                if active[wheel]:
-                    axis = p.wheel_axes[wheel]
-                    eff_inertia -= p.wheel_inertias[wheel] * np.outer(axis, axis)
-            angular_acceleration = np.linalg.solve(
-                eff_inertia, eff_torque - np.cross(omega, angular_momentum)
-            )
+        angular_acceleration, active = resolve_wheel_stops(
+            p.wheel_axes,
+            p.wheel_inertias,
+            p.wheel_max_momentum,
+            applied_wheel,
+            y[13:],
+            step_start[13:],
+            p.inertia,
+            torque,
+            np.cross(omega, angular_momentum),
+            angular_acceleration,
+        )
         dy[4:7] = angular_acceleration
         for wheel in range(n_wheels):
             dy[13 + wheel] = (
@@ -897,16 +897,22 @@ def rk4_with_wheel_events(
     raise ValueError("RK4 wheel saturation events did not converge within one step")
 
 
-def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the coupled propagators.
-    satellite: Satellite,
-    environment: Environment,
-    dynamics: DynamicsConfig,
-    *,
-    is_model: bool = False,
-) -> _Runtime:
+class _SelectedModels(NamedTuple):
+    """The one instance of each built-in model type that the kernels apply."""
+
+    drag_force: "ProjectedAreaDragForceModel | SentmanDragForceModel | None"
+    drag_torque: "ProjectedAreaDragTorqueModel | SentmanDragTorqueModel | None"
+    srp_force: "ProjectedAreaSRPForceModel | None"
+    srp_torque: "ProjectedAreaSRPTorqueModel | None"
+    gravity_gradient: "StaticGravityGradientModel | None"
+    residual_dipole: "StaticResidualDipoleModel | None"
+    third_body: "LunisolarForceModel | None"
+    zonal: "ZonalForceModel | None"
+
+
+def _check_model_counts(force_models: list[object], torque_models: list[object]) -> None:
+    """Reject a second instance of a model type the kernels apply once."""
     from GenADCS.backends.python.dynamics import (
-        BodyFixedForceModel,
-        ConstantTorqueModel,
         LunisolarForceModel,
         ProjectedAreaDragForceModel,
         ProjectedAreaDragTorqueModel,
@@ -918,19 +924,7 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         StaticResidualDipoleModel,
         ZonalForceModel,
     )
-    from GenADCS.backends.python.dynamics._body_disturbances import (
-        prepare_body_disturbances,
-    )
-    from GenADCS.backends.python.dynamics._geometry import prepare_panels
 
-    from GenADCS.backends.shared.ephemeris import ephemeris_path
-    from GenADCS.backends.shared.magnetic_setup import check_magnetic_model
-    from GenADCS.backends.shared.validation import is_builtin_environment_model
-
-    check_magnetic_model(satellite.adcs, environment.magnetic_field, native=False)
-    force_models = dynamics.forces
-    torque_models = dynamics.torques
-    all_models = force_models + torque_models
     drag_force_types = (ProjectedAreaDragForceModel, SentmanDragForceModel)
     drag_torque_types = (ProjectedAreaDragTorqueModel, SentmanDragTorqueModel)
     if sum(isinstance(m, drag_force_types) for m in force_models) > 1:
@@ -958,13 +952,52 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         for single_type in single_types:
             if sum(isinstance(m, single_type) for m in models) > 1:
                 raise ValueError(f"dynamics.{label} may contain at most one {single_type.__name__}")
-    drag_force_model = next((m for m in force_models if isinstance(m, drag_force_types)), None)
-    drag_torque_model = next((m for m in torque_models if isinstance(m, drag_torque_types)), None)
-    sentman_force = isinstance(drag_force_model, SentmanDragForceModel)
-    sentman_torque = isinstance(drag_torque_model, SentmanDragTorqueModel)
+
+
+def _select_models(force_models: list[object], torque_models: list[object]) -> _SelectedModels:
+    """Pick each built-in model the kernels evaluate, or ``None``."""
+    from GenADCS.backends.python.dynamics import (
+        LunisolarForceModel,
+        ProjectedAreaDragForceModel,
+        ProjectedAreaDragTorqueModel,
+        ProjectedAreaSRPForceModel,
+        ProjectedAreaSRPTorqueModel,
+        SentmanDragForceModel,
+        SentmanDragTorqueModel,
+        StaticGravityGradientModel,
+        StaticResidualDipoleModel,
+        ZonalForceModel,
+    )
+
+    drag_force_types = (ProjectedAreaDragForceModel, SentmanDragForceModel)
+    drag_torque_types = (ProjectedAreaDragTorqueModel, SentmanDragTorqueModel)
+    return _SelectedModels(
+        drag_force=next((m for m in force_models if isinstance(m, drag_force_types)), None),
+        drag_torque=next((m for m in torque_models if isinstance(m, drag_torque_types)), None),
+        srp_force=next(
+            (m for m in force_models if isinstance(m, ProjectedAreaSRPForceModel)), None
+        ),
+        srp_torque=next(
+            (m for m in torque_models if isinstance(m, ProjectedAreaSRPTorqueModel)), None
+        ),
+        gravity_gradient=next(
+            (m for m in torque_models if isinstance(m, StaticGravityGradientModel)), None
+        ),
+        residual_dipole=next(
+            (m for m in torque_models if isinstance(m, StaticResidualDipoleModel)), None
+        ),
+        third_body=next((m for m in force_models if isinstance(m, LunisolarForceModel)), None),
+        zonal=next((m for m in force_models if isinstance(m, ZonalForceModel)), None),
+    )
+
+
+def _sentman_parameters(models: _SelectedModels) -> np.ndarray:
+    """Gas-surface parameters shared by the Sentman drag models (zeros without one)."""
+    from GenADCS.backends.python.dynamics import SentmanDragForceModel, SentmanDragTorqueModel
+
     sentman_models = [
         m
-        for m in (drag_force_model, drag_torque_model)
+        for m in (models.drag_force, models.drag_torque)
         if isinstance(m, (SentmanDragForceModel, SentmanDragTorqueModel))
     ]
     sentman_parameters = np.zeros(4)
@@ -984,42 +1017,25 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
             raise ValueError(
                 "Sentman drag force and torque models must share gas-surface parameters"
             )
-    srp_force_model = next(
-        (m for m in force_models if isinstance(m, ProjectedAreaSRPForceModel)), None
-    )
-    srp_torque_model = next(
-        (m for m in torque_models if isinstance(m, ProjectedAreaSRPTorqueModel)), None
-    )
-    gravity_gradient_model = next(
-        (m for m in torque_models if isinstance(m, StaticGravityGradientModel)), None
-    )
-    residual_dipole_model = next(
-        (m for m in torque_models if isinstance(m, StaticResidualDipoleModel)), None
-    )
-    third_body_model = next((m for m in force_models if isinstance(m, LunisolarForceModel)), None)
-    zonal_model = next((m for m in force_models if isinstance(m, ZonalForceModel)), None)
-    drag_force, drag_torque = (
-        drag_force_model is not None,
-        drag_torque_model is not None,
-    )
-    srp_force, srp_torque = srp_force_model is not None, srp_torque_model is not None
-    gravity_gradient = gravity_gradient_model is not None
-    residual_dipole = residual_dipole_model is not None
-    third_body = third_body_model is not None
+    return sentman_parameters
 
-    geometry = satellite.geometry
-    mass = float(geometry.mass)
-    if not np.isfinite(mass) or mass <= 0:
-        raise ValueError("geometry.mass must be finite and positive")
-    inertia = symmetric_geometry_inertia(geometry.inertia)
-    if np.linalg.eigvalsh(inertia).min() <= 0:
-        raise ValueError("geometry.inertia must be positive definite")
-    com = np.asarray(getattr(geometry, "center_of_mass", np.zeros(3)), dtype=np.float64)
-    actuators = prepare_actuators(satellite.adcs, inertia, com, is_model=is_model)
-    body = environment.planetary_body
-    mu, radius = float(body.gravitational_parameter), float(body.reference_radius)
-    if not np.isfinite(mu) or not np.isfinite(radius) or mu <= 0 or radius <= 0:
-        raise ValueError("planetary body requires positive finite mu and radius")
+
+def _check_model_types(force_models: list[object], torque_models: list[object]) -> None:
+    """Accept only the exact built-in model types, each in its own list."""
+    from GenADCS.backends.python.dynamics import (
+        BodyFixedForceModel,
+        ConstantTorqueModel,
+        LunisolarForceModel,
+        ProjectedAreaDragForceModel,
+        ProjectedAreaDragTorqueModel,
+        ProjectedAreaSRPForceModel,
+        ProjectedAreaSRPTorqueModel,
+        SentmanDragForceModel,
+        SentmanDragTorqueModel,
+        StaticGravityGradientModel,
+        StaticResidualDipoleModel,
+        ZonalForceModel,
+    )
 
     supported = (
         ProjectedAreaDragForceModel,
@@ -1037,7 +1053,7 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     )
     # Exact types only: the compiled kernels evaluate the built-in physics,
     # so a subclass with its own evaluate() would be ignored without a word.
-    if any(type(model) not in supported for model in all_models):
+    if any(type(model) not in supported for model in force_models + torque_models):
         raise TypeError(
             "dynamics lists contain an unsupported force or torque model "
             "(subclasses of the built-in models are not supported)"
@@ -1072,8 +1088,17 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         for model in force_models
     ):
         raise TypeError("torque models must be placed in dynamics.torques")
-    has_drag = drag_force or drag_torque
-    has_srp = srp_force or srp_torque
+
+
+def _compiled_environment(
+    environment: Environment, models: _SelectedModels, mass: float
+) -> tuple[object, bool, bool]:
+    """Check the environment models the kernels need; returns the ephemeris and atmosphere kind."""
+    from GenADCS.backends.shared.ephemeris import ephemeris_path
+    from GenADCS.backends.shared.validation import is_builtin_environment_model
+
+    has_drag = models.drag_force is not None or models.drag_torque is not None
+    has_srp = models.srp_force is not None or models.srp_torque is not None
     atmosphere = environment.atmosphere
     # Both native SMAD bindings expose the same altitude and log-density arrays.
     # Identify them even when only an estimator uses drag, otherwise it would
@@ -1088,18 +1113,32 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
     if not isinstance(ephemeris, DE421) and is_builtin_environment_model(ephemeris, ("DE421",)):
         # Use the configured native file, including when only the predictor
         # needs the Sun. The C++ model does not expose the SPK arrays.
-        ephemeris = DE421(ephemeris_path(ephemeris, third_body_model, mass))
-    if (has_srp or third_body) and type(ephemeris) is not DE421:
+        ephemeris = DE421(ephemeris_path(ephemeris, models.third_body, mass))
+    if (has_srp or models.third_body is not None) and type(ephemeris) is not DE421:
         raise ValueError("compiled SRP and third-body forces require environment.ephemeris=DE421()")
-    if residual_dipole and not isinstance(environment.magnetic_field, (IGRF14, CHAOS8, WMM)):
+    if models.residual_dipole is not None and not isinstance(
+        environment.magnetic_field, (IGRF14, CHAOS8, WMM)
+    ):
         raise ValueError("compiled residual dipole requires IGRF14, CHAOS8 or WMM")
+    return ephemeris, uses_smad, uses_nrl
 
-    normals, arms, areas, coefficients = prepare_panels(geometry)
+
+def _check_model_geometry(
+    models: _SelectedModels,
+    panels: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+    inertia: np.ndarray,
+    ephemeris: object,
+    mass: float,
+) -> None:
+    """Require the prepared models to match the satellite and the ephemeris."""
+    from GenADCS.backends.python.dynamics import SentmanDragForceModel, SentmanDragTorqueModel
+
+    normals, arms, areas, coefficients = panels
     for flag, model in (
-        ("drag_force", drag_force_model),
-        ("drag_torque", drag_torque_model),
-        ("srp_force", srp_force_model),
-        ("srp_torque", srp_torque_model),
+        ("drag_force", models.drag_force),
+        ("drag_torque", models.drag_torque),
+        ("srp_force", models.srp_force),
+        ("srp_torque", models.srp_torque),
     ):
         if model is not None:
             if isinstance(model, (SentmanDragForceModel, SentmanDragTorqueModel)):
@@ -1124,12 +1163,12 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
                 or not np.array_equal(actual, expected)
             ):
                 raise ValueError(f"{flag}_model geometry differs from satellite.geometry")
-    if gravity_gradient and not np.array_equal(
-        _prepared_array(gravity_gradient_model, "inertia_b"), inertia
+    if models.gravity_gradient is not None and not np.array_equal(
+        _prepared_array(models.gravity_gradient, "inertia_b"), inertia
     ):
         raise ValueError("gravity_gradient_model inertia differs from satellite.geometry")
-    if third_body_model is not None and isinstance(ephemeris, DE421):
-        model = third_body_model
+    if models.third_body is not None and isinstance(ephemeris, DE421):
+        model = models.third_body
         if (
             model.mass != mass
             or type(model.ephemeris) is not DE421
@@ -1138,6 +1177,12 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
             raise ValueError(
                 "third_body_model mass or ephemeris differs from the simulation configuration"
             )
+
+
+def _atmosphere_tables(
+    atmosphere: object, uses_smad: bool, uses_nrl: bool
+) -> tuple[int, np.ndarray, np.ndarray]:
+    """Compiled atmosphere kind and the SMAD altitude and log-density tables."""
     atmosphere_kind = ATMOSPHERE_NONE
     atmosphere_altitude_km = np.empty(0)
     atmosphere_log_density = np.empty(0)
@@ -1151,21 +1196,11 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         atmosphere_log_density = np.ascontiguousarray(
             _prepared_array(atmosphere, "log_density"), dtype=np.float64
         )
-    zonals = np.zeros(5)
-    if zonal_model is not None:
-        # Written for the runtime's one radius (the body's); see the model.
-        zonals[:] = zonal_model.coefficients_for_radius(radius)
-    magnetic = environment.magnetic_field
-    magnetic_kind = (
-        MAGNETIC_IGRF14
-        if isinstance(magnetic, IGRF14)
-        else MAGNETIC_CHAOS8
-        if isinstance(magnetic, CHAOS8)
-        else MAGNETIC_WMM
-        if isinstance(magnetic, WMM)
-        else MAGNETIC_NONE
-    )
-    dipole = residual_dipole_model.dipole_b if residual_dipole else np.zeros(3)
+    return atmosphere_kind, atmosphere_altitude_km, atmosphere_log_density
+
+
+def _ephemeris_tables(ephemeris: object) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """DE421 segment, time and coefficient tables (empty without an ephemeris)."""
     ephemeris_segments = (
         _prepared_array(ephemeris, "_segments")
         if ephemeris is not None
@@ -1175,10 +1210,21 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         _prepared_array(ephemeris, "_times") if ephemeris is not None else np.empty((0, 2))
     )
     ephemeris_data = _prepared_array(ephemeris, "_data") if ephemeris is not None else np.empty(0)
-    from GenADCS.backends.shared.space_weather import estimator_needs_drag, space_weather_runtime
+    return ephemeris_segments, ephemeris_times, ephemeris_data
 
-    space_weather = space_weather_runtime(
-        atmosphere, include_record=has_drag or estimator_needs_drag(satellite.adcs)
+
+def _magnetic_tables(
+    magnetic: object,
+) -> tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, bool]:
+    """Compiled field kind with its epochs and Gauss coefficient tables."""
+    magnetic_kind = (
+        MAGNETIC_IGRF14
+        if isinstance(magnetic, IGRF14)
+        else MAGNETIC_CHAOS8
+        if isinstance(magnetic, CHAOS8)
+        else MAGNETIC_WMM
+        if isinstance(magnetic, WMM)
+        else MAGNETIC_NONE
     )
     magnetic_times = np.empty(0)
     magnetic_g = np.empty((0, 0, 0))
@@ -1201,6 +1247,95 @@ def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the couple
         magnetic_times = _prepared_array(magnetic, "_epochs")
         magnetic_g = _prepared_array(magnetic, "_g")
         magnetic_h = _prepared_array(magnetic, "_h")
+    return (
+        magnetic_kind,
+        magnetic_times,
+        magnetic_g,
+        magnetic_h,
+        magnetic_static_g,
+        magnetic_static_h,
+        magnetic_include_static,
+    )
+
+
+def _prepare(  # pyright: ignore[reportUnusedFunction] -- imported by the coupled propagators.
+    satellite: Satellite,
+    environment: Environment,
+    dynamics: DynamicsConfig,
+    *,
+    is_model: bool = False,
+) -> _Runtime:
+    from GenADCS.backends.python.dynamics import (
+        SentmanDragForceModel,
+        SentmanDragTorqueModel,
+    )
+    from GenADCS.backends.python.dynamics._body_disturbances import (
+        prepare_body_disturbances,
+    )
+    from GenADCS.backends.python.dynamics._geometry import prepare_panels
+    from GenADCS.backends.shared.magnetic_setup import check_magnetic_model
+    from GenADCS.backends.shared.space_weather import estimator_needs_drag, space_weather_runtime
+
+    check_magnetic_model(satellite.adcs, environment.magnetic_field, native=False)
+    force_models = dynamics.forces
+    torque_models = dynamics.torques
+    _check_model_counts(force_models, torque_models)
+    models = _select_models(force_models, torque_models)
+    sentman_force = isinstance(models.drag_force, SentmanDragForceModel)
+    sentman_torque = isinstance(models.drag_torque, SentmanDragTorqueModel)
+    sentman_parameters = _sentman_parameters(models)
+    drag_force, drag_torque = (
+        models.drag_force is not None,
+        models.drag_torque is not None,
+    )
+    srp_force, srp_torque = models.srp_force is not None, models.srp_torque is not None
+    gravity_gradient = models.gravity_gradient is not None
+    residual_dipole = models.residual_dipole is not None
+    third_body = models.third_body is not None
+
+    geometry = satellite.geometry
+    mass = float(geometry.mass)
+    if not np.isfinite(mass) or mass <= 0:
+        raise ValueError("geometry.mass must be finite and positive")
+    inertia = symmetric_geometry_inertia(geometry.inertia)
+    if np.linalg.eigvalsh(inertia).min() <= 0:
+        raise ValueError("geometry.inertia must be positive definite")
+    com = np.asarray(getattr(geometry, "center_of_mass", np.zeros(3)), dtype=np.float64)
+    actuators = prepare_actuators(satellite.adcs, inertia, com, is_model=is_model)
+    body = environment.planetary_body
+    mu, radius = float(body.gravitational_parameter), float(body.reference_radius)
+    if not np.isfinite(mu) or not np.isfinite(radius) or mu <= 0 or radius <= 0:
+        raise ValueError("planetary body requires positive finite mu and radius")
+
+    _check_model_types(force_models, torque_models)
+    has_drag = drag_force or drag_torque
+    ephemeris, uses_smad, uses_nrl = _compiled_environment(environment, models, mass)
+    panels = prepare_panels(geometry)
+    normals, arms, areas, coefficients = panels
+    _check_model_geometry(models, panels, inertia, ephemeris, mass)
+    atmosphere_kind, atmosphere_altitude_km, atmosphere_log_density = _atmosphere_tables(
+        environment.atmosphere, uses_smad, uses_nrl
+    )
+    zonals = np.zeros(5)
+    zonal_model = models.zonal
+    if zonal_model is not None:
+        # Written for the runtime's one radius (the body's); see the model.
+        zonals[:] = zonal_model.coefficients_for_radius(radius)
+    dipole = models.residual_dipole.dipole_b if models.residual_dipole is not None else np.zeros(3)
+    ephemeris_segments, ephemeris_times, ephemeris_data = _ephemeris_tables(ephemeris)
+    space_weather = space_weather_runtime(
+        environment.atmosphere,
+        include_record=has_drag or estimator_needs_drag(satellite.adcs),
+    )
+    (
+        magnetic_kind,
+        magnetic_times,
+        magnetic_g,
+        magnetic_h,
+        magnetic_static_g,
+        magnetic_static_h,
+        magnetic_include_static,
+    ) = _magnetic_tables(environment.magnetic_field)
     disturbances = prepare_body_disturbances(force_models, torque_models, com)
     return _Runtime(
         mu,

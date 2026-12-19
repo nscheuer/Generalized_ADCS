@@ -544,11 +544,13 @@ def simulate(
 
 
 def _bind_sgp4(propagator, orbit, runtime):
-    """Fit or reuse the propagator's TLE; B* comes from a drag force or torque if any."""
+    """Fit or reuse the propagator's TLE; only projected-area drag supplies a B* estimate."""
     from .propagation.orbital_propagators import average_bstar
 
     bstar = None
-    if bool(runtime.drag_force) or bool(runtime.drag_torque):
+    projected_force = runtime.drag_force and not runtime.sentman_force
+    projected_torque = runtime.drag_torque and not runtime.sentman_torque
+    if projected_force or projected_torque:
         bstar = average_bstar(runtime.areas, runtime.drag_coefficients, runtime.mass)
     propagator.bind(orbit, bstar)
     return tuple(propagator.tle)

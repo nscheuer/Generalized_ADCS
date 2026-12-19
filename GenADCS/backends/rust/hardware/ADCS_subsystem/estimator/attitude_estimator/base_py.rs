@@ -93,6 +93,18 @@ fn as_array(py: Python<'_>, values: impl IntoPy<PyObject>) -> PyResult<PyObject>
         .into())
 }
 
+/// Validated initial estimate and propagation options shared by the attitude estimators.
+///
+/// Create the shared configuration. quaternion is the scalar-first Hamilton quaternion (w, x, y, z)
+/// from GCRF to body axes (normalized on input), rate the body angular velocity relative to GCRF,
+/// in body axes (rad/s), covariance the initial error covariance (symmetric, positive semidefinite)
+/// and acceleration_psd the white angular-acceleration spectral density in rad^2/s^3 (a scalar or a
+/// 3 x 3 matrix). propagation is dynamics (rigid-body model) or constant_rate. inertia is the
+/// estimator inertia in kg m^2 including the wheel rotors (None uses the simulated satellite's),
+/// disturbance_torques names the modelled disturbance torques and control_noise is the one-sigma
+/// command noise per actuator, wheels in N m then magnetorquers in A m^2. record names the
+/// diagnostic fields to record.
+///
 #[doc = super::base_py::saturation_help!()]
 #[pyclass(name = "AttitudeEstimator", subclass)]
 pub struct PyAttitudeEstimator {
@@ -232,6 +244,8 @@ impl PyAttitudeEstimator {
         self.inner.record = value.extract::<Vec<String>>()?;
         Ok(())
     }
+    /// Return (quaternion, rate, covariance, acceleration_psd) of the configured initial estimate
+    /// as independent arrays for one simulation run.
     fn prepare(&self, py: Python<'_>) -> PyResult<PyObject> {
         let (q, w, p, a) = self.inner.prepare();
         let values = [

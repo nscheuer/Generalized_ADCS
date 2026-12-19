@@ -31,6 +31,12 @@ pub struct DirectionCorrection<const N: usize> {
     pub(super) discarded: [bool; 3],
 }
 
+// Both estimator crates compile this module. Keep the full-hemisphere
+// latent model when a low-level configuration leaves the angle unset.
+fn outside_coarse_cone(cosine: f64, half_angle: f64) -> bool {
+    half_angle > 0. && half_angle < 0.5 * PI && cosine < half_angle.cos()
+}
+
 pub(crate) struct MagneticProjection {
     pub basis: [[f64; 3]; 2],
     pub transform: [[f64; 3]; 2],
@@ -342,11 +348,18 @@ fn predict_direction(
                 .copied()
                 .unwrap_or([0.0, 0.0, 1.0]);
             // The cosine law needs the Sun direction, not the vector in metres.
+            let half_angle = config.fov.get(index).map_or(0., |v| v[0]);
+            let cosine = dot3(normal, unit3(direction));
+            let projection = if outside_coarse_cone(cosine, half_angle) {
+                0.
+            } else {
+                cosine
+            };
             if !clipped {
-                let val = sensitivity * dot3(normal, unit3(direction)) + bias[0];
+                let val = sensitivity * projection + bias[0];
                 return Ok((1, [val, 0.0, 0.0]));
             }
-            let val = (sensitivity * dot3(normal, unit3(direction)).max(0.0) + bias[0])
+            let val = (sensitivity * projection.max(0.0) + bias[0])
                 .max(0.0)
                 .min(sat);
             Ok((1, [val, 0.0, 0.0]))
@@ -434,8 +447,16 @@ pub(super) fn measurement_jacobian(
         SENSOR_COARSE_SUN_SENSOR => {
             let normal = config.normal.get(index).copied().unwrap_or([0.0, 0.0, 1.0]);
             let norm = dot3(reference, reference).sqrt();
-            let lit = dot3(normal, mul3v(mount, body)) > 0.0;
-            if norm > 0.0 && (!clipped || (lit && expected[0] > 0.0 && expected[0] < scalars[0])) {
+            let cosine = if norm > 0.0 {
+                dot3(normal, mul3v(mount, body)) / norm
+            } else {
+                0.0
+            };
+            let half_angle = config.fov.get(index).map_or(0., |v| v[0]);
+            if norm > 0.0
+                && !outside_coarse_cone(cosine, half_angle)
+                && (!clipped || (cosine > 0.0 && expected[0] > 0.0 && expected[0] < scalars[0]))
+            {
                 for col in 0..3 {
                     h[0][col] = scalars[1]
                         * (0..3).map(|k| normal[k] * rotated[k][col]).sum::<f64>()

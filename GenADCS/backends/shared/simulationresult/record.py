@@ -10,6 +10,7 @@ import numpy as np
 
 from GenADCS.backends.shared.sensor_records import sensor_bias_width
 from GenADCS.backends.shared.validation import symmetric_geometry_inertia
+from GenADCS.backends.shared.wheel_stops import resolve_wheel_stops
 
 from .field_specs import (
     CORE_ESTIMATES,
@@ -147,27 +148,25 @@ def _wheel_motor_torque(axes: np.ndarray, rotor_inertias: np.ndarray, limits: np
     momentum would grow further is held, and none of its command reaches the
     body. Same iteration as ``_wheel_derivative`` in the coupled dynamics.
     """
-    active = np.ones(commands.size, dtype=bool)
-    if np.any(np.abs(momenta) >= limits):
-        angular_momentum = inertia @ rate + axes.T @ momenta
-        torque = other_torque + axes.T @ commands
-        bus_inertia = inertia - (axes.T * rotor_inertias) @ axes
-        acceleration = np.linalg.solve(bus_inertia, torque - np.cross(rate, angular_momentum))
-        while True:
-            changed = False
-            for wheel in range(commands.size):
-                if not active[wheel]:
-                    continue
-                momentum_rate = -commands[wheel] - rotor_inertias[wheel] * (axes[wheel] @ acceleration)
-                if (momenta[wheel] >= limits[wheel] and momentum_rate > 0.0) or (
-                        momenta[wheel] <= -limits[wheel] and momentum_rate < 0.0):
-                    active[wheel] = False
-                    torque = torque - axes[wheel] * commands[wheel]
-                    changed = True
-            if not changed:
-                break
-            effective = inertia - (axes[active].T * rotor_inertias[active]) @ axes[active]
-            acceleration = np.linalg.solve(effective, torque - np.cross(rate, angular_momentum))
+    if not np.any(np.abs(momenta) >= limits):
+        return axes.T @ commands
+    angular_momentum = inertia @ rate + axes.T @ momenta
+    gyro = np.cross(rate, angular_momentum)
+    torque = other_torque + axes.T @ commands
+    bus_inertia = inertia - (axes.T * rotor_inertias) @ axes
+    acceleration = np.linalg.solve(bus_inertia, torque - gyro)
+    _, active = resolve_wheel_stops(
+        axes,
+        rotor_inertias,
+        limits,
+        commands,
+        momenta,
+        momenta,
+        inertia,
+        torque,
+        gyro,
+        acceleration,
+    )
     return axes[active].T @ commands[active]
 
 
@@ -422,6 +421,27 @@ def _sensor_biases(times: np.ndarray, satellite: Any, seed: int, dt: float | Non
     return sensor_bias_history(list(adcs.sensors), dt * adcs.N, seed, steps // adcs.N)
 
 
+def _wheel_readings(times, vectors, satellite, seed, dt):
+    """Read the requested encoders in physical wheel order on ADCS ticks."""
+    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import sensor_ticks
+    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.wheel_speed import recorded_speeds
+    from GenADCS.backends.shared.wheel_speed import speed_config
+
+    wheels = satellite.adcs.reaction_wheels
+    enabled = [i for i, w in enumerate(wheels) if getattr(w, "speed_sensor", None) is not None]
+    readings = np.full((len(times), len(wheels)), np.nan)
+    if not enabled:
+        return readings
+    if dt is None:
+        raise ValueError("wheel_speed_reading needs the plant step dt")
+    # Keep the original wheel indices, even when only some have encoders.
+    config = np.zeros((len(wheels), 10))
+    config[enabled] = speed_config([wheels[i] for i in enabled])
+    every = int(satellite.adcs.N)
+    ticks = sensor_ticks(times, float(dt), every)
+    return recorded_speeds(config, ticks, vectors, np.uint64(seed), float(dt) * every)
+
+
 def record_samples(
     times: Any,
     vectors: Any,
@@ -462,6 +482,9 @@ def record_samples(
             raise ValueError("sensor samples are required for requested sensor fields")
         for name in sensor_requested:
             fields[name] = np.asarray(sensor_samples[name], dtype=np.float64)
+    if "wheel_speed_reading" in requested:
+        fields["wheel_speed_reading"] = _wheel_readings(times, vectors, satellite, seed, dt)
+        requested.remove("wheel_speed_reading")
     if "sensor_biases" in requested:
         fields["sensor_biases"] = _sensor_biases(times, satellite, seed, dt)
         requested.remove("sensor_biases")

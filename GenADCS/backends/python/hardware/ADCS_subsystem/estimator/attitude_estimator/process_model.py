@@ -2,17 +2,19 @@
 
 The plain and augmented attitude filters propagate their
 mean by default using nominal inertia, the commanded
-wheel torques and magnetorquer dipoles held over the step, the simulated
-(true) wheel momentum as the augmented filters use (there is no wheel-speed
-sensor model yet), and the disturbance torques the estimator is configured with.
+wheel torques and magnetorquer dipoles held over the step, the selected
+wheel momentum (measured speed times modeled rotor inertia or explicit
+ideal momentum), and the configured disturbance torques.
 The linearised filters (EKF, MEKF, augmented MEKF) propagate covariance with
 the exact derivative of the RK4 step the mean takes (:func:`propagate_sensitivity`):
 the transition, the held-command columns and the augmented-parameter columns.
 The angular-acceleration noise is the Van Loan discretization of the continuous
 error-state Jacobian at the prior mean (analytic in every block, including the
 attitude derivative of the disturbance torques), and the held actuator noise
-enters through the exact command columns. The UKFs propagate sigma points and use
-the Van Loan noise with the zero-order-hold actuator term (:func:`discrete_noise`)
+enters through the exact command columns. The UKFs propagate sigma points over
+the state and add the same two terms (:func:`discrete_noise`): the Van Loan
+noise and the held actuator noise through the exact command columns of the
+prior mean's step
 (Markley and Crassidis 2014, doi:10.1007/978-1-4939-0802-8; Van Loan 1978,
 doi:10.1109/TAC.1978.1101743).
 
@@ -54,10 +56,7 @@ from GenADCS.backends.python.helpers.math.derivatives import (
     quaternion_rate_matrix,
 )
 from GenADCS.backends.python.helpers.math.frames.frames import inertial_to_body
-from GenADCS.backends.python.helpers.math.matrix_exponential import (
-    van_loan_discretize,
-    zero_order_hold_noise,
-)
+from GenADCS.backends.python.helpers.math.matrix_exponential import van_loan_discretize
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
     normalize_quaternion,
 )
@@ -710,18 +709,8 @@ def propagate_sensitivity(
 
 
 @njit(cache=True, nogil=True)
-def error_jacobians(
-    q: np.ndarray, w: np.ndarray, model: Any, inputs: Any
-) -> tuple[np.ndarray, np.ndarray]:
-    r"""Continuous left-error Jacobians ``F`` (6x6) and ``B`` (6xm) at step start.
-
-    Error ``[dtheta, dw]`` with ``q_true = Exp(dtheta) q``:
-    ``d(dtheta)/dt = -[w]x dtheta - dw``; ``d(dw)/dt`` has the analytic
-    gyroscopic block ``J_bus^-1([H]x - [w]x J)`` and the attitude block
-    ``J_bus^-1 d(tau)/d(dtheta)`` of :func:`body_torque_attitude_jacobian`. ``B`` holds
-    ``d(wdot)/du``: ``J_bus^-1 a_i`` per wheel, ``J_bus^-1 (a_j x B_b)`` per
-    magnetorquer.
-    """
+def _error_dynamics(q: np.ndarray, w: np.ndarray, model: Any, inputs: Any) -> np.ndarray:
+    """State block F. Diffusion does not need the actuator columns B."""
     inertia = model[1]
     inverse_bus = model[2]
     wheel_axes = model[3]
@@ -739,6 +728,28 @@ def error_jacobians(
     # With only body-fixed wheel torques, the attitude derivative is zero.
     if model[0][1] != 0 or n_m > 0:
         f[3:, :3] = inverse_bus @ body_torque_attitude_jacobian(q, model, inputs, 0.0)
+    return f
+
+
+@njit(cache=True, nogil=True)
+def error_jacobians(
+    q: np.ndarray, w: np.ndarray, model: Any, inputs: Any
+) -> tuple[np.ndarray, np.ndarray]:
+    r"""Continuous left-error Jacobians ``F`` (6x6) and ``B`` (6xm) at step start.
+
+    Error ``[dtheta, dw]`` with ``q_true = Exp(dtheta) q``:
+    ``d(dtheta)/dt = -[w]x dtheta - dw``; ``d(dw)/dt`` has the analytic
+    gyroscopic block ``J_bus^-1([H]x - [w]x J)`` and the attitude block
+    ``J_bus^-1 d(tau)/d(dtheta)`` of :func:`body_torque_attitude_jacobian`. ``B`` holds
+    ``d(wdot)/du``: ``J_bus^-1 a_i`` per wheel, ``J_bus^-1 (a_j x B_b)`` per
+    magnetorquer.
+    """
+    f = _error_dynamics(q, w, model, inputs)
+    inverse_bus = model[2]
+    wheel_axes = model[3]
+    mtq_axes = model[5]
+    n_w = wheel_axes.shape[0]
+    n_m = mtq_axes.shape[0]
     b = np.zeros((6, n_w + n_m))
     for i in range(n_w):
         b[3:, i] = inverse_bus @ wheel_axes[i]
@@ -766,35 +777,14 @@ def acceleration_noise(
     The kernel ``exp(F s)`` uses the continuous left-error Jacobian at the
     prior mean (:func:`error_jacobians`).
     """
-    f, _ = error_jacobians(q, w, model, inputs)
+    f = _error_dynamics(q, w, model, inputs)
+    # The integral of Phi Qc Phi.T vanishes for zero diffusion. Keep the
+    # ordinary validation path for invalid time or non-finite dynamics.
+    if dt >= 0.0 and np.isfinite(dt) and np.all(acceleration_psd == 0.0) and np.all(np.isfinite(f)):
+        return np.zeros((6, 6))
     qc = np.zeros((6, 6))
     qc[3:, 3:] = acceleration_psd
     return van_loan_discretize(f, qc, dt)[1]
-
-
-@njit(cache=True, nogil=True)
-def discrete_noise(
-    q: np.ndarray,
-    w: np.ndarray,
-    acceleration_psd: np.ndarray,
-    model: Any,
-    inputs: Any,
-    dt: float,
-) -> np.ndarray:
-    """``Qd`` (6x6) of the sigma-point filters, which propagate the mean only.
-
-    :func:`acceleration_noise` plus, when actuator variances are supplied, the
-    held actuator-noise term ``Gamma Q_u Gamma^T`` with
-    ``Gamma = int_0^dt exp(F s) B ds``.
-    """
-    f, b = error_jacobians(q, w, model, inputs)
-    qc = np.zeros((6, 6))
-    qc[3:, 3:] = acceleration_psd
-    qd = van_loan_discretize(f, qc, dt)[1]
-    variance = model[6]
-    if variance.size > 0:
-        qd = qd + zero_order_hold_noise(f, b, np.diag(variance), dt)
-    return qd
 
 
 @njit(cache=True, nogil=True)
@@ -849,3 +839,28 @@ def error_transition(
         np.ascontiguousarray(full[:, 6 : 6 + n_u]),
         np.ascontiguousarray(full[:, 6 + n_u :]),
     )
+
+
+@njit(cache=True, nogil=True)
+def discrete_noise(
+    q: np.ndarray,
+    w: np.ndarray,
+    acceleration_psd: np.ndarray,
+    model: Any,
+    inputs: Any,
+    dt: float,
+) -> np.ndarray:
+    r"""``Qd`` (6x6) of the sigma-point filters, whose points cover the state only.
+
+    :func:`acceleration_noise` plus the held actuator-noise term
+    ``Gamma Q_u Gamma^T`` (:func:`held_command_noise`). ``Gamma`` is the exact
+    derivative of the RK4 step with respect to the held commands, at the
+    prior mean and with its substep count (:func:`error_transition`), as in
+    the EKF and the MEKFs; the central sigma point takes that step. Without
+    actuator noise the chain is not evaluated.
+    """
+    qd = acceleration_noise(q, w, acceleration_psd, model, inputs, dt)
+    if np.any(model[6] > 0.0):
+        gamma = error_transition(q, w, model, inputs, dt, np.zeros(8, dtype=np.int64), 0)[3]
+        qd = qd + held_command_noise(gamma, model)
+    return qd

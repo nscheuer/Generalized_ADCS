@@ -47,6 +47,23 @@ fn matrix<const R: usize, const C: usize>(
     let rows: Vec<Vec<f64>> = arr.call_method0("tolist")?.extract()?;
     Ok(std::array::from_fn(|i| std::array::from_fn(|j| rows[i][j])))
 }
+/// The three rows of `references` that the filters read: the inertial magnetic
+/// field, the vector to the Sun and the vector to the Earth centre. A fourth
+/// row, the illumination that `attitude_references` of the Python backend
+/// appends, is accepted and not read, as in the Python kernels.
+pub(crate) fn reference_rows(py: Python<'_>, value: &PyAny) -> PyResult<[[f64; 3]; 3]> {
+    let arr = py
+        .import("numpy")?
+        .call_method1("asarray", (value, "float64"))?;
+    let shape: Vec<usize> = arr.getattr("shape")?.extract()?;
+    if shape != [3, 3] && shape != [4, 3] {
+        return Err(PyValueError::new_err(
+            "references must have shape (3, 3) or (4, 3)",
+        ));
+    }
+    let rows: Vec<Vec<f64>> = arr.call_method0("tolist")?.extract()?;
+    Ok(std::array::from_fn(|i| std::array::from_fn(|j| rows[i][j])))
+}
 fn out(py: Python<'_>, value: impl IntoPy<PyObject>) -> PyResult<PyObject> {
     Ok(py
         .import("numpy")?
@@ -164,7 +181,7 @@ pub(crate) fn parse_sensor_config(
 
     let reference = match references {
         Some(refs) if !refs.is_none() => {
-            let ref_mat = matrix::<3, 3>(py, refs, "references")?;
+            let ref_mat = reference_rows(py, refs)?;
             code.iter()
                 .map(|&k| match k {
                     SENSOR_MAGNETOMETER => ref_mat[0],
@@ -206,6 +223,16 @@ pub(crate) fn warn_skipped(py: Python<'_>, config: &SensorConfig) -> PyResult<()
     Ok(())
 }
 
+/// Multiplicative extended Kalman filter for attitude and body rate with gyroscope, magnetometer,
+/// Sun sensor, Earth sensor and star tracker corrections.
+///
+/// Create the filter. quaternion is the scalar-first Hamilton quaternion (w, x, y, z) from GCRF to
+/// body axes, rate the body angular velocity in body axes (rad/s), covariance the 6 x 6 covariance
+/// of the body-frame attitude error (rad^2) and the rate error ((rad/s)^2), and acceleration_psd
+/// the white angular-acceleration spectral density in rad^2/s^3 (a scalar or a 3 x 3 matrix).
+/// record names the diagnostic fields to record. propagation, inertia, disturbance_torques and
+/// control_noise set the process model as in AttitudeEstimator.
+///
 #[doc = super::base_py::saturation_help!()]
 #[pyclass(name="AttitudeMEKF",extends=PyAttitudeEstimator)]
 pub struct PyAttitudeMEKF {
@@ -302,6 +329,10 @@ impl PyAttitudeMEKF {
     }
 }
 
+/// Propagate a MEKF state over dt seconds at constant body rate and return (q, w, p). q is the
+/// scalar-first quaternion from GCRF to body axes, w the body rate in body axes (rad/s), p the 6 x
+/// 6 covariance of the body-frame attitude error (rad^2) and the rate error, and acceleration_psd
+/// the 3 x 3 white angular-acceleration spectral density in rad^2/s^3.
 #[pyfunction]
 fn predict(
     py: Python<'_>,
@@ -321,6 +352,10 @@ fn predict(
     .map_err(PyValueError::new_err)?;
     tuple3(py, state.0, state.1, state.2)
 }
+/// Apply one Kalman correction to a MEKF state and return (q, w, p). residual is the 3-vector
+/// measurement residual, h its 3 x 6 Jacobian with respect to the attitude and rate errors and
+/// covariance the 3 x 3 measurement noise covariance. The update uses the Joseph form and resets
+/// the attitude error into q.
 #[pyfunction]
 fn correct(
     py: Python<'_>,
@@ -342,6 +377,9 @@ fn correct(
     .map_err(PyValueError::new_err)?;
     tuple3(py, state.0, state.1, state.2)
 }
+/// Correct a MEKF state with a gyroscope reading and return (q, w, p). measured_rate is the rate in
+/// sensor axes (rad/s), mounting the 3 x 3 rotation matrix from body to sensor axes and covariance
+/// the 3 x 3 rate noise covariance in sensor axes.
 #[pyfunction]
 fn correct_gyro(
     py: Python<'_>,
@@ -363,6 +401,10 @@ fn correct_gyro(
     .map_err(PyValueError::new_err)?;
     tuple3(py, state.0, state.1, state.2)
 }
+/// Correct a MEKF state with a star tracker reading and return (q, w, p). measured_quaternion is
+/// the scalar-first quaternion from GCRF to sensor axes, mounting_quaternion the scalar-first
+/// quaternion from body to sensor axes and covariance the 3 x 3 rotation-vector noise covariance in
+/// sensor axes (rad^2).
 #[pyfunction]
 fn correct_star_tracker(
     py: Python<'_>,
@@ -385,6 +427,12 @@ fn correct_star_tracker(
     tuple3(py, state.0, state.1, state.2)
 }
 
+/// Predict a MEKF state over dt seconds at constant body rate, then apply each valid reading in
+/// sensor order, and return (q, w, p). readings is the flat reading vector, sensor_config the
+/// sensor configuration arrays of the Python backend and references an array of shape (3, 3) whose
+/// rows are the inertial magnetic field (tesla), the vector to the Sun and the vector to the Earth
+/// centre. A fourth row, as attitude_references of the Python backend returns, is accepted and not
+/// read. A non-finite reading is skipped; a finite reading that cannot be used raises a warning.
 #[pyfunction]
 #[pyo3(signature=(q, w, p, acceleration_psd, dt, readings, sensor_config, references=None))]
 fn step(

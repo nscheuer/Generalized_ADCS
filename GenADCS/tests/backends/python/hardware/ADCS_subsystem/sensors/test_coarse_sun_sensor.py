@@ -79,19 +79,34 @@ def test_noise_variants_return_finite_scalar_measurements_in_range() -> None:
 
 def test_quaternion_mrp_and_angle_jacobians_have_expected_zero_limits() -> None:
     sensor = make_sensor(normal=np.array([0.0, 1.0, 0.0]))
-    sun = np.array([0.0, 0.0, 1.0])
+    h = np.sqrt(0.5)
+    sun = np.array([0.0, h, h])
     q = np.array([1.0, 0.0, 0.0, 0.0])
     jac_q = sensor.jacobian_relative_quaternion(sun, q, q)
     jac_mrp = sensor.jacobian_relative_mrp(sun, q, np.zeros(3))
     jac_angle = sensor.jacobian_relative_angle_vector(sun, q, np.zeros(3))
     assert jac_q.shape == jac_mrp.shape == jac_angle.shape == (3,)
+    np.testing.assert_allclose(jac_q, [-4.0 * h, 0.0, 0.0], rtol=0.0, atol=1e-12)
     np.testing.assert_allclose(jac_mrp, 2.0 * jac_q)
     np.testing.assert_allclose(jac_angle, 0.5 * jac_q)
 
 
+def test_blocked_sun_has_zero_jacobians() -> None:
+    sensor = make_sensor(normal=np.array([0.0, 1.0, 0.0]), fov=0.3)
+    h = np.sqrt(0.5)
+    sun = np.array([0.0, h, h])
+    q = np.array([1.0, 0.0, 0.0, 0.0])
+    zero = np.zeros(3)
+    assert not sensor.availability(sun, q)
+    assert sensor.noiseless_biasfree_measurement(sun, q) == 0.0
+    np.testing.assert_array_equal(sensor.jacobian_relative_quaternion(sun, q, q), zero)
+    np.testing.assert_array_equal(sensor.jacobian_relative_mrp(sun, q, zero), zero)
+    np.testing.assert_array_equal(sensor.jacobian_relative_angle_vector(sun, q, zero), zero)
+
+
 def test_nonzero_attitude_jacobians_are_finite() -> None:
     sensor = make_sensor()
-    sun = np.array([0.2, -0.1, 0.97])
+    sun = np.array([0.8, 0.0, 0.6])
     q = np.array([1.0, 0.0, 0.0, 0.0])
     values = (
         sensor.jacobian_relative_quaternion(
@@ -101,6 +116,7 @@ def test_nonzero_attitude_jacobians_are_finite() -> None:
         sensor.jacobian_relative_angle_vector(sun, q, np.array([0.02, -0.03, 0.01])),
     )
     assert all(value.shape == (3,) and np.all(np.isfinite(value)) for value in values)
+    assert all(np.any(value != 0.0) for value in values)
 
 
 def test_availability_respects_visibility_frontside_and_fov() -> None:

@@ -25,7 +25,10 @@ PYBIND11_MODULE(_satellite, module) {
   // Satellite.
   py::module_::import("GenADCS.backends.cpp.hardware.satellite_geometry");
 
-  py::class_<omni::hardware::Satellite>(module, "Satellite", py::dynamic_attr())
+  py::class_<omni::hardware::Satellite>(
+      module, "Satellite", py::dynamic_attr(),
+      "Native satellite value that holds the geometry and the name of the current mode. The "
+      "Satellite class in satellite.py derives from it and adds adcs, state_machine and obc.")
       .def(py::init([](py::object geometry, std::string mode) {
              std::vector<omni::hardware::SatellitePanel> panels;
              for (auto panel : geometry.attr("panels")) {
@@ -44,7 +47,10 @@ PYBIND11_MODULE(_satellite, module) {
              return omni::hardware::Satellite(std::move(native),
                                               std::move(mode));
            }),
-           py::arg("geometry"), py::arg("initial_mode") = "idle")
+           py::arg("geometry"), py::arg("initial_mode") = "idle",
+           "Create the value from a geometry object and the name of the initial mode. The "
+           "geometry is read through its mass (kg), inertia (3 x 3, kg m^2), center_of_mass (m, "
+           "body frame) and panels attributes.")
       .def_readwrite("geometry", &omni::hardware::Satellite::geometry)
       .def_readwrite("mode", &omni::hardware::Satellite::mode);
 }

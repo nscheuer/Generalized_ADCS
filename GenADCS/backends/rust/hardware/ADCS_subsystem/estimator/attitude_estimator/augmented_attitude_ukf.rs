@@ -277,27 +277,32 @@ pub(crate) fn cholesky_psd_dyn(p: &[f64], n: usize) -> Result<Vec<f64>, &'static
             }
         }
     }
-    let (mut vals, vecs) = jacobi_eigh_dyn(&c_mat, n);
-    let min_val = vals.iter().copied().fold(f64::INFINITY, f64::min);
-    let mut l_c = if min_val > 1.0e-12 {
+    use super::attitude_sequential_ukf::correlation_is_well_conditioned;
+    let mut l_c = if correlation_is_well_conditioned(n, |i, j| c_mat[i * n + j]) {
         cholesky_dyn(&c_mat, n)?
     } else {
-        for v in &mut vals {
-            if *v < 0.0 {
-                *v = 0.0;
-            }
-        }
-        let mut reconstructed = vec![0.0; n * n];
-        for i in 0..n {
-            for j in 0..n {
-                let mut sum = if i == j { 1.0e-12 } else { 0.0 };
-                for k in 0..n {
-                    sum += vecs[i * n + k] * vals[k] * vecs[j * n + k];
+        let (mut vals, vecs) = jacobi_eigh_dyn(&c_mat, n);
+        let min_val = vals.iter().copied().fold(f64::INFINITY, f64::min);
+        if min_val > 1.0e-12 {
+            cholesky_dyn(&c_mat, n)?
+        } else {
+            for v in &mut vals {
+                if *v < 0.0 {
+                    *v = 0.0;
                 }
-                reconstructed[i * n + j] = sum;
             }
+            let mut reconstructed = vec![0.0; n * n];
+            for i in 0..n {
+                for j in 0..n {
+                    let mut sum = if i == j { 1.0e-12 } else { 0.0 };
+                    for k in 0..n {
+                        sum += vecs[i * n + k] * vals[k] * vecs[j * n + k];
+                    }
+                    reconstructed[i * n + j] = sum;
+                }
+            }
+            cholesky_dyn(&sym_dyn(&reconstructed, n), n)?
         }
-        cholesky_dyn(&sym_dyn(&reconstructed, n), n)?
     };
     for i in 0..n {
         for j in 0..=i {
@@ -510,6 +515,12 @@ pub(crate) fn propagate_sigma_points_augmented(
         || aug_meta.estimate_residual_dipole
         || aug_meta.estimate_external_torque;
 
+    use super::augmented_attitude_mekf::InertiaSolve;
+    let fixed = if dynamic_mode && !aug_meta.estimate_inertia {
+        Some(InertiaSolve::new(&[], aug_meta, nominal_inertia)?)
+    } else {
+        None
+    };
     for k in 0..pts.q_pts.len() {
         clamp_inertia_augmented(&mut pts.aug_pts[k], aug_meta);
         let (q, w) = (pts.q_pts[k], pts.w_pts[k]);
@@ -517,12 +528,19 @@ pub(crate) fn propagate_sigma_points_augmented(
             let increment = rotation_to_q([-w[0] * dt, -w[1] * dt, -w[2] * dt]);
             pts.q_pts[k] = normalize(mul(increment, q));
         } else {
+            let local;
+            let factor = if let Some(factor) = &fixed {
+                factor
+            } else {
+                local = InertiaSolve::new(&pts.aug_pts[k], aug_meta, nominal_inertia)?;
+                &local
+            };
             (pts.q_pts[k], pts.w_pts[k]) = rk4_propagate_state(
                 q,
                 w,
                 &pts.aug_pts[k],
                 aug_meta,
-                nominal_inertia,
+                factor,
                 applied_torque,
                 wheel_momentum,
                 mag_field_i,

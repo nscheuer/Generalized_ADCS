@@ -1,7 +1,7 @@
 #include "simulation_sampling.hpp"
+#include "../../environment/atmosphere/atmospheric_model.hpp"
 #include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/direction_correction.hpp"
 #include "../../hardware/ADCS_subsystem/estimator/attitude_estimator/handoff.hpp"
-#include "../../environment/atmosphere/atmospheric_model.hpp"
 #include "../../hardware/ADCS_subsystem/sensors/kernels.hpp"
 #include "../../helpers/math/time/conversions.hpp"
 #include <algorithm>
@@ -53,6 +53,7 @@ bool estimator_sensor(const omni::hardware::Sensor &sensor, est::Sensor &entry,
           field = "coarse_sun_sensor_reading";
           for (int i = 0; i < 3; ++i)
             entry.normal[i] = device.normal[i];
+          entry.fov[0] = device.fov_half_angle;
           entry.sensitivity = device.sensitivity;
           entry.saturation = device.saturation_value;
           entry.noise_std = device.noise_std;
@@ -133,14 +134,27 @@ SimulationSampler::SimulationSampler(Runtime &runtime, std::vector<omni::hardwar
                                      std::vector<const est::AttitudeEstimator *> mode_estimators,
                                      const est::orbit::OrbitEstimator *orbit_estimator,
                                      bool use_estimated_orbit, const EstimatorModels *models,
-                                     const GNSSNoiseFactors *gnss_model)
+                                     const GNSSNoiseFactors *gnss_model, double sensor_period)
     : runtime_(runtime), epoch_(epoch), sensors_(runtime, sensors, epoch, seed),
-      estimator_(nullptr), scratch_(sensors_.allocate(1)),
-      sensor_count_(sensors.size()), orbit_estimator_(orbit_estimator),
+      wheel_sensors_(runtime.wheel_speed_sensors), seed_(seed), sensor_period_(sensor_period),
+      estimator_(nullptr), scratch_(sensors_.allocate(1)), sensor_count_(sensors.size()),
+      orbit_estimator_(orbit_estimator),
       use_estimated_orbit_(runtime.onboard_inputs ? !runtime.onboard_inputs->ideal_orbit
                                                   : use_estimated_orbit) {
   if (estimator) {
     fields.insert(estimator->record.begin(), estimator->record.end());
+  }
+  if (!wheel_sensors_.empty()) {
+    const auto count = static_cast<Eigen::Index>(wheel_sensors_.size());
+    if (!runtime_.onboard_inputs || count != runtime_.wheel_inertias.size() ||
+        count != runtime_.requested_wheel().size() || !runtime_.wheel_inertias.allFinite() ||
+        (runtime_.wheel_inertias.array() <= 0.0).any())
+      throw std::invalid_argument(
+          "measured wheel momentum requires matching rotors and onboard inputs");
+    for (const auto &sensor : wheel_sensors_)
+      sensor.validate();
+    wheel_speeds_ = Vector::Constant(count, std::numeric_limits<double>::quiet_NaN());
+    previous_speeds_ = wheel_speeds_;
   }
   skipped_.assign(sensors.size(), 0.0);
   std::map<std::string, int> offsets;
@@ -266,6 +280,10 @@ SimulationSampler::SimulationSampler(Runtime &runtime, std::vector<omni::hardwar
       config = srukf->build_augmented_config(devices_of(e), inertia_of(e));
     if (!config)
       continue;
+    const auto &layout = config->aug_meta;
+    if (!wheel_sensors_.empty() && e->options.propagation == est::Propagation::dynamics &&
+        (layout[1] || layout[3] || layout[5]))
+      throw std::invalid_argument("measured wheel speed cannot supply an exact wheel impulse");
     if (shared && (shared->aug_meta != config->aug_meta ||
                    shared->sensor_bias_map != config->sensor_bias_map)) {
       throw std::invalid_argument(
@@ -275,7 +293,7 @@ SimulationSampler::SimulationSampler(Runtime &runtime, std::vector<omni::hardwar
     shared = config;
   }
   any_augmented_ = shared.has_value();
-  if (any_augmented_)
+  if (any_augmented_ && wheel_sensors_.empty())
     previous_wheel_momenta_.setZero(runtime_.requested_wheel().size());
   if (!all.empty() || !est_fields_.empty()) {
     // Widths: those of a six-state filter, then the widest covariance and
@@ -343,6 +361,9 @@ void SimulationSampler::ensure_process_environment(
   if (!has_process_options(candidate) ||
       candidate->options.propagation != est::Propagation::dynamics)
     return;
+  if (std::any_of(wheel_sensors_.begin(), wheel_sensors_.end(),
+                  [](const auto &sensor) { return !sensor.enabled; }))
+    throw std::invalid_argument("dynamics prediction requires every wheel speed sensor");
   const unsigned flags = candidate->options.flags();
   if (flags & est::kThruster)
     tracks_thrusters_ = true;
@@ -375,8 +396,11 @@ void SimulationSampler::load_process_model(
   // actuator geometry; without one they are the plant's.
   const ModelSatellite *hardware = model_of(candidate);
   auto rotors = hardware ? hardware->wheel_inertias : runtime_.wheel_inertias;
-  if (uses_wheel_impulse())
+  if (uses_wheel_impulse()) {
+    if (!wheel_sensors_.empty())
+      throw std::invalid_argument("measured wheel speed cannot supply an exact wheel impulse");
     rotors.setZero();
+  }
   process_.emplace(
       options.flags(), options.inertia.value_or(inertia_of(candidate)),
       hardware ? hardware->wheel_axes : runtime_.wheel_axes,
@@ -558,13 +582,25 @@ est::ProcessEnvironment estimator_environment(const Runtime &runtime,
 }
 } // namespace
 
-void SimulationSampler::remember_thruster_switch(
-    const Vector &state, double time, const std::vector<bool> &next_enabled) {
+void SimulationSampler::remember_actuator_switch(const Vector &state, double time,
+                                                 const std::vector<bool> &wheels,
+                                                 const std::vector<bool> &rods,
+                                                 const std::vector<bool> &thrusters) {
+  // Re-enabling a motor does not restore its old command. A mask only
+  // changes the held input when it cuts a nonzero request.
+  const auto cuts = [](const Vector &commands, const std::vector<bool> &enabled) {
+    for (std::size_t i = 0; i < enabled.size(); ++i)
+      if (!enabled[i] && commands[static_cast<Eigen::Index>(i)] != 0.0)
+        return true;
+    return false;
+  };
+  const bool command_cut =
+      cuts(runtime_.requested_wheel(), wheels) || cuts(runtime_.requested_dipole(), rods);
   // The filter selected at the next tick supplies the thrust and lever
   // arms. Different masks can give equal plant torques but differ on board.
-  if (tracks_thrusters_ && runtime_.thruster_enabled != next_enabled)
-    thruster_boundaries_.push_back(
-        {time, goal_state(state), held_commands(runtime_), runtime_.thruster_enabled});
+  if (command_cut || (tracks_thrusters_ && runtime_.thruster_enabled != thrusters))
+    actuator_boundaries_.push_back(
+        {time, goal_state(state), held_commands(runtime_), runtime_.thruster_enabled, command_cut});
 }
 
 bool SimulationSampler::uses_wheel_impulse() const {
@@ -637,15 +673,56 @@ void SimulationSampler::allocate(Eigen::Index rows) {
       output[name] = Eigen::MatrixXd::Constant(
           rows, width, std::numeric_limits<double>::quiet_NaN());
 }
+bool SimulationSampler::prediction_inhibited(double time) {
+  const bool missing = missing_attitude_orbit(time);
+  if ((!missing && !prediction_gap_) || time <= previous_time_)
+    return missing;
+
+  // Compare the commands held up to this tick, even for a coincident cutoff.
+  const bool thrusters = process_ && (process_->flags & est::kThruster);
+  const auto first = std::find_if(actuator_boundaries_.begin(), actuator_boundaries_.end(),
+                                  [thrusters](const auto &b) { return b.applies(thrusters); });
+  const bool changed = first != actuator_boundaries_.end();
+  const auto &mask = changed ? first->enabled : runtime_.thruster_enabled;
+  if (!prediction_gap_)
+    prediction_gap_ =
+        PredictionGap{previous_time_, changed ? first->commands : held_commands(runtime_), mask,
+                      previous_wheel_momenta_};
+  auto &gap = *prediction_gap_;
+  if (process_) {
+    const auto n = runtime_.requested_wheel().size();
+    const bool different = changed ? first->commands != gap.commands
+                                   : (gap.commands.head(n) != runtime_.requested_wheel() ||
+                                      gap.commands.tail(runtime_.requested_dipole().size()) !=
+                                          runtime_.requested_dipole());
+    if ((missing && changed && first->time < time) || different ||
+        (thrusters && mask != gap.thrusters))
+      gap.history_lost = true;
+  }
+  const bool determination = quest_ || triad_ || request_;
+  if (gap.history_lost && !determination && !attitude_started_ && !estimator_failed() &&
+      runtime_.onboard_inputs && !missing_orbit()) {
+    // First fix after changing commands. The filter still holds its prior.
+    // Apply this tick's measurements at dt=0 without replaying earlier inputs.
+    actuator_boundaries_.clear();
+    prediction_gap_.reset();
+    previous_time_ = time;
+    return false;
+  }
+  // A fresh absolute determination can replace an unrecoverable prior.
+  return missing || (gap.history_lost && !determination);
+}
+
 bool SimulationSampler::missing_attitude_orbit(double time) const {
   if (!runtime_.onboard_inputs || runtime_.onboard_inputs->ideal_orbit)
     return false;
   const bool uses_environment =
       process_ && ((process_->flags & ~est::kThruster) != 0 || runtime_.mtq_axes.rows() > 0);
-  // A fix acquired now cannot supply the environment for earlier thrust intervals.
-  if (uses_environment && (process_->flags & est::kThruster))
-    for (const auto &boundary : thruster_boundaries_)
-      if (boundary.time < time && !boundary.state.segment<6>(7).allFinite())
+  // A fix acquired now cannot supply the environment for earlier actuator intervals.
+  if (uses_environment)
+    for (const auto &boundary : actuator_boundaries_)
+      if (boundary.applies(process_->flags & est::kThruster) && boundary.time < time &&
+          !boundary.state.segment<6>(7).allFinite())
         return true;
   if (!missing_orbit())
     return false;
@@ -662,11 +739,26 @@ bool SimulationSampler::missing_attitude_orbit(double time) const {
   });
 }
 
+void SimulationSampler::sample_wheels(const Vector &state, double time, std::uint64_t tick) {
+  if (state.size() != 13 + wheel_speeds_.size())
+    throw std::invalid_argument("missing wheel momenta for speed sensors");
+
+  const double dt = sensor_period_ > 0.0 ? sensor_period_ : time - previous_time_;
+  previous_speeds_ = wheel_speeds_;
+  for (Eigen::Index i = 0; i < wheel_speeds_.size(); ++i) {
+    auto &sensor = wheel_sensors_[static_cast<std::size_t>(i)];
+    const double speed = state[13 + i] / runtime_.wheel_inertias[i];
+    wheel_speeds_[i] = sensor.sample(speed, dt, seed_, tick, static_cast<std::uint32_t>(i));
+  }
+}
+
 void SimulationSampler::sample(const Vector &state, double time, std::uint64_t tick, int mode) {
   if (previous_wheel_momenta_.size() > 0 && state.size() < 13 + previous_wheel_momenta_.size())
     throw std::invalid_argument("missing wheel momenta in estimator state");
   for (auto &[name, values] : scratch_)
     values.setConstant(std::numeric_limits<double>::quiet_NaN());
+  if (!wheel_sensors_.empty())
+    sample_wheels(state, time, tick);
   sensors_.sample(state, time, tick, scratch_, 0);
   Eigen::Index offset = 0;
   for (const auto &reading : reading_layout_) {
@@ -682,13 +774,20 @@ void SimulationSampler::sample(const Vector &state, double time, std::uint64_t t
   // Only a running impulse-based prediction needs the previous sample.
   // During recovery, keep the latest value for the replacement filter.
   bool blocked = health_ == Health::Blocked;
-  if (estimator_ && !blocked && missing_attitude_orbit(time)) {
-    if (!runtime_.onboard_inputs->inhibit)
+  if (estimator_ && !blocked && prediction_inhibited(time)) {
+    const bool waiting = orbit_estimator_ && missing_orbit() && !attitude_started_;
+    if (!runtime_.onboard_inputs->inhibit && !waiting)
       runtime_.onboard_inputs->missing(time, "ADCS", std::to_string(mode),
                                        "attitude estimator needs orbit");
     if (!estimator_failed())
       health_ = Health::Acquiring;
-    gyro_valid_ = false;
+    // Missing references block the attitude solve, not the independent gyro.
+    gyro_valid_ = !estimator_failed() && (quest_ || triad_ || request_) &&
+                  est::determination_rate(readings_, devices_, estimate_.rate);
+    if (gyro_valid_) {
+      if (auto it = scratch_.find("estimated_rate"); it != scratch_.end())
+        it->second.row(0) = estimate_.rate.transpose();
+    }
     blocked = true;
   }
   if ((blocked || !uses_wheel_impulse()) && previous_wheel_momenta_.size() > 0)
@@ -696,7 +795,15 @@ void SimulationSampler::sample(const Vector &state, double time, std::uint64_t t
   if (estimator_ && !blocked) {
     const bool skipped_before = any_skipped();
     try {
+      if (prediction_gap_) {
+        previous_time_ = prediction_gap_->start;
+        if (uses_wheel_impulse())
+          previous_wheel_momenta_ = prediction_gap_->wheel_momenta;
+      }
+      attitude_started_ = true;
       update_attitude(state, time);
+      if (request_ && prediction_gap_)
+        prediction_gap_->start = time; // REQUEST consumed the interval even if still acquiring.
       if (auto it = scratch_.find("skipped_measurements"); it != scratch_.end())
         it->second.row(0) = Eigen::Map<const Eigen::RowVectorXd>(
             skipped_.data(), static_cast<Eigen::Index>(skipped_.size()));
@@ -719,9 +826,10 @@ void SimulationSampler::sample(const Vector &state, double time, std::uint64_t t
     if (!skipped_before)
       report_first_skip(time);
   }
-  // Keep advancing time and the sensor history even when a filter is
-  // disabled or blocked. Its replacement predicts just one interval.
-  thruster_boundaries_.clear();
+  // Sensor time advances independently of the last usable attitude estimate.
+  if (health_ == Health::Valid || health_ == Health::Blocked)
+    prediction_gap_.reset();
+  actuator_boundaries_.clear();
   previous_time_ = time;
   if (!estimator_ || !estimator_valid())
     std::fill(expected_missing_.begin(), expected_missing_.end(), 0.0);
@@ -840,8 +948,15 @@ void SimulationSampler::update_attitude(const Vector &state, double time) {
                              const std::vector<bool> &enabled) {
       const auto n_w = runtime_.requested_wheel().size();
       Vector momentum = Vector::Zero(n_w);
-      for (Eigen::Index i = 0; i < n_w && 13 + i < y.size(); ++i)
-        momentum[i] = y[13 + i];
+      if (!wheel_sensors_.empty()) {
+        // Intermediate thruster switches are not sample times. Keep the
+        // earlier reading and use the selected estimator's own rotor model.
+        const auto &speeds = end_time == time ? wheel_speeds_ : previous_speeds_;
+        momentum = process_->wheel_inertias.cwiseProduct(speeds);
+      } else {
+        for (Eigen::Index i = 0; i < n_w && 13 + i < y.size(); ++i)
+          momentum[i] = y[13 + i];
+      }
       // Earlier thruster boundaries carry the orbit available then. A change
       // on this tick uses the new fix with the previous commands.
       const est::orbit::Vector6 nav = end_time == time ? orbit : y.segment<6>(7).eval();
@@ -868,17 +983,17 @@ void SimulationSampler::update_attitude(const Vector &state, double time) {
     };
     // Predict only at changes inside this interval. The regular update below
     // handles the final segment and the only measurement at this tick.
-    if (use_thrusters) {
-      for (auto &boundary : thruster_boundaries_) {
-        auto part =
-            advance(boundary.state, boundary.time, std::move(boundary.commands), boundary.enabled);
-        if (boundary.time == time) {
-          inputs.emplace(std::move(part));
-          break;
-        }
-        predict_interval(boundary.time - previous_time_, part);
-        previous_time_ = boundary.time;
+    for (auto &boundary : actuator_boundaries_) {
+      if (!boundary.applies(use_thrusters))
+        continue;
+      auto part =
+          advance(boundary.state, boundary.time, std::move(boundary.commands), boundary.enabled);
+      if (boundary.time == time) {
+        inputs.emplace(std::move(part));
+        break;
       }
+      predict_interval(boundary.time - previous_time_, part);
+      previous_time_ = boundary.time;
     }
     if (!inputs)
       inputs.emplace(advance(state, time, held_commands(runtime_), runtime_.thruster_enabled));
@@ -929,14 +1044,8 @@ void SimulationSampler::update_attitude(const Vector &state, double time) {
         srukf_->fine_sensor_underweighting, no_reading_update, sun_lit, model, process_inputs);
   else if (quest_ || triad_ || request_) {
     // The gyro can supply a rate even when attitude is unobservable.
-    gyro_valid_ = false;
-    for (const auto &device : devices_) {
-      if (device.enabled && device.code == omni::hardware::layout::GYROSCOPE &&
-          (readings_.segment<3>(device.offset) - device.bias).allFinite()) {
-        gyro_valid_ = true;
-        break;
-      }
-    }
+    Eigen::Vector3d observed_rate;
+    gyro_valid_ = est::determination_rate(readings_, devices_, observed_rate);
     // One weight per ADCS sensor (validated in switch_estimator); empty
     // weights count as 1.0 for every sensor.
     const Eigen::VectorXd det_weights = (quest_ && quest_->weights.has_value()) ? *quest_->weights
@@ -953,8 +1062,12 @@ void SimulationSampler::update_attitude(const Vector &state, double time) {
                               det_weights);
     if (auto it = scratch_.find("estimated_attitude"); it != scratch_.end())
       it->second.row(0) = estimate_.quaternion.transpose();
-    if (auto it = scratch_.find("estimated_rate"); it != scratch_.end())
-      it->second.row(0) = estimate_.rate.transpose();
+    if (auto it = scratch_.find("estimated_rate"); it != scratch_.end()) {
+      if (gyro_valid_)
+        it->second.row(0) = estimate_.rate.transpose();
+      else
+        it->second.row(0).setConstant(std::numeric_limits<double>::quiet_NaN());
+    }
     if (auto it = scratch_.find("estimated_covariance"); it != scratch_.end())
       it->second.row(0) = Eigen::Map<const Eigen::RowVectorXd>(estimate_.covariance.data(),
                                                                estimate_.covariance.size());
@@ -1075,8 +1188,14 @@ void SimulationSampler::switch_estimator(const est::AttitudeEstimator *new_estim
       source_augmented ? aug_estimate_.aug_state : Eigen::VectorXd(),
       estimate_.covariance};
   const bool failed = estimator_failed();
+  if (!new_estimator && prediction_gap_)
+    loaded_ = false; // No valid held mean to carry through a disabled mode.
+  if (first_load || reset || failed || !new_estimator)
+    prediction_gap_.reset();
+  const bool carry_rate = (!source_determination && !source_none) || gyro_valid_;
   estimator_ = new_estimator;
-  gyro_valid_ = false;
+  // Across a disabled mode keep the held rate's availability for the next switch.
+  gyro_valid_ = !estimator_ && carry_rate;
   if (!estimator_) {
     if (!failed)
       health_ = Health::Valid;
@@ -1141,6 +1260,8 @@ void SimulationSampler::switch_estimator(const est::AttitudeEstimator *new_estim
             : (quest_ || triad_ || request_) ? Health::Acquiring
                                              : Health::Valid;
   if (!first_load && !reset && !failed) {
+    if (!carry_rate)
+      source.rate = target.rate;
     if (source_none || quest_ || triad_ || request_) {
       // After a mode without an estimator the held attitude and rate carry
       // and the covariance is the prior. A determination (QUEST, TRIAD or

@@ -1,5 +1,7 @@
 """Rust-backed hardware components."""
 
+from GenADCS.backends.shared.wheel_speed import WheelSpeedSensor
+
 _CONTROLLER_NAMES = {
     "Controller",
     "NoController",
@@ -58,6 +60,7 @@ _OBC_NAMES = {
     "And",
     "Or",
     "Not",
+    "Unavailable",
     "RateBelow",
     "RateAbove",
     "ACEBelow",
@@ -79,6 +82,7 @@ __all__ = [
     "Magnetorquer",
     "ReactionWheel",
     "Thruster",
+    "WheelSpeedSensor",
     *_CONTROLLER_NAMES,
     *_OBC_NAMES,
 ]

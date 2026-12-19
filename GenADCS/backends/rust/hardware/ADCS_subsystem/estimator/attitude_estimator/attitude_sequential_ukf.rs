@@ -286,6 +286,18 @@ pub(crate) fn cholesky6(a: Mat6) -> Result<Mat6, &'static str> {
     Ok(l)
 }
 
+// Gershgorin gives a lower eigenvalue bound of 1 - radius for unit-diagonal
+// correlations. Keep a wide margin above the 1e-12 eigenvalue repair threshold.
+pub(crate) fn correlation_is_well_conditioned(
+    n: usize,
+    entry: impl Fn(usize, usize) -> f64,
+) -> bool {
+    (0..n).all(|i| {
+        let radius: f64 = (0..n).filter(|&j| i != j).map(|j| entry(i, j).abs()).sum();
+        radius < 1.0 - 1.0e-8
+    })
+}
+
 fn cholesky_psd(p: Mat6) -> Result<Mat6, &'static str> {
     if p.iter().flatten().any(|x| !x.is_finite()) {
         return Err("UKF covariance must be finite");
@@ -314,27 +326,31 @@ fn cholesky_psd(p: Mat6) -> Result<Mat6, &'static str> {
             }
         }
     }
-    let (mut vals, vecs) = jacobi_eigh6(c_mat);
-    let min_val = vals.iter().copied().fold(f64::INFINITY, f64::min);
-    let mut l_c = if min_val > 1.0e-12 {
+    let mut l_c = if correlation_is_well_conditioned(6, |i, j| c_mat[i][j]) {
         cholesky6(c_mat)?
     } else {
-        for v in &mut vals {
-            if *v < 0.0 {
-                *v = 0.0;
-            }
-        }
-        let mut reconstructed = [[0.0; 6]; 6];
-        for i in 0..6 {
-            for j in 0..6 {
-                let mut sum = if i == j { 1.0e-12 } else { 0.0 };
-                for k in 0..6 {
-                    sum += vecs[i][k] * vals[k] * vecs[j][k];
+        let (mut vals, vecs) = jacobi_eigh6(c_mat);
+        let min_val = vals.iter().copied().fold(f64::INFINITY, f64::min);
+        if min_val > 1.0e-12 {
+            cholesky6(c_mat)?
+        } else {
+            for v in &mut vals {
+                if *v < 0.0 {
+                    *v = 0.0;
                 }
-                reconstructed[i][j] = sum;
             }
+            let mut reconstructed = [[0.0; 6]; 6];
+            for i in 0..6 {
+                for j in 0..6 {
+                    let mut sum = if i == j { 1.0e-12 } else { 0.0 };
+                    for k in 0..6 {
+                        sum += vecs[i][k] * vals[k] * vecs[j][k];
+                    }
+                    reconstructed[i][j] = sum;
+                }
+            }
+            cholesky6(sym6(reconstructed))?
         }
-        cholesky6(sym6(reconstructed))?
     };
     for i in 0..6 {
         for j in 0..=i {
@@ -534,7 +550,9 @@ pub fn predict(
 /// Propagate sigma points through the rigid-body process model.
 ///
 /// The additive noise is the Van Loan `Qd` of the error-state Jacobian at the
-/// prior mean plus the held actuator-noise term `Gamma Q_u Gamma^T`.
+/// prior mean plus the held actuator-noise term `Gamma Q_u Gamma^T`, with
+/// `Gamma` the exact derivative of the prior mean's RK4 step with respect to
+/// the held commands ([`process_model::discrete_noise`]).
 #[allow(clippy::too_many_arguments)]
 pub fn predict_dynamics(
     q: [f64; 4],

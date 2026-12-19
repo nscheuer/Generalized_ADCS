@@ -2,7 +2,7 @@
 
 from .adcs_subsystem import ADCSSubsystem
 from ._subsystem import ADCSMode, ADCSStateMachine
-from .actuators import Magnetorquer, ReactionWheel, Thruster
+from .actuators import Magnetorquer, ReactionWheel, Thruster, WheelSpeedSensor
 from .controllers import (
     Allocator,
     AttitudeController,
@@ -57,6 +57,7 @@ __all__ = [
     "ADCSSubsystem",
     "Magnetorquer",
     "ReactionWheel",
+    "WheelSpeedSensor",
     "Thruster",
     "Sensor",
     "AttitudeEstimator",

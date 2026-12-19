@@ -12,9 +12,11 @@ import warnings
 import numpy as np
 from numba import njit
 
+from GenADCS.backends.python.helpers.math.frames.conversions import gcrf_to_teme_matrix
+from GenADCS.backends.python.helpers.math.time import utc_jd_to_tt_jd
 from GenADCS.backends.shared.earth_constants import EARTH_MU_M3_S2
 
-from ._sgp4_kernel import TWOPI, sgp4_gcrf_tsince, sgp4_init
+from ._sgp4_kernel import TWOPI, sgp4_init, sgp4_teme
 
 #: TT-compatible Earth GM for Cartesian conversion and fitting (m^3/s^2). SGP4 uses WGS-72.
 EARTH_MU = EARTH_MU_M3_S2
@@ -146,12 +148,15 @@ def bstar_field(value: float) -> str:
         raise ValueError("bstar must be finite")
     if value == 0.0:
         return " 00000-0"
-    exponent = math.floor(math.log10(abs(value))) + 1
-    mantissa = _round_half_even(abs(value) / (10.0**exponent) * 1e5)
+    # At exponent -9 leading zeros are allowed. Scale directly in
+    # units of 1e-14 to round halfway cases only once.
+    exponent = max(-9, math.floor(math.log10(abs(value))) + 1)
+    scaled = abs(value) * 1e14 if exponent == -9 else abs(value) / (10.0**exponent) * 1e5
+    mantissa = _round_half_even(scaled)
     if mantissa >= 100000:
         mantissa //= 10
         exponent += 1
-    if abs(exponent) > 9:
+    if mantissa == 0 or exponent > 9:
         raise ValueError("bstar magnitude cannot be represented in a TLE")
     sign = "-" if value < 0 else " "
     return f"{sign}{mantissa:05d}{'+' if exponent >= 0 else '-'}{abs(exponent)}"
@@ -383,6 +388,8 @@ def fit_tle_lines(
 ) -> tuple[tuple[str, str], float, int]:
     """Fit SGP4 mean elements to a GCRF state at its epoch (0.2.2 ``_fit_tle``).
 
+    Rotate the input to TEME once. Fit in that frame so that a change of
+    frame does not enter the correction as an orbital perturbation.
     Fixed-point iteration on equinoctial elements: each pass formats the
     current mean elements as TLE lines (so they carry TLE precision), runs
     SGP4 at the epoch, and corrects the mean elements by the difference
@@ -399,27 +406,44 @@ def fit_tle_lines(
         raise ValueError("fit_iterations must be a positive integer")
     if not math.isfinite(fit_tol_m) or fit_tol_m <= 0.0:
         raise ValueError("fit_tol_m must be finite and positive")
-    target = equinoctial_from_rv(position, velocity, mu)
+    to_teme = gcrf_to_teme_matrix(utc_jd_to_tt_jd(julian_date))
+    target_position = to_teme @ position
+    target = equinoctial_from_rv(target_position, to_teme @ velocity, mu)
     mean = target.copy()
     best_lines, best_residual, best_pass = None, math.inf, 0
+    refining = False
     for k in range(1, int(fit_iterations) + 1):
-        lines = _lines_from_mean(mean, julian_date, mu, bstar, satellite_number, classification)
-        record, epoch = tle_record(*lines)
-        tsince = (julian_date - epoch) * 1440.0 + residual_s / 60.0
-        err, r, v = sgp4_gcrf_tsince(record, tsince, julian_date)
-        if err != 0:
-            from ._sgp4_kernel import error_message
+        # A failed correction does not invalidate an earlier TLE.
+        try:
+            lines = _lines_from_mean(mean, julian_date, mu, bstar, satellite_number, classification)
+            record, epoch = tle_record(*lines)
+            tsince = (julian_date - epoch) * 1440.0 + residual_s / 60.0
+            err, r_km, v_km_s = sgp4_teme(record, tsince)
+            if err != 0:
+                from ._sgp4_kernel import error_message
 
-            raise ValueError(f"TLE fit failed: {error_message(err)}")
-        residual = float(np.linalg.norm(r - position))
-        if residual < best_residual:
-            best_lines, best_residual, best_pass = lines, residual, k
-        if residual < fit_tol_m:
+                raise ValueError(f"TLE fit failed: {error_message(err)}")
+            r, v = 1000.0 * r_km, 1000.0 * v_km_s
+            residual = float(np.linalg.norm(r - target_position))
+            if not math.isfinite(residual) or not np.all(np.isfinite(v)):
+                raise ValueError("TLE fit failed: non-finite SGP4 state")
+            if residual < best_residual:
+                best_lines, best_residual, best_pass = lines, residual, k
+            if refining:
+                break
+            # One extra correction can recover the original mean elements
+            # even when rounding already puts position within tolerance.
+            refining = residual < fit_tol_m
+            osc = equinoctial_from_rv(r, v, mu)
+            delta = target - osc
+            delta[5] = (delta[5] + math.pi) % TWOPI - math.pi
+            mean = mean + delta
+        except (ValueError, OverflowError):
+            if best_lines is None:
+                raise
             break
-        osc = equinoctial_from_rv(r, v, mu)
-        delta = target - osc
-        delta[5] = (delta[5] + math.pi) % TWOPI - math.pi
-        mean = mean + delta
+    if best_lines is None:
+        raise ValueError("TLE fit failed: no valid candidate")
     return best_lines, best_residual, best_pass
 
 

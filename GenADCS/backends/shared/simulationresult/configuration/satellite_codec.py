@@ -52,6 +52,7 @@ from typing import Any
 import numpy as np
 
 from GenADCS.backends.shared.backend_names import normalize_backend
+from GenADCS.backends.shared.wheel_speed import WheelSpeedSensor
 
 from . import codecs, tree
 
@@ -141,6 +142,13 @@ for _name in ("Gyroscope", "Magnetometer", "Accelerometer", "CoarseSunSensor",
                          "extra": [("current_bias", "bias"), "enabled", "seed"]}
 
 
+# Wheel encoders store the current offset separately from the bias law.
+_OVERRIDES["WheelSpeedSensor"] = {
+    "rename": {"bias": _sensor_bias},
+    "extra": [("current_bias", "bias")],
+}
+
+
 def _own_catalogue(sensor):
     """The tracker's own catalogue; ``None`` when it uses the environment's (the attribute is then a stand-in)."""
     return None if getattr(sensor, "use_environment_catalogue", False) else sensor.star_catalogue
@@ -158,6 +166,9 @@ NotStoredError = codecs.NotStoredError
 
 @lru_cache(maxsize=None)
 def _package_of(cls) -> str | None:
+    if cls is WheelSpeedSensor:
+        # The same configuration class is exported by all three hardware packages.
+        return "python"
     module = getattr(cls, "__module__", "") or ""
     for package in _BACKENDS:
         if module.startswith(f"GenADCS.backends.{package}."):
@@ -285,7 +296,11 @@ def _is_attitude_estimator(name: str) -> bool:
 
 def encode_value(value, ctx: _Context):
     """Return the tree form of one attribute value."""
-    if value is None or isinstance(value, (bool, str)):
+    # The tree stores plain text. str(member) can produce the enum name
+    # instead of the string used to look up a mode or monitor.
+    if isinstance(value, str):
+        return str.__str__(value)
+    if value is None or isinstance(value, bool):
         return value
     if isinstance(value, np.bool_):
         return {"numpy": "bool", "value": bool(value)}
@@ -465,6 +480,9 @@ def encode_object(obj, ctx: _Context) -> dict:
         # Readers predating direction-aware callbacks reject unknown fields.
         if name == "CustomController" and config.get("with_pointing") is False:
             del config["with_pointing"]
+        # Older readers can still load wheels without encoders.
+        if name == "ReactionWheel" and config.get("speed_sensor") is None:
+            config.pop("speed_sensor", None)
         entry = codecs._entry(name, config)
         if name in _CALLBACKS:
             entry["requires_reattachment"] = True
@@ -1010,6 +1028,10 @@ def _walk(a, b, path: str, depth: int, out: list, first: bool) -> None:
         return
     if a is None or b is None:
         if a is not b:
+            out.append(path)
+        return
+    if isinstance(a, str) and isinstance(b, str):
+        if str.__str__(a) != str.__str__(b):
             out.append(path)
         return
     if isinstance(a, (bool, np.bool_, str)) or isinstance(b, (bool, str)):

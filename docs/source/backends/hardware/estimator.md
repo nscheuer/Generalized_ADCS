@@ -16,7 +16,7 @@ Between sensor samples the plain and augmented filters (`AttitudeEKF`, `Attitude
 
   $$\dot{\boldsymbol{\omega}} = \mathbf{J}_\text{bus}^{-1}\left(\boldsymbol{\tau} - \boldsymbol{\omega} \times (\mathbf{J}\boldsymbol{\omega} + \textstyle\sum_i \mathbf{a}_i h_i)\right), \qquad \dot h_i = -u_i - J_{r,i}\,\mathbf{a}_i \cdot \dot{\boldsymbol{\omega}},$$
 
-  where $\mathbf{J}$ is the estimator inertia (`inertia`, default the satellite's), $\mathbf{J}_\text{bus}$ is $\mathbf{J}$ without the wheel rotors' spin-axis terms, $h_i$ the simulated (true) wheel momentum, as the augmented filters use (there is no wheel-speed sensor model yet), and $\boldsymbol{\tau}$ the wheel torques and magnetorquer dipoles commanded at the previous control update plus the disturbance torques listed in `disturbance_torques` (`"gravity_gradient"`, `"residual_dipole"`, `"drag"`, `"srp"`, `"thruster"`; default none). The disturbances use the predictor's hardware model and any explicitly supplied fixed magnetic moment. The covariance uses the left-error Jacobian $\mathbf{F}$ at the prior mean, discretized with Van Loan's method from $\mathbf{Q}_c = \operatorname{blkdiag}(\mathbf{0}, \texttt{acceleration\_psd})$, plus the held actuator-noise term $\boldsymbol{\Gamma}\mathbf{Q}_u\boldsymbol{\Gamma}^T$, $\boldsymbol{\Gamma} = \int_0^{\Delta t} e^{\mathbf{F}s}\mathbf{B}\,ds$, with $\mathbf{Q}_u$ from `control_noise` (default each actuator's `noise`).
+  where $\mathbf{J}$ is the estimator inertia (`inertia`, default the satellite's), $\mathbf{J}_\text{bus}$ is $\mathbf{J}$ without the wheel rotors' spin-axis terms, $h_i$ the selected wheel momentum (encoder speed times assumed rotor inertia or explicit ideal momentum), and $\boldsymbol{\tau}$ the wheel torques and magnetorquer dipoles commanded at the previous control update plus the disturbance torques listed in `disturbance_torques` (`"gravity_gradient"`, `"residual_dipole"`, `"drag"`, `"srp"`, `"thruster"`; default none). The disturbances use the predictor's hardware model and any explicitly supplied fixed magnetic moment. The EKF and the MEKFs propagate the covariance with the exact derivative of this RK4 step; the UKFs propagate sigma points over the state. Every filter adds the same process noise: Van Loan's discretization of $\mathbf{Q}_c = \operatorname{blkdiag}(\mathbf{0}, \texttt{acceleration\_psd})$ on the left-error Jacobian $\mathbf{F}$ at the prior mean, plus the held actuator-noise term $\boldsymbol{\Gamma}\mathbf{Q}_u\boldsymbol{\Gamma}^T$ with $\mathbf{Q}_u$ from `control_noise` (default each actuator's `noise`). $\boldsymbol{\Gamma} = \partial\mathbf{x}_{k+1}/\partial\mathbf{u}$ is the exact derivative of the RK4 step of the prior mean with respect to the held commands, through every stage and substep.
 - `"constant_rate"` assumes a constant body rate with white angular acceleration of spectral density `acceleration_psd`, so the nominal state propagates as $\hat{\mathbf{q}}_{k+1} = \operatorname{Exp}(-\hat{\boldsymbol{\omega}}\,\Delta t) \otimes \hat{\mathbf{q}}_k$.
 
 By default the estimator inherits the simulated satellite's inertia. For
@@ -40,7 +40,34 @@ is double-precision machine epsilon. The stored `inertia` and the
 dynamics use that same symmetric tensor. The bus inertia after subtracting
 the wheel rotors' spin-axis terms must also be positive definite.
 
-For `"thruster"`, a change in enabled thrusters at a sensor tick affects the **next** interval. For example, a thruster enabled at 1 s and disabled at 2 s contributes one second of torque to a prediction from 0 to 4 s. The filter predicts up to each change with the previous torque. Only the 4 s reading updates the estimate. The OBC sees the last sampled estimate between ticks.
+An actuator change at a sensor tick affects the **next** interval.
+The filter applies the previous wheel torque, rod dipole and any modeled
+thruster torque up to the change. If a wheel runs for 1 s and is then
+disabled, a prediction from 0 to 2.5 s includes 1 s of acceleration and
+1.5 s of coasting. Disabling it at 2.5 s preserves all 2.5 s of torque.
+Only the reading at 2.5 s corrects that prediction. Between sensor ticks
+the OBC sees the last sampled estimate.
+
+An attitude estimator that needs an orbit can wait for a configured
+navigation estimator's first fix under either missing-input policy.
+With no navigation source, the default policy raises when an orbit is
+required. Independent consumers still check their own inputs.
+
+At the first fix the filter can propagate across a constant command.
+For example, after four missed 0.25 s intervals it predicts once over 1 s
+using the new orbit. A cutoff exactly at the fix preserves the whole burn.
+
+A fix cannot provide the orbit at an earlier maneuver boundary. When
+changing commands prevent replay during the initial wait, the filter
+uses its prior mean and covariance at the fix and immediately corrects
+them with that sample's measurements. It skips the motion during the
+wait and never copies the simulated attitude or rate. Choose a prior
+and covariance that cover the state expected at acquisition, or supply
+an orbit prior for prediction from the start.
+
+Once an attitude estimator has run, losing input history instead leaves
+the estimate unavailable until a reset with a usable prior or fresh
+attitude determination. The first-fix rule cannot clear a numerical fault.
 
 When a predictor requests drag or solar radiation pressure, `simulate()` and `simulate_constellation()` check its environment even if the plant omits the torque. Supply a built-in `NRLMSISE00` or `SMADAtmosphere` for drag and `DE421` for `"srp"`. Compiled predictors cannot call overridden methods on subclasses.
 
@@ -102,6 +129,14 @@ state represents the remaining body torque **after** the selected disturbances.
 The MEKF includes derivatives with respect to these parameters in its transition
 matrix. The UKF and SRUKF use each sigma point's own parameters. The random
 walks add their independent variances at the end of each prediction span.
+
+For dynamics prediction with wheels, `wheel_momentum="measured"` requires
+an enabled [speed sensor](actuators.md) on every wheel. The filter uses
+the sampled momentum as an input. It does not automatically increase its
+covariance to account for encoder errors. When estimating inertia, residual
+dipole or external torque with wheels, choose `wheel_momentum="ideal"`.
+Setup rejects measured inputs for these filters because differencing noisy
+readings would introduce correlated torque errors.
 
 When estimating any of those three quantities, the filter uses the observed
 wheel impulse so a motor at a limit cannot masquerade as an unknown disturbance.
@@ -546,6 +581,16 @@ of solutions. The minimum visible-component check still applies.
 
 
 `AttitudeQUEST` implements the QUEST algorithm (Shuster–Oh): the maximum-likelihood attitude minimizing the weighted Wahba loss $\sum_i w_i \lVert \mathbf{b}_i - A(\mathbf{q})\,\mathbf{r}_i \rVert^2$ with $w_i = 1/\sigma_i^2$, from the eigenvector of the largest eigenvalue of Davenport's 4×4 matrix (Jacobi eigenvalue algorithm). It records the Shuster–Oh covariance $P = \big[\sum_i \sigma_i^{-2} (I - \mathbf{b}_i \mathbf{b}_i^\top)\big]^{-1}$ of the body-frame rotation error, the error `AttitudeMEKF` uses. In a simulation, `weights` holds one weight per ADCS sensor (in sensor-list order) that multiplies that sensor's information $1/\sigma_i^2$. `AttitudeTRIAD` builds orthonormal frames from two direction pairs and maps one onto the other: exact for consistent pairs and cheaper, but it trusts the primary pair completely and the secondary only for the rotation about it. In the loop the most precise direction is the primary, and the Shuster–Oh TRIAD covariance is recorded.
+
+**Angular rate.** QUEST and TRIAD can determine attitude without a gyro.
+For the separate body rate, QUEST, TRIAD and REQUEST use the last enabled
+gyro with three finite, in-range components. A component at either limit
+disqualifies that gyro before calibration or rotation into body axes.
+If none qualifies, `estimated_rate` is NaN and rate-dependent consumers
+follow the missing-input policy. A switch to a Kalman filter keeps its
+configured rate prior and rate covariance. A valid attitude can still transfer.
+REQUEST can continue turning its internal history with the last usable sample
+and its noise covariance. This held rate is unavailable to control.
 
 Both also serve offline as warm starts: `AttitudeQUEST.resolve(bodies, references)` and `AttitudeTRIAD.resolve(b1, b2, r1, r2)` return a scalar-first quaternion that initializes a recursive filter such as `AttitudeMEKF`.
 

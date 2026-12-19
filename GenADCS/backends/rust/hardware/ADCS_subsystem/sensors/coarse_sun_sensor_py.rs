@@ -170,6 +170,10 @@ impl PyCoarseSunSensor {
     fn set_earth_radius(&mut self, x: f64) -> PyResult<()> {
         checked(self.inner.set_earthshine(self.inner.albedo, x))
     }
+    /// Return the bias- and noise-free earthshine term alone, ignoring eclipse.
+    ///
+    /// sun_inertial is the satellite-to-Sun vector and position the satellite position, both GCRF in
+    /// metres; attitude is the scalar-first GCRF-to-body quaternion. Zero when albedo is zero.
     #[pyo3(signature=(sun_inertial, attitude, position))]
     fn earthshine_measurement(
         &self,

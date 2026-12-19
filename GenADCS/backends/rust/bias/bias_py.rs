@@ -67,28 +67,17 @@ fn core_error(error: String) -> PyErr {
     PyValueError::new_err(error)
 }
 
+/// Sensor bias model with an initial value, a linear drift, a bounded random walk and a
+/// scale-factor error. A sensor that owns the model reads (1 + scale_factor_error) times the ideal
+/// value plus the current bias.
+///
+/// Create a bias model; every parameter is a scalar or a vector in sensor output units. bias is the
+/// initial value, std_bias the random-walk diffusion rate per square root of a second, bounds the
+/// (lower, upper) clip limits of the bias and drift_rate the linear drift per second.
+/// scale_factor_error is the fractional gain error and must be greater than -1.
 #[pyclass(name = "Bias", subclass)]
 pub struct PyBias {
     pub(super) inner: CoreBias,
-}
-
-impl PyBias {
-    // Named scalar models have always accepted a vector or matrix in Rust.
-    // Read the state updated by advance(), sharing one bias across its entries.
-    pub(super) fn apply_named(&self, py: Python<'_>, value: &PyAny) -> PyResult<PyObject> {
-        let (values, shape) = array_values(py, value)?;
-        if values.is_empty() {
-            return numpy_array(py, &values, &shape);
-        }
-        let result = if values.len() == self.inner.bias.len() {
-            self.inner.apply(&values)
-        } else {
-            self.inner
-                .broadcast_to(values.len(), "measurement")
-                .and_then(|model| model.apply(&values))
-        };
-        numpy_array(py, &result.map_err(core_error)?, &shape)
-    }
 }
 
 #[pymethods]
@@ -265,12 +254,15 @@ impl PyBias {
         self.inner.is_active()
     }
 
+    /// Return an independent copy of this bias model.
     fn copy(&self) -> Self {
         Self {
             inner: self.inner.copy(),
         }
     }
 
+    /// Return a copy with length components. A one-component model is repeated; any other length
+    /// mismatch raises ValueError, and owner names the sensor in that message.
     #[pyo3(signature = (length, *, owner="sensor"))]
     fn broadcast_to(&self, length: usize, owner: &str) -> PyResult<Self> {
         Ok(Self {
@@ -278,11 +270,15 @@ impl PyBias {
         })
     }
 
+    /// Return the diagonal process noise covariance of the random walk over dt seconds: std_bias
+    /// squared times dt.
     #[pyo3(signature = (dt=1.0))]
     fn process_covariance(&self, py: Python<'_>, dt: f64) -> PyResult<PyObject> {
         matrix_array(py, self.inner.process_covariance(dt).map_err(core_error)?)
     }
 
+    /// Return the diagonal continuous-time process noise power spectral density of the random walk,
+    /// with entries std_bias squared.
     fn process_psd(&self, py: Python<'_>) -> PyResult<PyObject> {
         matrix_array(py, self.inner.process_psd())
     }
@@ -307,6 +303,8 @@ impl PyBias {
         .map_err(core_error)
     }
 
+    /// Advance the bias to the time j2000 in Julian centuries past J2000; the first call only
+    /// stores the time.
     #[pyo3(signature = (j2000, rng=None, seed=0, stream=BIAS_STREAM))]
     fn _update_bias(
         &mut self,
@@ -338,6 +336,8 @@ impl PyBias {
             .map_err(core_error)
     }
 
+    /// Return the current bias: a float for a one-component model, otherwise an array. j2000 is not
+    /// used.
     #[pyo3(name = "get_bias")]
     fn current_bias(&self, py: Python<'_>, j2000: f64) -> PyResult<PyObject> {
         let _ = j2000;
@@ -348,6 +348,8 @@ impl PyBias {
         }
     }
 
+    /// Return the biased measurement (1 + scale_factor_error) times value plus the current bias.
+    /// value is a 1-D vector with one entry per bias component. dt and rng are not used.
     #[pyo3(signature = (value, dt, rng=None))]
     fn apply(
         &self,

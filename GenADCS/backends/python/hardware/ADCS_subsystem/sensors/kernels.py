@@ -1,4 +1,8 @@
-"""Cached Numba measurement kernels for use from sensor wrappers or a solver."""
+"""Cached Numba measurement kernels for use from sensor wrappers or a solver.
+
+Callers supply the standard normal draw for each noisy measurement. The
+sensor wrappers and simulation own the streams and advance them per sample.
+"""
 
 import numpy as np
 from numba import njit
@@ -27,8 +31,6 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
     sun_in_body,
 )
 from GenADCS.backends.python.helpers.math.vector import saturate_vector, skew
-from GenADCS.backends.python.helpers.random.philox import standard_normals
-from GenADCS.backends.python.noise.noise import add_gaussian_noise
 from GenADCS.backends.shared.earth_constants import EARTH_EQUATORIAL_RADIUS_M
 
 
@@ -56,11 +58,9 @@ def vector_measurement(
     if with_bias:
         result = add_bias(result, bias)
     if with_noise:
-        result = (
-            add_gaussian_noise(result, noise_cholesky)
-            if noise_draw is None
-            else result + noise_cholesky @ noise_draw
-        )
+        if noise_draw is None:
+            raise ValueError("Magnetometer/Accelerometer requires noise_draw when noise is enabled")
+        result = result + noise_cholesky @ noise_draw
     return saturate_vector(result, saturation)
 
 
@@ -80,11 +80,9 @@ def rate_measurement(
     if with_bias:
         result = add_bias(result, bias)
     if with_noise:
-        result = (
-            add_gaussian_noise(result, noise_cholesky)
-            if noise_draw is None
-            else result + noise_cholesky @ noise_draw
-        )
+        if noise_draw is None:
+            raise ValueError("Gyroscope requires noise_draw when noise is enabled")
+        result = result + noise_cholesky @ noise_draw
     return saturate_vector(result, saturation)
 
 
@@ -103,21 +101,20 @@ def scalar_sun_measurement(
     with_noise: bool,
     noise_draw: np.ndarray | None = None,
     earthshine: float = 0.0,
+    half_angle: float = 0.5 * np.pi,
 ) -> float:
     """Coarse Sun reading; ``earthshine`` adds before bias, noise and clamping."""
     result = coarse_sun_measurement(
-        sun_inertial, attitude, orientation, misalignment, normal, sensitivity
+        sun_inertial, attitude, orientation, misalignment, normal, sensitivity, half_angle
     )
     if earthshine != 0.0:
         result += earthshine
     if with_bias:
         result += bias
     if with_noise:
-        result += noise_std * (
-            standard_normals(np.uint64(0), 0, 0, 1)[0]
-            if noise_draw is None
-            else noise_draw[0]
-        )
+        if noise_draw is None:
+            raise ValueError("CoarseSunSensor requires noise_draw when noise is enabled")
+        result += noise_std * noise_draw[0]
     return min(max(result, 0.0), saturation)
 
 
@@ -156,13 +153,14 @@ def earthshine_measurement(
     sensitivity: float,
     albedo: float,
     earth_radius: float,
+    half_angle: float = 0.5 * np.pi,
 ) -> float:
     """Earthshine reading of one photodiode: the factor times its cosine to nadir."""
     factor = earthshine_scale(sun_from_earth, position, albedo, earth_radius)
     if factor == 0.0:
         return 0.0
     return factor * coarse_sun_measurement(
-        -position, attitude, orientation, misalignment, normal, sensitivity
+        -position, attitude, orientation, misalignment, normal, sensitivity, half_angle
     )
 
 
@@ -179,6 +177,7 @@ def earthshine_attitude_jacobian(
     earth_radius: float,
     parameter: np.ndarray,
     kind: int,
+    half_angle: float = 0.5 * np.pi,
 ) -> np.ndarray:
     """Attitude Jacobian of :func:`earthshine_measurement`; zero unless facing the Earth.
 
@@ -196,9 +195,18 @@ def earthshine_attitude_jacobian(
         delta = mrp_to_quaternion(parameter)
     else:
         delta = rotation_vector_to_quaternion(parameter)
-    if coarse_sun_measurement(
-        -position, multiply(delta, attitude), orientation, misalignment, normal, sensitivity
-    ) <= 0.0:
+    if (
+        coarse_sun_measurement(
+            -position,
+            multiply(delta, attitude),
+            orientation,
+            misalignment,
+            normal,
+            sensitivity,
+            half_angle,
+        )
+        <= 0.0
+    ):
         return np.zeros(3)
     return factor * coarse_sun_attitude_jacobian(
         -position,
@@ -209,6 +217,7 @@ def earthshine_attitude_jacobian(
         sensitivity,
         parameter,
         kind,
+        half_angle,
     )
 
 
@@ -228,11 +237,11 @@ def fine_direction_measurement(
     if with_bias:
         result = add_bias(result, bias)
     if with_noise:
-        result = (
-            add_gaussian_noise(result, noise_cholesky)
-            if noise_draw is None
-            else result + noise_cholesky @ noise_draw
-        )
+        if noise_draw is None:
+            raise ValueError(
+                "FineSunSensor/FineEarthSensor requires noise_draw when noise is enabled"
+            )
+        result = result + noise_cholesky @ noise_draw
     return result
 
 
@@ -250,11 +259,9 @@ def gnss_measurement(
     if with_bias:
         result = add_bias(result, bias)
     if with_noise:
-        result = (
-            add_gaussian_noise(result, noise_cholesky)
-            if noise_draw is None
-            else result + noise_cholesky @ noise_draw
-        )
+        if noise_draw is None:
+            raise ValueError("GNSS requires noise_draw when noise is enabled")
+        result = result + noise_cholesky @ noise_draw
     return result
 
 
@@ -305,13 +312,11 @@ def star_tracker_measurement(
     with_noise: bool,
     noise_draw: np.ndarray | None = None,
 ) -> np.ndarray:
-    result = normalize_quaternion(
-        multiply(misalignment, multiply(orientation, attitude))
-    )
+    result = normalize_quaternion(multiply(misalignment, multiply(orientation, attitude)))
     if with_noise:
-        noise_quaternion = small_rotation_noise_quaternion_from_cholesky(
-            noise_cholesky, noise_draw
-        )
+        if noise_draw is None:
+            raise ValueError("AutonomousStarTracker requires noise_draw when noise is enabled")
+        noise_quaternion = small_rotation_noise_quaternion_from_cholesky(noise_cholesky, noise_draw)
         result = normalize_quaternion(multiply(noise_quaternion, result))
     return result
 
@@ -320,9 +325,11 @@ def star_tracker_measurement(
 def small_rotation_noise_quaternion_from_cholesky(
     noise_cholesky: np.ndarray, noise_draw: np.ndarray | None = None
 ) -> np.ndarray:
-    eta = noise_cholesky @ (
-        standard_normals(np.uint64(0), 0, 0, 3) if noise_draw is None else noise_draw
-    )
+    if noise_draw is None:
+        raise ValueError(
+            "AutonomousStarTracker rotation noise requires noise_draw when noise is enabled"
+        )
+    eta = noise_cholesky @ noise_draw
     q = np.empty(4)
     q[0] = 1.0
     q[1:4] = 0.5 * eta

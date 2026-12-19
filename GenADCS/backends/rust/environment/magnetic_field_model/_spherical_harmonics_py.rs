@@ -6,6 +6,8 @@ use pyo3::prelude::*;
 
 use super::_spherical_harmonics;
 
+/// Return the Schmidt semi-normalization factors as an array of shape (nmax + 1, nmax + 1) indexed
+/// (n, m).
 #[pyfunction]
 pub(super) fn _schmidt_table(py: Python<'_>, nmax: usize) -> PyResult<PyObject> {
     let table = _spherical_harmonics::schmidt_table(nmax);
@@ -15,6 +17,9 @@ pub(super) fn _schmidt_table(py: Python<'_>, nmax: usize) -> PyResult<PyObject> 
         .into())
 }
 
+/// Read an SHC spherical-harmonic coefficient file that holds degrees nmin to nmax. Return the
+/// epochs of the file and the Gauss coefficient arrays g and h in nT with the Schmidt factors
+/// folded in. g and h have shape (epochs, nmax + 1, nmax + 1) and are indexed (epoch, n, m).
 #[pyfunction]
 pub(super) fn read_shc(py: Python<'_>, path: &str, nmin: usize, nmax: usize) -> PyResult<PyObject> {
     let contents = std::fs::read_to_string(path)
@@ -22,17 +27,16 @@ pub(super) fn read_shc(py: Python<'_>, path: &str, nmin: usize, nmax: usize) -> 
     let coefficients =
         _spherical_harmonics::parse_shc(&contents, nmin, nmax).map_err(PyValueError::new_err)?;
     let side = coefficients.nmax + 1;
-    let mut g = Vec::with_capacity(coefficients.epochs.len());
-    let mut h = Vec::with_capacity(coefficients.epochs.len());
-    for epoch in 0..coefficients.epochs.len() {
-        let start = epoch * side * side;
-        g.push(coefficients.g[start..start + side * side].to_vec());
-        h.push(coefficients.h[start..start + side * side].to_vec());
-    }
+    let shape = (coefficients.epochs.len(), side, side);
     let numpy = py.import("numpy")?;
     let epochs = numpy.call_method1("asarray", (coefficients.epochs,))?;
-    let g = numpy.call_method1("asarray", (g,))?;
-    let h = numpy.call_method1("asarray", (h,))?;
+    // The native table is stored epoch by epoch, each (n, m) table row by row.
+    let g = numpy
+        .call_method1("asarray", (coefficients.g,))?
+        .call_method1("reshape", (shape,))?;
+    let h = numpy
+        .call_method1("asarray", (coefficients.h,))?
+        .call_method1("reshape", (shape,))?;
     Ok((epochs, g, h).into_py(py))
 }
 

@@ -4,6 +4,10 @@ use pyo3::prelude::*;
 
 use super::quantization_noise::QuantizationNoise as NativeQuantizationNoise;
 
+/// Parameters of quantization noise. This is a parameter object: apply raises NotImplementedError.
+///
+/// Create the parameters with the quantization step_size. Raises ValueError when it is negative or
+/// not finite.
 #[pyclass(name = "QuantizationNoise")]
 pub struct QuantizationNoise {
     inner: NativeQuantizationNoise,
