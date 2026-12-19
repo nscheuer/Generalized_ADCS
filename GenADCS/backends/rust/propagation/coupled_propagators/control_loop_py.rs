@@ -41,7 +41,7 @@ use obc_subsystem::state_machine::{
     ADCSBinding, After, And, Completion, EstimatorFailed, EstimatorValid, FDIRTriggered,
     GroundStationElevationAbove, HardwareMaskSpec, HoldFor, InEclipse, InFOV, MissionTimeAfter,
     Mode, ModeBindings, Not, Or, StateMachine, SunAngleAbove, SunAngleBelow, Telecommand,
-    ThresholdTrigger, TimelineEntry, Transition, Trigger,
+    ThresholdTrigger, TimelineEntry, Transition, Trigger, Unavailable,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -686,6 +686,12 @@ fn extract_obc_trigger(trig_obj: &PyAny, masks: &PyAny, eph: &mut GoalEphemeris<
         "Not" => {
             let sub = extract_obc_trigger(trig_obj.getattr("trigger")?, masks, eph)?;
             Ok(Trigger::Not(Not::new(sub).map_err(PyValueError::new_err)?))
+        }
+        "Unavailable" => {
+            let sub = extract_obc_trigger(trig_obj.getattr("trigger")?, masks, eph)?;
+            Ok(Trigger::Unavailable(
+                Unavailable::new(sub).map_err(PyValueError::new_err)?,
+            ))
         }
         "RateBelow" => Ok(Trigger::RateBelow(
             ThresholdTrigger::new(trig_obj.getattr("threshold")?.extract()?, "RateBelow")

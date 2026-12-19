@@ -66,6 +66,7 @@ from .OBC_subsystem import (
     MissionTimeAfter as MissionTimeAfter,
     Mode as Mode,
     Not as Not,
+    Unavailable as Unavailable,
     OBCSubsystem as OBCSubsystem,
     Or as Or,
     RateAbove as RateAbove,

@@ -48,12 +48,10 @@ obc::ModeBindings parse_bindings(const py::object &obj) {
     } else if (py::isinstance<py::tuple>(val)) {
       py::tuple tup = val.cast<py::tuple>();
       if (tup.size() != 2) {
-        throw std::invalid_argument(
-            "adcs tuple binding must be (mode_name, Goal)");
+        throw std::invalid_argument("adcs tuple binding must be (mode_name, Goal)");
       }
-      b.adcs = std::make_pair(
-          tup[0].cast<std::string>(),
-          tup[1].cast<std::shared_ptr<goals::Goal>>());
+      b.adcs =
+          std::make_pair(tup[0].cast<std::string>(), tup[1].cast<std::shared_ptr<goals::Goal>>());
     } else if (!val.is_none()) {
       throw std::invalid_argument("unsupported adcs binding");
     }
@@ -70,8 +68,7 @@ obc::ModeBindings parse_bindings(const py::object &obj) {
 // A Python schedule stays editable until simulation preparation. The
 // propagators read it once and build their own native timeline for the run.
 py::object command_timeline(const py::object &entries) {
-  return py::module_::import("GenADCS.backends.shared.mission")
-      .attr("command_timeline")(entries);
+  return py::module_::import("GenADCS.backends.shared.mission").attr("command_timeline")(entries);
 }
 
 struct BoundStateMachine {
@@ -79,8 +76,7 @@ struct BoundStateMachine {
   py::object timeline;
 
   BoundStateMachine(std::string initial, std::vector<obc::Mode> modes,
-                    std::vector<obc::Transition> transitions,
-                    const py::object &entries)
+                    std::vector<obc::Transition> transitions, const py::object &entries)
       : definition(std::move(initial), std::move(modes), std::move(transitions)),
         timeline(command_timeline(entries)) {}
 };
@@ -121,8 +117,7 @@ PYBIND11_MODULE(_obc_subsystem, module) {
            "that is unique in its FDIR. target_mode names the mode entered when the monitor trips; "
            "None selects the FDIR safe_mode.")
       .def_property_readonly("max_rate", &obc::AngularRateMonitor::max_rate)
-      .def_property_readonly("target_mode",
-                             &obc::AngularRateMonitor::target_mode);
+      .def_property_readonly("target_mode", &obc::AngularRateMonitor::target_mode);
 
   py::class_<obc::WheelSaturationMonitor, obc::FDIRMonitor,
              std::shared_ptr<obc::WheelSaturationMonitor>>(
@@ -169,8 +164,7 @@ PYBIND11_MODULE(_obc_subsystem, module) {
            "nonempty name that is unique in its FDIR. target_mode names the mode entered when the "
            "monitor trips; None selects the FDIR safe_mode.")
       .def_property_readonly("max_trace", &obc::CovarianceMonitor::max_trace)
-      .def_property_readonly("target_mode",
-                             &obc::CovarianceMonitor::target_mode);
+      .def_property_readonly("target_mode", &obc::CovarianceMonitor::target_mode);
 
   py::class_<obc::FDIR, std::shared_ptr<obc::FDIR>>(
       module, "FDIR",
@@ -235,10 +229,11 @@ PYBIND11_MODULE(_obc_subsystem, module) {
           "mappings from a device key to True or False that enable or disable hardware on arrival.")
       .def_property_readonly("command", &obc::Telecommand::command)
       .def_property_readonly("goal", &obc::Telecommand::goal)
-      .def_property_readonly("sensors", [](const obc::Telecommand &self) {
-        return py::module_::import("GenADCS.backends.shared.mission")
-            .attr("freeze_mask")(self.sensors());
-      })
+      .def_property_readonly("sensors",
+                             [](const obc::Telecommand &self) {
+                               return py::module_::import("GenADCS.backends.shared.mission")
+                                   .attr("freeze_mask")(self.sensors());
+                             })
       .def_property_readonly("actuators", [](const obc::Telecommand &self) {
         return py::module_::import("GenADCS.backends.shared.mission")
             .attr("freeze_mask")(self.actuators());
@@ -247,8 +242,7 @@ PYBIND11_MODULE(_obc_subsystem, module) {
   py::class_<obc::InFOV, obc::Trigger, std::shared_ptr<obc::InFOV>>(
       module, "InFOV",
       "Latitude and longitude are in degrees. alt_km is height above the WGS84 ellipsoid in km.")
-      .def(py::init<double, double, double, double, bool,
-                    std::shared_ptr<goals::Goal>>(),
+      .def(py::init<double, double, double, double, bool, std::shared_ptr<goals::Goal>>(),
            py::arg("lat"), py::arg("lon"), py::arg("alt_km") = 0.0,
            py::arg("max_off_nadir_deg") = 45.0, py::arg("negate") = false,
            py::arg("goal") = nullptr,
@@ -260,8 +254,8 @@ PYBIND11_MODULE(_obc_subsystem, module) {
            "CoordinateGoal for the target.")
       .def(py::init([](double lat, double lon, double alt, double max_off_nadir_deg, bool negate,
                        std::shared_ptr<goals::Goal> goal) {
-             return obc::InFOV(lat, lon, omni::hardware::renamed_alt(alt),
-                               max_off_nadir_deg, negate, std::move(goal));
+             return obc::InFOV(lat, lon, omni::hardware::renamed_alt(alt), max_off_nadir_deg,
+                               negate, std::move(goal));
            }),
            py::arg("lat"), py::arg("lon"), py::kw_only(), py::arg("alt"),
            py::arg("max_off_nadir_deg") = 45.0, py::arg("negate") = false,
@@ -272,8 +266,7 @@ PYBIND11_MODULE(_obc_subsystem, module) {
       .def_property_readonly("lat", &obc::InFOV::lat)
       .def_property_readonly("lon", &obc::InFOV::lon)
       .def_property_readonly("alt_km", &obc::InFOV::alt_km)
-      .def_property_readonly("max_off_nadir_deg",
-                             &obc::InFOV::max_off_nadir_deg)
+      .def_property_readonly("max_off_nadir_deg", &obc::InFOV::max_off_nadir_deg)
       .def_property_readonly("negate", &obc::InFOV::negate)
       .def_property_readonly("goal", &obc::InFOV::goal);
 
@@ -328,6 +321,13 @@ PYBIND11_MODULE(_obc_subsystem, module) {
            "FDIRTriggered cannot be negated.")
       .def_property_readonly("trigger", &obc::Not::trigger)
       .def("__invert__", &obc::Not::trigger);
+
+  py::class_<obc::Unavailable, obc::Trigger, std::shared_ptr<obc::Unavailable>>(
+      module, "Unavailable",
+      "Trigger that holds only when the enclosed condition has no definite result on this tick.")
+      .def(py::init<std::shared_ptr<obc::Trigger>>(), py::arg("trigger"),
+           "Wrap a condition to handle unavailable inputs explicitly in a transition.")
+      .def_property_readonly("trigger", &obc::Unavailable::trigger);
 
   py::class_<obc::RateBelow, obc::Trigger, std::shared_ptr<obc::RateBelow>>(
       module, "RateBelow",
@@ -441,10 +441,8 @@ PYBIND11_MODULE(_obc_subsystem, module) {
       .def_property_readonly("lat", &obc::GroundStationElevationAbove::lat)
       .def_property_readonly("lon", &obc::GroundStationElevationAbove::lon)
       .def_property_readonly("alt_km", &obc::GroundStationElevationAbove::alt_km)
-      .def_property_readonly("min_el_deg",
-                             &obc::GroundStationElevationAbove::min_el_deg)
-      .def_property_readonly("negate",
-                             &obc::GroundStationElevationAbove::negate);
+      .def_property_readonly("min_el_deg", &obc::GroundStationElevationAbove::min_el_deg)
+      .def_property_readonly("negate", &obc::GroundStationElevationAbove::negate);
 
   py::class_<obc::SunAngleBelow, obc::Trigger, std::shared_ptr<obc::SunAngleBelow>>(
       module, "SunAngleBelow",
@@ -486,8 +484,7 @@ PYBIND11_MODULE(_obc_subsystem, module) {
            "Create the trigger with alt_m in m (finite and nonnegative).")
       .def_property_readonly("alt_m", &obc::AltitudeAbove::alt_m);
 
-  py::class_<obc::WheelSaturationBelow, obc::Trigger,
-             std::shared_ptr<obc::WheelSaturationBelow>>(
+  py::class_<obc::WheelSaturationBelow, obc::Trigger, std::shared_ptr<obc::WheelSaturationBelow>>(
       module, "WheelSaturationBelow",
       "Trigger that holds while the largest ratio of wheel momentum magnitude to wheel momentum "
       "limit is below fraction.")
@@ -495,8 +492,7 @@ PYBIND11_MODULE(_obc_subsystem, module) {
            "Create the trigger with fraction as a ratio (finite and nonnegative).")
       .def_property_readonly("fraction", &obc::WheelSaturationBelow::fraction);
 
-  py::class_<obc::WheelSaturationAbove, obc::Trigger,
-             std::shared_ptr<obc::WheelSaturationAbove>>(
+  py::class_<obc::WheelSaturationAbove, obc::Trigger, std::shared_ptr<obc::WheelSaturationAbove>>(
       module, "WheelSaturationAbove",
       "Trigger that holds while the largest ratio of wheel momentum magnitude to wheel momentum "
       "limit is above fraction.")
@@ -541,13 +537,10 @@ PYBIND11_MODULE(_obc_subsystem, module) {
   py::class_<obc::Mode>(module, "Mode",
                         "Operating mode of the OBC state machine, optionally with nested submodes.")
       .def(py::init([](std::string name, std::vector<obc::Mode> submodes,
-                       std::optional<std::string> initial_submode,
-                       std::optional<double> duration,
-                       std::optional<std::string> auto_target,
-                       const py::object &bindings) {
-             return obc::Mode(std::move(name), std::move(submodes),
-                              std::move(initial_submode), duration,
-                              std::move(auto_target), parse_bindings(bindings));
+                       std::optional<std::string> initial_submode, std::optional<double> duration,
+                       std::optional<std::string> auto_target, const py::object &bindings) {
+             return obc::Mode(std::move(name), std::move(submodes), std::move(initial_submode),
+                              duration, std::move(auto_target), parse_bindings(bindings));
            }),
            py::arg("name"), py::arg("submodes") = std::vector<obc::Mode>{},
            py::arg("initial_submode") = std::nullopt, py::arg("duration") = std::nullopt,
@@ -558,9 +551,8 @@ PYBIND11_MODULE(_obc_subsystem, module) {
            "maps adcs to an ADCS mode name, a Goal or a pair of both, and sensors and actuators to "
            "hardware masks.")
       .def_readonly("name", &obc::Mode::name)
-      .def_property_readonly("submodes", [](const obc::Mode &self) {
-        return py::tuple(py::cast(self.submodes));
-      })
+      .def_property_readonly(
+          "submodes", [](const obc::Mode &self) { return py::tuple(py::cast(self.submodes)); })
       .def_readonly("initial_submode", &obc::Mode::initial_submode)
       .def_readonly("duration", &obc::Mode::duration)
       .def_readonly("auto_target", &obc::Mode::auto_target)
@@ -575,8 +567,7 @@ PYBIND11_MODULE(_obc_subsystem, module) {
         if (m.bindings.actuators.has_value()) {
           d["actuators"] = py::cast(*m.bindings.actuators);
         }
-        return py::module_::import("GenADCS.backends.shared.mission")
-            .attr("freeze_mapping")(d);
+        return py::module_::import("GenADCS.backends.shared.mission").attr("freeze_mapping")(d);
       });
 
   py::class_<obc::Transition>(

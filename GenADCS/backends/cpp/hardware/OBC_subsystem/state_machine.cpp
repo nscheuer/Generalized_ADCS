@@ -85,6 +85,10 @@ Not::Not(std::shared_ptr<Trigger> trigger) : trigger_(std::move(trigger)) {
   check_condition_trigger(trigger_);
 }
 
+Unavailable::Unavailable(std::shared_ptr<Trigger> trigger) : trigger_(std::move(trigger)) {
+  check_condition_trigger(trigger_);
+}
+
 ThresholdTrigger::ThresholdTrigger(double threshold, const char *name)
     : threshold_(threshold) {
   if (!std::isfinite(threshold_) || threshold_ < 0.0) {

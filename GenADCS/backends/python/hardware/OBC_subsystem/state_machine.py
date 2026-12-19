@@ -95,6 +95,16 @@ class Not(Trigger):
 
 
 @dataclass(frozen=True, slots=True)
+class Unavailable(Trigger):
+    """True only when the enclosed condition cannot yet be decided."""
+
+    trigger: Trigger
+
+    def __post_init__(self) -> None:
+        _check_condition_trigger(self.trigger)
+
+
+@dataclass(frozen=True, slots=True)
 class Telecommand(Trigger):
     """Transition when the named telecommand arrives, optionally overriding ADCS goal or hardware."""
 

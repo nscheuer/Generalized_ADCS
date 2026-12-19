@@ -574,6 +574,10 @@ std::shared_ptr<hardware::obc::Trigger> extract_obc_trigger(const py::handle &ob
       items.push_back(extract_obc_trigger(sub, masks));
     return std::make_shared<hardware::obc::Or>(std::move(items));
   }
+  if (tname == "Unavailable") {
+    return std::make_shared<hardware::obc::Unavailable>(
+        extract_obc_trigger(obj.attr("trigger"), masks));
+  }
   if (tname == "Not") {
     return std::make_shared<hardware::obc::Not>(extract_obc_trigger(obj.attr("trigger"), masks));
   }
