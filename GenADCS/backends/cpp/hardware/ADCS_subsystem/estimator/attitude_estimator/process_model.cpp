@@ -469,15 +469,11 @@ M6 acceleration_noise(const V4 &q, const V3 &w, const Eigen::Matrix3d &accelerat
 
 M6 discrete_noise(const V4 &q, const V3 &w, const Eigen::Matrix3d &acceleration_psd,
                   const ProcessModel &model, const ProcessInputs &inputs, double dt) {
-  const auto [f, b] = error_jacobians(q, w, model, inputs);
-  Eigen::MatrixXd qc = Eigen::MatrixXd::Zero(6, 6);
-  qc.bottomRightCorner<3, 3>() = acceleration_psd;
-  M6 qd = omni::math::van_loan_discretize(f, qc, dt).second;
-  if (model.control_variance.size() > 0) {
-    qd += omni::math::zero_order_hold_noise(
-        f, b, model.control_variance.asDiagonal().toDenseMatrix(), dt);
+  const M6 qd = acceleration_noise(q, w, acceleration_psd, model, inputs, dt);
+  if (!(model.control_variance.array() > 0.0).any()) {
+    return qd;
   }
-  return qd;
+  return qd + held_command_noise(error_transition(q, w, model, inputs, dt).gamma, model);
 }
 
 Eigen::MatrixXd held_command_noise(const Eigen::MatrixXd &gamma, const ProcessModel &model) {

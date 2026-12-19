@@ -1,5 +1,10 @@
+#include "attitude_batched_ukf.hpp"
 #include "attitude_ekf.hpp"
+#include "attitude_sequential_srukf.hpp"
+#include "attitude_sequential_ukf.hpp"
 #include "augmented_attitude_mekf.hpp"
+#include "augmented_attitude_srukf.hpp"
+#include "augmented_attitude_ukf.hpp"
 #include "augmented_inputs_py.hpp"
 #include "skipped_updates_py.hpp"
 #include <cmath>
@@ -374,7 +379,9 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
   // Phi, Gamma, parameter columns) of error_transition; "ekf_transition" ->
   // (q+, w+, F, Gamma) of AttitudeEKF::dynamics_transition; "predict_mekf",
   // "predict_ekf", "predict_augmented" -> (q+, w+, P+) of the filters'
-  // dynamics predictions with covariance p.
+  // dynamics predictions with covariance p; "predict_ukf", "predict_srukf",
+  // "predict_batched_ukf", "predict_augmented_ukf", "predict_augmented_srukf"
+  // -> the same of the unscented filters (default alpha, beta, kappa).
   m.def(
       "process_jacobians",
       [](const std::string &kind, unsigned flags, const Eigen::Matrix3d &inertia,
@@ -430,6 +437,34 @@ void bind_estimator_augmented_mekf(py::module_ &m) {
           const Eigen::MatrixXd next =
               linear.transition * *p * linear.transition.transpose() + linear.noise;
           return py::make_tuple(linear.quaternion, linear.rate, 0.5 * (next + next.transpose()));
+        }
+        const State prior{q, w, *p};
+        if (kind == "predict_ukf") {
+          const State s = AttitudeSequentialUKF::predict_dynamics(prior, psd, dt, local, interval);
+          return py::make_tuple(s.quaternion, s.rate, s.covariance);
+        }
+        if (kind == "predict_srukf") {
+          const State s =
+              AttitudeSequentialSRUKF::predict_dynamics(prior, psd, dt, local, interval);
+          return py::make_tuple(s.quaternion, s.rate, s.covariance);
+        }
+        if (kind == "predict_batched_ukf") {
+          const State s = AttitudeBatchedUKF::predict_dynamics(prior, psd, dt, local, interval);
+          return py::make_tuple(s.quaternion, s.rate, s.covariance);
+        }
+        const Eigen::VectorXd walk = aug_psd.value_or(Eigen::VectorXd::Zero(state.size()));
+        const Eigen::Vector3d zero = Eigen::Vector3d::Zero();
+        if (kind == "predict_augmented_ukf") {
+          const AugmentedState s = AugmentedAttitudeUKF::predict_augmented_ukf(
+              q, w, state, *p, psd, walk, meta, inertia, zero, zero, zero, dt, 1.0, 2.0,
+              std::nullopt, &augmented);
+          return py::make_tuple(s.quaternion, s.rate, s.covariance);
+        }
+        if (kind == "predict_augmented_srukf") {
+          const AugmentedState s = AugmentedAttitudeSRUKF::predict_augmented_srukf(
+              q, w, state, *p, psd, walk, meta, inertia, zero, zero, zero, dt, 1.0, 2.0,
+              std::nullopt, &augmented);
+          return py::make_tuple(s.quaternion, s.rate, s.covariance);
         }
         throw std::invalid_argument("unknown kind");
       },
