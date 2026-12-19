@@ -18,6 +18,7 @@ from GenADCS import (
     InternalState,
     KeplerianOrbitalPropagator,
     NRLMSISE00,
+    OnboardInputs,
     OrbitalSolver,
     OrbitalState,
     RK4AttitudePropagator,
@@ -284,6 +285,7 @@ def test_e2e_standalone_controller_goal_allocator_and_disabled_actuator() -> Non
             solver,
             backend=backend,
             resultsformat=fmt,
+            onboard_inputs=OnboardInputs(angular_rate="ideal", wheel_momentum="ideal"),
         )
         for backend in BACKENDS
     }
@@ -363,6 +365,7 @@ def test_e2e_sensors_and_estimator() -> None:
             backend=backend,
             resultsformat=fmt,
             seed=42,
+            onboard_inputs=OnboardInputs(orbit="ideal"),
         )
         for backend in BACKENDS
     }
@@ -470,6 +473,9 @@ def test_e2e_state_machine_and_obc() -> None:
             solver,
             backend=backend,
             resultsformat=fmt,
+            onboard_inputs=OnboardInputs(
+                attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+            ),
         )
         for backend in BACKENDS
     }

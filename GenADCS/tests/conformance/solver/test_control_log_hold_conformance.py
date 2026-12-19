@@ -6,6 +6,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
+
 
 DT = 0.25
 ADCS_N = 4
@@ -105,7 +107,16 @@ def test_logs_hold_between_adcs_ticks(
         **{name: True for name in HELD_FIELDS},
     )
     samples = solver_backend.simulate(
-        sat, env, dyn, state, solver, resultsformat=fmt, seed=0
+        sat,
+        env,
+        dyn,
+        state,
+        solver,
+        resultsformat=fmt,
+        seed=0,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
     ).satellites["sat_000"]
     t = np.asarray(samples.times_s)
     np.testing.assert_allclose(t, np.arange(17) * DT, rtol=0, atol=1e-12)
