@@ -26,6 +26,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from GenADCS import OnboardInputs
 from GenADCS import (
     ADCSSubsystem,
     AttitudeState,
@@ -105,6 +106,9 @@ def _run(backend: str, adcs: ADCSSubsystem, tf: float, dt: float, **record: bool
         backend=backend,
         resultsformat=ResultsFormat(
             N=1, satellite_rate=True, satellite_wheel_momenta=bool(wheels), **record
+        ),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
         ),
     ).satellites["sat_000"]
 

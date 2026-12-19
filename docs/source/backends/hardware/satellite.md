@@ -40,10 +40,17 @@ For those runs, both methods raise `NotStoredError`.
 
 `model_satellite` sets the default for controllers, attitude estimators and the orbit filter. Pass `estimator_models` as a mapping or an iterable of `(estimator, model)` pairs to override it for individual estimators. Use the actual estimator object from `satellite.adcs.estimator` or an ADCS mode. A `None` override selects the plant, with its true sensor misalignment and bias. When a mode changes the active estimator, its measurement model, nominal inertia and actuator axes switch with it.
 
+Hardware parameters and live readings are independent. The following example
+assumes an attitude estimator, a known orbit and ideal wheel readings. See
+{doc}`Onboard inputs <obc_subsystem>` for estimator-free operation.
+
 ```python
+from GenADCS import OnboardInputs
+
 result = simulate(
     satellite, environment, dynamics, state, solver,
     model_satellite=model,  # the controllers and every other estimator
+    onboard_inputs=OnboardInputs(orbit="ideal", wheel_momentum="ideal"),
     estimator_models={safe_mode.estimator: coarse_model, fine_mode.estimator: None},
 )
 ```
@@ -84,10 +91,15 @@ To study a 10% total inertia error in the Python backend, copy the plant and cha
 
 ```python
 import copy
+from GenADCS import OnboardInputs
 
 model = copy.deepcopy(satellite)
 model.geometry.inertia = 1.1 * satellite.geometry.inertia
-result = simulate(satellite, environment, dynamics, state, solver, model_satellite=model)
+result = simulate(
+    satellite, environment, dynamics, state, solver,
+    model_satellite=model,
+    onboard_inputs=OnboardInputs(orbit="ideal", wheel_momentum="ideal"),
+)
 ```
 
 ## API Reference

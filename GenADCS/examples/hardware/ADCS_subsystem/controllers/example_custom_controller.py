@@ -15,6 +15,7 @@ from GenADCS import (
     CustomController,
     DynamicsConfig,
     Environment,
+    OnboardInputs,
     OrbitalState,
     ReactionWheel,
     ResultsFormat,
@@ -70,6 +71,9 @@ def main():
         CoupledSolver(CoupledRK4Propagator(dt=0.05), tf=8.0, progress=False),
         backend="Python",
         resultsformat=ResultsFormat(commanded_wheel_torque=True),
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
     )
     run = result.satellites["sat_000"]
     rate = run.satellite_rate[:, 2]
