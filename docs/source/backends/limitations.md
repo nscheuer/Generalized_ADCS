@@ -22,10 +22,10 @@ it. Assigning a custom estimator directly to a mode raises `NotImplementedError`
 Saved runs omit callback code. Use `result.to_inputs()`, reattach the original
 controller or estimator, then pass the rebuilt arguments to `simulate()`.
 
-Pass `onboard_inputs=OnboardInputs()` explicitly to require onboard estimates.
-Under the legacy defaults, omitting `onboard_inputs` lets a controller without
-an estimator receive the simulated true attitude and rate. Check the input
-policy when comparing an older run with a new one.
+Controllers request attitude and rate estimates by default. To supply
+simulated truth, explicitly select `"ideal"` for each signal in
+[`OnboardInputs`](hardware/obc_subsystem.md). Replay uses the recorded
+selections and requires run configuration version 4.
 
 (solver-backend-support)=
 ### Choosing an execution path

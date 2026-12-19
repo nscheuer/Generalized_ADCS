@@ -21,26 +21,21 @@ import warnings
 from dataclasses import asdict, fields
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
-from collections.abc import Mapping
 
 from GenADCS.backends.shared.backend_names import normalize_backend
 from GenADCS.backends.shared.onboard_inputs import (
     DEFAULT_INPUTS,
-    LEGACY_INPUTS,
     OnboardInputs,
 )
 
-from . import codecs, satellite_codec
+from . import codecs, estimator_models, satellite_codec
 from .codecs import NotStoredError
 
 __all__ = ["ConfigurationWarning", "NotStoredError", "inputs", "records_configuration", "rerun"]
 
-# A v1 reader must reject a run with a separate hardware model. Otherwise it
-# would silently substitute the plant while replaying it.
-VERSION = 1
-MODEL_VERSION = 2
-# Readers without onboard input policies must refuse to replay them.
-INPUTS_VERSION = 3
+# Every run records its state sources and per-filter hardware assignments.
+# This version is independent of the HDF5 container and satellite formats.
+VERSION = 4
 PARTS = ("environment", "dynamics", "states", "solver", "resultsformat")
 
 
@@ -94,16 +89,11 @@ def encode_run(
     seed=0,
     constellation=False,
     one_satellite=True,
-    model_is_satellite=False,
 ) -> dict:
-    """Return the run part of the configuration for one ``simulate`` argument set.
-
-    ``model_is_satellite`` records a call with ``model_satellite=satellite``.
-    """
+    """Encode the shared run inputs before attaching the onboard setup."""
     backend = normalize_backend(backend)
     block = _header(backend, object_backend(environment, backend), constellation, seed)
     block["one_satellite"] = bool(one_satellite)
-    block["model_is_satellite"] = bool(model_is_satellite)
     block["explicit_dipoles"] = True
     block["environment"] = codecs.encode_environment(environment)
     block["dynamics"] = [codecs.encode_dynamics(d, environment) for d in _as_list(dynamics)]
@@ -125,116 +115,13 @@ def check(configuration: Any) -> dict:
     if not isinstance(configuration, dict):
         raise ValueError("this result holds no run configuration: it was not made by simulate(), "
                          "or its file was saved without one")
-    if configuration.get("version") not in (VERSION, MODEL_VERSION, INPUTS_VERSION):
+    version = configuration.get("version")
+    if type(version) is not int or version != VERSION:
         raise ValueError(
-            f"Unsupported run configuration version {configuration.get('version')!r}; "
-            f"this GenADCS reads versions {VERSION}, {MODEL_VERSION} and {INPUTS_VERSION}"
+            f"Unsupported run configuration version {version!r}. "
+            f"This GenADCS reads version {VERSION}."
         )
-    if configuration["version"] != INPUTS_VERSION and (
-        "onboard_inputs" in configuration or "has_model_block" in configuration
-    ):
-        raise NotStoredError("source selection does not match the saved run version")
     return configuration
-
-
-def _encode_models(models, plants, backend: str):
-    """Preserve broadcasts, uncalibrated members and explicit references to the plant."""
-    plants = _as_list(plants)
-    indices = {id(plant): i for i, plant in enumerate(plants)}
-
-    def encode(model, member=None):
-        if model is None:
-            return None
-        # A repeated plant becomes one object per member on replay. Preserve
-        # each own-plant reference, including inside a fixed dipole model.
-        if member is not None and member < len(plants) and model is plants[member]:
-            return {"plant_index": member}
-        if id(model) in indices:
-            return {"plant_index": indices[id(model)]}
-        dipole = getattr(model, "model_residual_dipole", None)
-        if dipole is not None:
-            from GenADCS.backends.shared.montecarlo_model import with_model_dipole
-
-            design = model.design_satellite
-            return {
-                "design_satellite": encode(design, member),
-                "model_residual_dipole": with_model_dipole(design, dipole).model_residual_dipole,
-            }
-        try:
-            return satellite_codec.encode_satellite(model, backend)
-        except NotStoredError as exc:
-            raise NotStoredError(f"cannot save model satellite: {exc}") from exc
-
-    if isinstance(models, (list, tuple)):
-        return [encode(model, i) for i, model in enumerate(models)]
-    return encode(models)
-
-
-def _restore_models(configuration, satellites, target, common) -> None:
-    """Add the original model argument to the rebuilt call, including legacy calibration."""
-    fleet = configuration["constellation"]
-    name = "model_satellites" if fleet else "model_satellite"
-    if configuration["version"] == VERSION:
-        # Before the flag existed, a run always knew its plant's sensor calibration.
-        if configuration.get("model_is_satellite", True):
-            common[name] = satellites[0] if len(satellites) == 1 else satellites
-        return
-
-    def decode(entry):
-        if not isinstance(entry, dict):
-            raise NotStoredError("invalid model satellite configuration")
-        if "design_satellite" in entry:
-            from GenADCS.backends.shared.montecarlo_model import with_model_dipole
-
-            design = decode(entry["design_satellite"])
-            return with_model_dipole(design, entry.get("model_residual_dipole"))
-        if "plant_index" in entry:
-            index = entry["plant_index"]
-            if type(index) is not int or not 0 <= index < len(satellites):
-                raise NotStoredError("invalid model satellite reference")
-            return satellites[index]
-        return satellite_codec.decode_satellite(entry, target, default_backend=target)
-
-    if configuration["version"] == INPUTS_VERSION:
-        # Early v3 snapshots only stored this key when a model was present.
-        expected = configuration.get("has_model_block", name in configuration)
-        if expected is not (name in configuration):
-            raise NotStoredError("inconsistent model satellite configuration")
-        if not expected:
-            return
-    models = configuration.get(name)
-    if fleet and isinstance(models, list):
-        if len(models) != len(configuration["states"]):
-            raise NotStoredError("missing model satellite entries for the constellation")
-        common[name] = [None if entry is None else decode(entry) for entry in models]
-    else:
-        common[name] = decode(models)
-
-
-def _restore_legacy_dipoles(satellites, dynamics, count, fleet, common):
-    """Old fixed predictors inherited the recorded dynamics, even with a separate model."""
-    from ...montecarlo_model import _hardware, _predicts_dipole, with_model_dipole
-
-    key = "model_satellites" if fleet else "model_satellite"
-    models = common.get(key)
-    models = list(models) if isinstance(models, list) else [models] * count
-    restored = False
-    for i in range(count):
-        sat = satellites[0 if len(satellites) == 1 else i]
-        model = models[i]
-        if hasattr(model, "model_residual_dipole") or not _predicts_dipole(sat):
-            continue
-        if model is None:
-            model = _hardware(sat, calibrated=False)
-        models[i] = with_model_dipole(model, dynamics[0 if len(dynamics) == 1 else i])
-        restored = True
-    if restored:
-        warnings.warn(
-            "Replaying legacy residual_dipole prediction with the saved dynamics moment.",
-            ConfigurationWarning,
-            stacklevel=3,
-        )
-        common[key] = models if fleet else models[0]
 
 
 def _restore_onboard_inputs(configuration):
@@ -266,6 +153,14 @@ def inputs(result, backend: str | None = None) -> dict:
             "this result does not hold its whole configuration: "
             + configuration.get("reason", f"{missing} are missing")
         )
+    # A mixed or damaged record must never revert a calibrated filter to plant hardware.
+    if (
+        "estimator_models" not in configuration
+        or configuration.get("explicit_dipoles") is not True
+        or configuration.keys()
+        & {"model_satellite", "model_satellites", "model_is_satellite", "has_model_block"}
+    ):
+        raise NotStoredError("missing or conflicting estimator model configuration")
     if backend is None:
         run_backend = normalize_backend(configuration["backend"])
         target = normalize_backend(configuration.get("object_backend", run_backend))
@@ -285,24 +180,30 @@ def inputs(result, backend: str | None = None) -> dict:
     from ..simulationresult import key_index
 
     blocks = [result.satellites[key].satellite_config for key in sorted(result.satellites, key=key_index)]
+    if (
+        type(configuration.get("one_satellite")) is not bool
+        or type(configuration.get("constellation")) is not bool
+        or len(blocks) != len(states)
+        or not states
+        or (not configuration["constellation"] and len(states) != 1)
+        or len(dynamics) not in (1, len(states))
+    ):
+        raise NotStoredError("invalid estimator model fleet configuration")
     if configuration.get("one_satellite", False):
         blocks = blocks[:1]
     satellites = [satellite_codec.decode_satellite(block, target, default_backend=target) for block in blocks]
     common = {"environment": environment, "solver": solver, "backend": run_backend,
               "resultsformat": codecs.decode_resultsformat(configuration["resultsformat"]),
               "seed": int(configuration["seed"])}
-    if configuration["version"] == INPUTS_VERSION:
-        common["onboard_inputs"] = _restore_onboard_inputs(configuration)
-    else:
-        # Preserve the pre-policy sources on rerun and simulate(**to_inputs()).
-        common["onboard_inputs"] = LEGACY_INPUTS
-    _restore_models(configuration, satellites, target, common)
-    if not configuration["constellation"] and configuration.get("model_is_satellite", False):
-        common["model_satellite"] = satellites[0]
-    if not configuration.get("explicit_dipoles", False):
-        _restore_legacy_dipoles(
-            satellites, dynamics, len(states), configuration["constellation"], common
-        )
+    common["onboard_inputs"] = _restore_onboard_inputs(configuration)
+    estimator_models.restore(
+        configuration["estimator_models"],
+        satellites,
+        target,
+        configuration["constellation"],
+        len(states),
+        common,
+    )
     if not configuration["constellation"]:
         return {"satellite": satellites[0], "dynamics": dynamics[0], "state": states[0], **common}
     return {
@@ -387,31 +288,22 @@ def _snapshot(arguments: dict, constellation: bool) -> tuple[dict | None, list |
     policy = arguments.get("onboard_inputs")
     if policy is None:
         policy = DEFAULT_INPUTS
-    if policy is not LEGACY_INPUTS:
-        # Only serialize here. Each entry point validates the selection
-        # against its normalized members after checking backend and seed.
-        if isinstance(policy, OnboardInputs):
-            header["onboard_inputs"] = asdict(policy)
-        elif (
-            constellation
-            and isinstance(policy, (tuple, list))
-            and all(isinstance(item, OnboardInputs) for item in policy)
-        ):
-            header["onboard_inputs"] = [asdict(item) for item in policy]
-        else:
-            return None, None
-        header["version"] = INPUTS_VERSION
+    # Only serialize here. The entry point validates each member's selection.
+    if isinstance(policy, OnboardInputs):
+        header["onboard_inputs"] = asdict(policy)
+    elif (
+        constellation
+        and isinstance(policy, (tuple, list))
+        and all(isinstance(item, OnboardInputs) for item in policy)
+    ):
+        header["onboard_inputs"] = [asdict(item) for item in policy]
+    else:
+        return None, None
     try:
-        # Do not consume a one-shot iterator of per-estimator overrides.
         overrides = arguments.get("estimator_models")
-        empty = isinstance(overrides, (Mapping, list, tuple)) and not overrides
-        if constellation and isinstance(overrides, (list, tuple)):
-            empty = all(
-                item is None or (isinstance(item, (Mapping, list, tuple)) and not item)
-                for item in overrides
-            )
-        if overrides is not None and not empty:
-            return not_rerunnable(header, "per-estimator model satellites were not stored"), blocks
+        # Public entry points materialize one-shot iterables before recording.
+        if overrides is not None and not isinstance(overrides, list):
+            return not_rerunnable(header, "unprepared model satellite overrides"), blocks
         run = encode_run(
             environment,
             arguments["dynamics"],
@@ -422,17 +314,14 @@ def _snapshot(arguments: dict, constellation: bool) -> tuple[dict | None, list |
             seed,
             constellation,
             one_satellite=not isinstance(given, (list, tuple)) or len(given) == 1,
-            model_is_satellite=arguments.get("model_satellite") is given,
         )
         name = "model_satellites" if constellation else "model_satellite"
-        models = arguments.get(name)
-        if models is not None and not run["model_is_satellite"]:
-            run[name] = _encode_models(models, given, backend)
-            run["version"] = MODEL_VERSION
-        if policy is not LEGACY_INPUTS:
-            run["has_model_block"] = name in run
-            run["version"] = INPUTS_VERSION
-            run["onboard_inputs"] = header["onboard_inputs"]
+        run["onboard_inputs"] = header["onboard_inputs"]
+        if overrides is None:
+            overrides = [[] for _ in run["states"]] if constellation else []
+        run["estimator_models"] = estimator_models.encode(
+            _as_list(given), arguments.get(name), overrides, backend, constellation
+        )
     except NotStoredError as exc:
         return not_rerunnable(header, str(exc)), blocks
     except Exception as exc:  # noqa: BLE001 - recording must never stop a simulation
@@ -492,14 +381,31 @@ def records_configuration(constellation: bool = False):
                 bound.apply_defaults()
             except TypeError:
                 return function(*args, **kwargs)  # the call itself reports its arguments
-            # Recording and simulation must see the same one-shot member list.
             models = bound.arguments.get("model_satellites")
+            overrides = bound.arguments.get("estimator_models")
+            if models is not None or overrides is not None:
+                # Preserve the entry point's validation order before consuming
+                # one-shot inputs. Only the Python wrapper can change backends.
+                from ...preparation import run_options
+
+                default = signature.parameters["backend"].default
+                run_options(
+                    bound.arguments["backend"],
+                    bound.arguments["seed"],
+                    expected=default if default in ("C", "Rust") else None,
+                )
+            # Recording and simulation must see the same one-shot member list.
             if (
                 models is not None
                 and not hasattr(models, "adcs")
                 and not isinstance(models, (list, tuple))
             ):
                 bound.arguments["model_satellites"] = list(models)
+                args, kwargs = bound.args, bound.kwargs
+            if overrides is not None:
+                bound.arguments["estimator_models"] = estimator_models.materialize(
+                    overrides, constellation
+                )
                 args, kwargs = bound.args, bound.kwargs
             configuration, blocks = _snapshot(bound.arguments, constellation)
             _ACTIVE.depth, _ACTIVE.taken = 1, blocks is not None

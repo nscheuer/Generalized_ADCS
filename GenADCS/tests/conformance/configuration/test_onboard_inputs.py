@@ -326,20 +326,16 @@ def test_monitor_subclass_cannot_read_undeclared_wheel_momentum() -> None:
 
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("use_estimated", [True, False])
-def test_pre_policy_replay_keeps_the_navigation_switch(
+def test_replay_prioritizes_explicit_orbit_source_over_navigation_switch(
     backend: str, use_estimated: bool, tmp_path: Path
 ) -> None:
-    args = _setup(navigation=True, use_estimated=use_estimated)
+    args = _setup(navigation=True, use_estimated=not use_estimated)
     run = g.simulate(
         *args,
         backend=backend,
         onboard_inputs=replace(IDEAL, orbit="estimated" if use_estimated else "ideal"),
         resultsformat=g.ResultsFormat(feedforward_attitude=True),
     )
-    saved = run.configuration
-    assert saved is not None
-    saved["version"] = 1
-    del saved["onboard_inputs"], saved["has_model_block"]
-    loaded = g.SimulationResult.load(run.save(tmp_path / "legacy-orbit.h5"))
+    loaded = g.SimulationResult.load(run.save(tmp_path / "orbit.h5"))
     axis = [0.0, -1.0, 0.0] if use_estimated else [-1.0, 0.0, 0.0]
     np.testing.assert_allclose(_boresight(loaded.rerun().satellites["sat_000"]), axis, atol=1e-12)
