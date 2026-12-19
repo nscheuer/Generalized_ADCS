@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import pytest
 
-from GenADCS import DynamicsConfig, ResultsFormat, simulate
+from GenADCS import DynamicsConfig, OnboardInputs, ResultsFormat, simulate
 from GenADCS.backends.python.hardware.OBC_subsystem import (
     After,
     Completion,
@@ -279,6 +279,7 @@ def test_completion_without_a_duration_is_rejected(case: str, backend: str):
         simulate(
             _sat(obc), _ENV_DE421, DynamicsConfig(forces=[], torques=[]), _state(),
             _solver("split", 1.0), backend=backend,
+            onboard_inputs=OnboardInputs(wheel_momentum="ideal"),
             resultsformat=ResultsFormat(N=1, obc_mode=True),
         )
     msg = str(err.value)

@@ -29,6 +29,7 @@ from GenADCS import (
     Earth,
     Environment,
     Magnetorquer,
+    OnboardInputs,
     OrbitalState,
     ResultsFormat,
     Satellite,
@@ -151,6 +152,7 @@ def main(show: bool = True):
         state,
         solver,
         backend=BACKEND,
+        onboard_inputs=OnboardInputs(attitude="ideal", angular_rate="ideal"),
         resultsformat=ResultsFormat(
             N=20,
             satellite_attitude=True,
