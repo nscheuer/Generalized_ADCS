@@ -64,7 +64,14 @@ def _safe_id(path: str) -> str:
     return path.replace(".", "_").replace("*", "ALL")
 
 
-def _emit_mode(lines: list[str], mode: Any, prefix: str, indent: str) -> None:
+def automatic_target(parent: Any, target: str) -> str:
+    """Unqualified automatic targets prefer a sibling over a top-level mode."""
+    if parent is not None and "." not in target and any(m.name == target for m in parent.submodes):
+        return f"{parent.name}.{target}"
+    return target
+
+
+def _emit_mode(lines: list[str], mode: Any, prefix: str, indent: str, parent: Any = None) -> None:
     full = f"{prefix}.{mode.name}" if prefix else mode.name
     sid = _safe_id(full)
     submodes = list(getattr(mode, "submodes", ()) or ())
@@ -76,7 +83,7 @@ def _emit_mode(lines: list[str], mode: Any, prefix: str, indent: str) -> None:
         init_sub = getattr(mode, "initial_submode", None) or submodes[0].name
         lines.append(f"{indent}  [*] --> {_safe_id(f'{full}.{init_sub}')}")
         for sub in submodes:
-            _emit_mode(lines, sub, full, indent + "  ")
+            _emit_mode(lines, sub, full, indent + "  ", mode)
         lines.append(f"{indent}}}")
     else:
         lines.append(f'{indent}state "{mode.name}" as {sid}')
@@ -93,7 +100,8 @@ def _emit_mode(lines: list[str], mode: Any, prefix: str, indent: str) -> None:
 
     auto_target = getattr(mode, "auto_target", None)
     if auto_target:
-        lines.append(f"{indent}{sid} --> {_safe_id(auto_target)} : completion")
+        target = automatic_target(parent, auto_target)
+        lines.append(f"{indent}{sid} --> {_safe_id(target)} : completion")
 
 
 def state_machine_to_puml(sm: Any, title: str | None = None) -> str:
