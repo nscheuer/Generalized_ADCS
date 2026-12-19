@@ -11,7 +11,11 @@ from GenADCS.backends.python.environment.ephemeris import (
     EphemerisModel,
 )
 from GenADCS.backends.python.environment.gravity.j_gravity_model import EARTH_MU_M3_S2
-from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
+from GenADCS.backends.python.helpers.math.frames.conversions import gcrf_to_teme_matrix
+from GenADCS.backends.python.helpers.math.time.conversions import (
+    utc_jd_to_tdb_jd,
+    utc_jd_to_tt_jd,
+)
 
 KM_TO_M = 1000.0
 
@@ -354,9 +358,10 @@ class OrbitalState:
     ) -> tuple[str, str]:
         r"""Format the osculating state as an approximate two-line element set.
 
-        TLEs hold SGP4 mean elements, so these lines are an approximation and
-        not an SGP4 fit to the state (B* is 0); use
-        :func:`GenADCS.backends.python.propagation.fit_tle` for a fitted set.
+        Rotate the GCRF position and velocity to TEME at the state epoch.
+        The output uses osculating elements with B* set to zero. Use
+        :func:`GenADCS.backends.python.propagation.fit_tle` to fit SGP4 mean
+        elements instead.
 
         :param satellite_number: Five-digit catalogue number, 0 to 99999.
         :type satellite_number: int
@@ -375,8 +380,11 @@ class OrbitalState:
             format_tle,
         )
 
+        # Invert the SGP4 import rotation for both quasi-inertial vectors.
+        to_teme = gcrf_to_teme_matrix(utc_jd_to_tt_jd(self.julian_date))
+        position, velocity = self._cartesian()
         a, e, inc, raan, argp, nu = classical_from_rv(
-            self.position, self.velocity, EARTH_MU
+            to_teme @ position, to_teme @ velocity, EARTH_MU
         )
         mean_motion = math.sqrt(EARTH_MU / a**3) * 86400.0 / (2.0 * math.pi)
         return format_tle(
