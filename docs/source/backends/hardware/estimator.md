@@ -503,6 +503,16 @@ of solutions. The minimum visible-component check still applies.
 
 `AttitudeQUEST` implements the QUEST algorithm (Shuster–Oh): the maximum-likelihood attitude minimizing the weighted Wahba loss $\sum_i w_i \lVert \mathbf{b}_i - A(\mathbf{q})\,\mathbf{r}_i \rVert^2$ with $w_i = 1/\sigma_i^2$, from the eigenvector of the largest eigenvalue of Davenport's 4×4 matrix (Jacobi eigenvalue algorithm). It records the Shuster–Oh covariance $P = \big[\sum_i \sigma_i^{-2} (I - \mathbf{b}_i \mathbf{b}_i^\top)\big]^{-1}$ of the body-frame rotation error, the error `AttitudeMEKF` uses. In a simulation, `weights` holds one weight per ADCS sensor (in sensor-list order) that multiplies that sensor's information $1/\sigma_i^2$. `AttitudeTRIAD` builds orthonormal frames from two direction pairs and maps one onto the other: exact for consistent pairs and cheaper, but it trusts the primary pair completely and the secondary only for the rotation about it. In the loop the most precise direction is the primary, and the Shuster–Oh TRIAD covariance is recorded.
 
+**Angular rate.** QUEST and TRIAD can determine attitude without a gyro.
+For the separate body rate, QUEST, TRIAD and REQUEST use the last enabled
+gyro with three finite, in-range components. A component at either limit
+disqualifies that gyro before calibration or rotation into body axes.
+If none qualifies, `estimated_rate` is NaN and rate-dependent consumers
+follow the missing-input policy. A switch to a Kalman filter keeps its
+configured rate prior and rate covariance. A valid attitude can still transfer.
+REQUEST can continue turning its internal history with the last usable sample
+and its noise covariance. This held rate is unavailable to control.
+
 Both also serve offline as warm starts: `AttitudeQUEST.resolve(bodies, references)` and `AttitudeTRIAD.resolve(b1, b2, r1, r2)` return a scalar-first quaternion that initializes a recursive filter such as `AttitudeMEKF`.
 
 `AttitudeREQUEST(rho=1.0)` is recursive QUEST (REQUEST, Bar-Itzhack). It combines directions from successive ticks. A magnetometer alone can determine attitude once its inertial field direction has turned enough along the orbit. A single fixed reference leaves rotation about that direction unknown, even if gyroscope error turns the measured vectors apart.

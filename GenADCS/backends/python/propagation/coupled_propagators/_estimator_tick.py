@@ -14,7 +14,6 @@ from GenADCS.backends.shared._runtime_spec import (
     SENSOR_COARSE_SUN_SENSOR,
     SENSOR_FINE_EARTH_SENSOR,
     SENSOR_FINE_SUN_SENSOR,
-    SENSOR_GYROSCOPE,
     SENSOR_MAGNETOMETER,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.process_model import (
@@ -28,6 +27,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.r
 )
 
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.attitude_determination import (
+    determination_gyro,
     determination_rate,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.custom import (
@@ -499,13 +499,7 @@ def estimator_tick(
     if determination:
         # Determination updates w from a calibrated gyro even before the
         # two directions needed for an attitude solution become available.
-        est_work[GYRO_VALID] = 0
-        for i in range(sensor_config[0].size):
-            if sensor_config[0][i] == SENSOR_GYROSCOPE and sensor_config[8][i]:
-                off = sensor_config[9][i]
-                if np.all(np.isfinite(reading_row[off : off + 3] - sensor_config[3][i, :3])):
-                    est_work[GYRO_VALID] = 1
-                    break
+        est_work[GYRO_VALID] = determination_gyro(reading_row, sensor_config) >= 0
     status = (
         -1
         if not ok
@@ -556,7 +550,10 @@ def estimator_tick(
     if estimator_flags & 1:
         estimates[row, :4] = live.q
     if estimator_flags & 2:
-        estimates[row, 4:7] = live.w
+        if determination and not est_work[GYRO_VALID]:
+            estimates[row, 4:7] = np.nan
+        else:
+            estimates[row, 4:7] = live.w
     if estimator_flags & 1024:
         estimates[row, cov_start : cov_start + n * n] = covariance.ravel()
     # The skip counters follow the missing-reading counters; the orbit

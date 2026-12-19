@@ -1110,10 +1110,16 @@ def switch_estimator(
     est_work[1] = mode
     if est_idx == previous and not (mode_changed and reset):
         return est_rt.kinds[est_idx]
+    # Preserve rate availability across an intervening mode without a filter.
+    carry_rate = previous >= 0 and (
+        est_rt.kinds[previous] not in (EST_QUEST, EST_TRIAD, EST_REQUEST, EST_NONE)
+        or est_work[GYRO_VALID] != 0
+    )
     est_work[GYRO_VALID] = 0
     est_work[ACQUIRED] = 0
     kind = est_rt.kinds[est_idx]
     if kind == EST_NONE:
+        est_work[GYRO_VALID] = carry_rate
         if est_work[PREDICTION_GAP]:
             # Do not hand a stale mean to a later estimator.
             est_work[2] = 0
@@ -1148,12 +1154,13 @@ def switch_estimator(
         if kind == EST_EKF:
             recenter_ekf_covariance(p, q, live.q)
         q[:] = live.q
-        w[:] = live.w
+        if carry_rate:
+            w[:] = live.w
     if carry:
         n_src = est_rt.p_dims[previous]
         a_src = est_rt.aug_lens[previous]
         src_q = live.q.copy()
-        src_w = live.w.copy()
+        src_w = live.w.copy() if carry_rate else w.copy()
         src_p = live.p[: n_src * n_src].copy().reshape((n_src, n_src))
         src_aug = live.aug[:a_src].copy()
         if (
