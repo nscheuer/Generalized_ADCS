@@ -35,6 +35,8 @@ A result from 3.0 can differ from the same setup on 0.2.2 or on an earlier 3.0 b
 
 ### Conventions
 
+- **Low-level noisy measurements.** Python measurement kernels now require an explicit standard normal draw when noise is enabled. Previously, omitting it repeated the same sample. C++ kernels taking a draw pointer now reject a null pointer for noisy readings instead of silently omitting noise. Sensor objects and `simulate()` already supply their own draws.
+
 - **Attitude quaternion.** The state stores `q_body_from_gcrf`, the rotation from inertial to body. 0.2.2 stored the body-to-inertial quaternion. Take the conjugate when you move a quaternion between them. See [Migrating](migrating_from_0_2.md).
 - **Euler angles.** `quaternion_to_euler321` returns the 3-2-1 angles of the body relative to the inertial frame, the same as `EulerAnglePlot` (#357, #270). It applied the 0.2.2 formula to the new quaternion and returned the angles of the inverse attitude before. `MRPPlot` and `RodriguezPlot` plot the parameters of the body relative to the inertial frame (#270).
 - **Epoch.** `OrbitalState.julian_date` is a UTC Julian date. Body positions from `OrbitalState.sun_position`, `moon_position` and `body_position` are in metres at the TDB epoch (#301).
