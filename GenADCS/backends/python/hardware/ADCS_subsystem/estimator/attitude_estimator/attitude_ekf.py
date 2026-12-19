@@ -330,8 +330,9 @@ def step(
             residual, r, keep = linear_observation(value, _scalars[i], residual, r, h, p)
             if not np.any(keep):
                 continue
-        innovation = h @ p @ h.T + r
-        solved, ok = innovation_solve(innovation, h @ p)
+        hp = h @ p
+        innovation = hp @ h.T + r
+        solved, ok = innovation_solve(innovation, hp)
         if not ok:
             if skipped is not None:
                 skipped[i] += 1.0
