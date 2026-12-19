@@ -140,26 +140,40 @@ fn sequential_ukf_rejects_unrecoverable_covariance() {
 }
 
 #[test]
-fn acquiring_determination_carries_its_held_mean_without_its_covariance() {
-    let mut pending = prior();
-    pending.rate = [0.02, -0.03, 0.01];
-    pending.covariance = [[f64::NAN; 6]; 6];
-    let mut sampler = SimulationSampler::new(
-        vec![],
-        [0; 8],
-        Some(EstimateState::Triad(pending.clone())),
-        2461000.5,
-        0,
-        false,
-    );
-    assert_eq!(sampler.health, Health::Acquiring);
-    sampler
-        .switch_estimator(Some(EstimateState::Mekf(prior())), None, false)
-        .unwrap();
-    let est = sampler.estimate.as_ref().unwrap();
-    assert_eq!(est.rate(), pending.rate);
-    assert_eq!(est.covariance_trace(), 0.0);
-    assert_eq!(sampler.health, Health::Valid);
+fn acquiring_determination_carries_attitude_and_only_a_valid_gyro_rate() {
+    for gyro_valid in [false, true] {
+        let mut pending = prior();
+        pending.quaternion = [0.8, 0.0, 0.6, 0.0];
+        pending.rate = [0.02, -0.03, 0.01];
+        pending.covariance = [[f64::NAN; 6]; 6];
+        let mut sampler = SimulationSampler::new(
+            vec![],
+            [0; 8],
+            Some(EstimateState::Triad(pending.clone())),
+            2461000.5,
+            0,
+            false,
+        );
+        assert_eq!(sampler.health, Health::Acquiring);
+        // A gyro can report a valid rate before TRIAD acquires two directions.
+        sampler.gyro_valid = gyro_valid;
+        let mut filter = prior();
+        filter.rate = [-0.1, 0.0, 0.0];
+        filter.covariance[4][4] = 0.125;
+        let expected_rate = if gyro_valid {
+            pending.rate
+        } else {
+            filter.rate
+        };
+        sampler
+            .switch_estimator(Some(EstimateState::Mekf(filter)), None, false)
+            .unwrap();
+        let est = sampler.estimate.as_ref().unwrap();
+        assert_eq!(est.quaternion(), pending.quaternion);
+        assert_eq!(est.rate(), expected_rate);
+        assert_eq!(est.covariance_trace(), 0.125);
+        assert_eq!(sampler.health, Health::Valid);
+    }
 }
 
 #[test]
