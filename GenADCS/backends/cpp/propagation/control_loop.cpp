@@ -4,6 +4,7 @@
 
 #include "../environment/native_models.hpp"
 #include "../helpers/math/time/conversions.hpp"
+#include "../helpers/math/time/time_grid.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -282,6 +283,17 @@ auto decide_obc(ControlLoopContext &ctx, const Vector &y, const Runtime &runtime
   return std::make_tuple(mode, command, target, entered >= 0);
 }
 
+// Consume entries on both clocks, including the OBC poll that releases the
+// latch. Otherwise a command can survive a recovery between two ADCS ticks.
+void discard_fault_timeline(ControlLoopContext &ctx, double now, bool was_latched) {
+  if (!ctx.obc_rt.inhibit_adcs_timeline || (!was_latched && ctx.obc_work[3] == 0.0))
+    return;
+  auto &next = ctx.adcs_work[2];
+  const auto &times = ctx.adcs_sm_rt.tl_times;
+  while (static_cast<std::size_t>(next) < times.size() && time_reached(now, times[next]))
+    ++next;
+}
+
 void apply_adcs_mode_masks(int mode_id, const omni::hardware::ADCSSMRuntime &adcs_sm_rt,
                            std::vector<bool> &sensor_enabled, std::vector<bool> &rw_enabled,
                            std::vector<bool> &mtq_enabled, std::vector<bool> &thruster_enabled) {
@@ -433,6 +445,7 @@ void ControlLoopContext::on_init(const Vector &y, double initial_jd, double dt, 
   }
 
   if (adcs_sm_every > 0) {
+    discard_fault_timeline(*this, 0.0, false);
     const auto [am, ag] = omni::hardware::step_adcs_sm(0.0, adcs_sm_rt, adcs_work, pending_cmd_mode,
                                                        pending_cmd_goal);
     active_adcs_mode = am;
@@ -614,6 +627,7 @@ bool ControlLoopContext::on_step_pre_record(const Vector &y, std::size_t complet
   const double elapsed_now = static_cast<double>(completed) * dt;
   const double epoch_now = initial_jd + elapsed_now / 86400.0;
   bool hw_dirty = false;
+  const bool was_latched = obc_rt.inhibit_adcs_timeline && obc_work[3] != 0.0;
 
   if (obc_every > 0 && completed <= full_steps &&
       completed % static_cast<std::size_t>(obc_every) == 0) {
@@ -639,6 +653,7 @@ bool ControlLoopContext::on_step_pre_record(const Vector &y, std::size_t complet
     omni::hardware::obc::merge_adcs_command(pending_cmd_mode, pending_cmd_goal, cm, cg);
   }
 
+  discard_fault_timeline(*this, elapsed_now, was_latched);
   if (adcs_sm_every > 0 && completed <= full_steps &&
       completed % static_cast<std::size_t>(adcs_sm_every) == 0) {
     const int prev_am = active_adcs_mode;

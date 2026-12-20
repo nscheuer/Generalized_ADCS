@@ -893,7 +893,9 @@ fn extract_obc_subsystem(obj: &PyAny, masks: &PyAny, eph: &mut GoalEphemeris<'_>
                 }
             }
         }
-        Some(FDIR::from_specs(specs, Some(safe_mode)).map_err(PyValueError::new_err)?)
+        let mut fdir = FDIR::from_specs(specs, Some(safe_mode)).map_err(PyValueError::new_err)?;
+        fdir.inhibit_adcs_timeline = fdir_obj.getattr("inhibit_adcs_timeline")?.extract()?;
+        Some(fdir)
     };
 
     let n_val: usize = obj.getattr("N")?.extract()?;

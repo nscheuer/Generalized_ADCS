@@ -65,6 +65,7 @@ from ._control_loop import (
     apply_plant_limits,
     initial_obc_inputs,
     check_obc_inputs,
+    discard_fault_timeline,
     controller_goal,
     prepare_control_loop,
     step_obc_and_sm,
@@ -219,6 +220,7 @@ def _init_uncoupled_step0(
         )
         sm_trace[0, 0] = active_obc_mode
     if adcs_sm_every > 0:
+        discard_fault_timeline(0.0, obc_runtime, obc_work, adcs_sm_runtime, adcs_work, False)
         active_adcs_mode, active_adcs_goal = step_adcs_sm(
             0.0, adcs_sm_runtime, adcs_work, pending_cmd_mode, pending_cmd_goal
         )

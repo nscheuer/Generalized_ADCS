@@ -71,9 +71,10 @@ CovarianceMonitor::CovarianceMonitor(double max_trace, std::string name,
   }
 }
 
-FDIR::FDIR(std::vector<std::shared_ptr<FDIRMonitor>> monitors,
-           std::string safe_mode)
-    : monitors_(std::move(monitors)), safe_mode_(std::move(safe_mode)) {
+FDIR::FDIR(std::vector<std::shared_ptr<FDIRMonitor>> monitors, std::string safe_mode,
+           bool inhibit_adcs_timeline)
+    : monitors_(std::move(monitors)), safe_mode_(std::move(safe_mode)),
+      inhibit_adcs_timeline_(inhibit_adcs_timeline) {
   if (safe_mode_.empty()) {
     throw std::invalid_argument("safe_mode must be a nonempty mode name");
   }

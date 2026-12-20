@@ -97,16 +97,18 @@ private:
 class FDIR {
 public:
   explicit FDIR(std::vector<std::shared_ptr<FDIRMonitor>> monitors = {},
-                std::string safe_mode = "safe_mode");
+                std::string safe_mode = "safe_mode", bool inhibit_adcs_timeline = false);
 
   const std::vector<std::shared_ptr<FDIRMonitor>> &monitors() const {
     return monitors_;
   }
   const std::string &safe_mode() const { return safe_mode_; }
+  bool inhibit_adcs_timeline() const { return inhibit_adcs_timeline_; }
 
 private:
   std::vector<std::shared_ptr<FDIRMonitor>> monitors_;
   std::string safe_mode_;
+  bool inhibit_adcs_timeline_;
 };
 
 } // namespace omni::hardware::obc

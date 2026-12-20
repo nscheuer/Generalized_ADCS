@@ -155,6 +155,7 @@ pub struct TransitionTimers {
 pub struct FaultMonitors {
     pub enabled: bool,
     pub safe_state: usize,
+    pub inhibit_adcs_timeline: bool,
     pub monitor_kinds: Vec<i64>,
     pub monitor_thresholds: Vec<f64>,
     pub monitor_targets: Vec<usize>,
@@ -996,6 +997,7 @@ fn set_fdir(
         return Ok(());
     };
     rt.faults.enabled = true;
+    rt.faults.inhibit_adcs_timeline = fdir.inhibit_adcs_timeline;
     rt.faults.safe_state = tree.target(&fdir.safe_mode)?;
     let mut next_ace_slot = ace_timer_base as i64;
     for spec in &fdir.monitor_specs {

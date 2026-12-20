@@ -188,6 +188,7 @@ class OBCRuntime(NamedTuple):
     tc_goals: np.ndarray
     # FDIR configuration:
     fdir_enabled: bool
+    inhibit_adcs_timeline: bool
     fdir_safe_state: int
     fdir_monitor_kinds: np.ndarray
     fdir_monitor_thresholds: np.ndarray
@@ -317,6 +318,7 @@ def _disabled_runtime() -> OBCRuntime:
         tc_codes=np.array([-1], dtype=np.int64),
         tc_goals=np.array([-1], dtype=np.int64),
         fdir_enabled=False,
+        inhibit_adcs_timeline=False,
         fdir_safe_state=0,
         fdir_monitor_kinds=empty_i,
         fdir_monitor_thresholds=empty_f,
@@ -857,6 +859,7 @@ def _fdir_arrays(fdir: FDIR | None, tree: _ModeTree, ace_timer_base: int) -> dic
         )
     return {
         "fdir_enabled": bool(monitors),
+        "inhibit_adcs_timeline": fdir is not None and fdir.inhibit_adcs_timeline,
         "fdir_safe_state": safe_state,
         "fdir_monitor_kinds": kinds,
         "fdir_monitor_thresholds": thresholds,

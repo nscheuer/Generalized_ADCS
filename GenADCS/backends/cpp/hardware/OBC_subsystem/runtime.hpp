@@ -111,6 +111,7 @@ struct OBCRuntime {
 
   // FDIR configuration:
   bool fdir_enabled = false;
+  bool inhibit_adcs_timeline = false;
   int fdir_safe_state = 0;
   std::vector<int> fdir_monitor_kinds;
   std::vector<double> fdir_monitor_thresholds;

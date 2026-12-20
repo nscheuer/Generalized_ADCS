@@ -51,8 +51,25 @@ poll leaves both off. A later ADCS mode entry can override those switches.
 The [ADCS subsystem](adcs_subsystem.md) has a separate, fixed mode and
 goal timeline. It executes on ADCS ticks, after any pending OBC mode and
 goal commands. A scheduled goal can therefore replace a braking goal even
-when fault protection selected the braking mode. Check for overlapping
-entries when designing a safe mode.
+when fault protection selected the braking mode. This is the default.
+
+To protect a recovery target, bind the safe mode to the required ADCS
+mode or goal and set `inhibit_adcs_timeline=True` on the FDIR supervisor.
+
+```python
+from GenADCS.backends.python.hardware.OBC_subsystem import AngularRateMonitor, FDIR
+
+fdir = FDIR([AngularRateMonitor(0.02)], safe_mode="safe", inhibit_adcs_timeline=True)
+```
+
+When a fault trips, the ADCS discards pending scheduled goals and mode
+changes due through the OBC poll that clears the fault, including entries
+due on that poll. Later entries run normally. The OBC can still command
+the ADCS and exit recovery. Entering a mode named `safe` without a fault
+does not block the schedule.
+
+Check `goal_rate` and `commanded_wheel_torque` when testing a braking
+maneuver. A goal change can leave both mode names unchanged.
 
 ## Pausing a simulation to send a command
 

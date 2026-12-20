@@ -16,6 +16,7 @@ from GenADCS.backends.python.environment.ephemeris import (
     ephemeris_position,
 )
 from GenADCS.backends.python.helpers.math.dynamics import bus_inertia_excluding_rotors
+from GenADCS.backends.python.helpers.math.time._time_grid import time_reached
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
 
 from GenADCS.backends.python.environment import Environment
@@ -640,6 +641,21 @@ def initial_obc_inputs(
     )
 
 
+@njit(cache=True, nogil=True)
+def discard_fault_timeline(
+    now: float,
+    obc: OBCRuntime,
+    obc_work: np.ndarray,
+    adcs: ADCSSMRuntime,
+    adcs_work: np.ndarray,
+    was_latched: bool,
+) -> None:
+    """Consume through the releasing OBC poll, even between slower ADCS ticks."""
+    if obc.inhibit_adcs_timeline and (was_latched or obc_work[3] != 0.0):
+        while time_reached(now, float(adcs.tl_times[int(adcs_work[2])])):
+            adcs_work[2] += 1
+
+
 def init_control_loop_state(
     y: np.ndarray,
     initial_jd: float,
@@ -733,6 +749,7 @@ def init_control_loop_state(
             pending_cmd_mode, pending_cmd_goal, cmd_m_0, cmd_g_0
         )
     if adcs_sm_every > 0:
+        discard_fault_timeline(0.0, obc_runtime, obc_work, adcs_sm_runtime, adcs_work, False)
         active_adcs_mode, active_adcs_goal = step_adcs_sm(
             0.0, adcs_sm_runtime, adcs_work, pending_cmd_mode, pending_cmd_goal
         )
@@ -807,6 +824,7 @@ def step_obc_and_sm(
         cov_trace = np.nan
     old_thrusters = snapshot_thrusters(thruster_changes, runtime)
     hw_dirty = False
+    was_latched = obc_work[3] != 0.0
     if on_obc:
         (
             ace_rad,
@@ -867,6 +885,9 @@ def step_obc_and_sm(
             pending_cmd_mode, pending_cmd_goal, cmd_m, cmd_g
         )
 
+    discard_fault_timeline(
+        elapsed_s, obc_runtime, obc_work, adcs_sm_runtime, adcs_work, was_latched
+    )
     if on_adcs_sm:
         prev_am = active_adcs_mode
         active_adcs_mode, active_adcs_goal = step_adcs_sm(

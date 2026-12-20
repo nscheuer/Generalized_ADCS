@@ -197,6 +197,7 @@ impl FdirMonitorSpec {
 pub struct FDIR {
     pub monitors: Vec<Arc<dyn FDIRMonitor>>,
     pub safe_mode: String,
+    pub inhibit_adcs_timeline: bool,
     pub angular_rate_monitors: Vec<AngularRateMonitor>,
     pub monitor_specs: Vec<FdirMonitorSpec>,
 }
@@ -241,6 +242,7 @@ impl FDIR {
         Ok(Self {
             monitors: trait_monitors,
             safe_mode,
+            inhibit_adcs_timeline: false,
             angular_rate_monitors,
             monitor_specs: specs,
         })

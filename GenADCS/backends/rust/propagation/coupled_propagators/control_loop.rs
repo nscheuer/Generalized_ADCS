@@ -358,6 +358,18 @@ pub struct ControlLoopContext {
 }
 
 impl ControlLoopContext {
+    // Include the releasing OBC poll so a slower ADCS cannot replay a blocked entry.
+    fn discard_fault_timeline(&mut self, now: f64, was_latched: bool) {
+        if !self.obc_rt.faults.inhibit_adcs_timeline || (!was_latched && self.obc_work[3] == 0.0) {
+            return;
+        }
+        let next = &mut self.adcs_sm_work[2];
+        let times = &self.adcs_sm_rt.tl_times;
+        while *next < times.len() && super::time_reached(now, times[*next]) {
+            *next += 1;
+        }
+    }
+
     pub fn new(
         has_obc: bool,
         obc_rt: OBCRuntime,
@@ -843,6 +855,7 @@ impl ControlLoopContext {
                 hw_dirty = true;
             }
             if self.has_adcs_sm {
+                self.discard_fault_timeline(0.0, false);
                 let (mode, goal) = step_adcs_sm(
                     0.0,
                     &self.adcs_sm_rt,
@@ -865,6 +878,7 @@ impl ControlLoopContext {
                 hw_dirty = true;
             }
         } else {
+            let was_latched = self.obc_rt.faults.inhibit_adcs_timeline && self.obc_work[3] != 0.0;
             if self.has_obc && on_obc {
                 let dt_step = if t > self.last_obc_time {
                     t - self.last_obc_time
@@ -886,6 +900,7 @@ impl ControlLoopContext {
                 (self.pending_cmd_mode, self.pending_cmd_goal) =
                     merge_adcs_command(self.pending_cmd_mode, self.pending_cmd_goal, cm, cg);
             }
+            self.discard_fault_timeline(t, was_latched);
             if self.has_adcs_sm && on_adcs {
                 let prev_mode = self.active_adcs_mode;
                 let (mode, goal) = step_adcs_sm(
