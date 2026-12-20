@@ -125,3 +125,23 @@ def test_geodetic_ap_history_is_the_same_on_every_backend(atmosphere_api: Module
                 ap_array=ap_array,
             )
             np.testing.assert_allclose(value, expected, rtol=1e-9, atol=0.0)
+
+
+NONFINITE_HISTORIES = {
+    # A NaN first entry must not fall back to daily Ap and drop the history.
+    "leading_nan": np.array([np.nan, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0]),
+    "later_inf": np.array([4.0, 3.0, 3.0, 3.0, np.inf, 3.0, 3.0]),
+}
+
+
+@pytest.mark.parametrize("name", NONFINITE_HISTORIES)
+def test_nonfinite_ap_history_is_rejected(atmosphere_api: ModuleType, name: str) -> None:
+    history = NONFINITE_HISTORIES[name]
+    point, _, _, _ = GEODETIC_CASES[0]
+    jd, position = PYMSIS_AP_HISTORY[0][0], np.array(PYMSIS_AP_HISTORY[0][7])
+    with pytest.raises(ValueError, match="ap_array must contain finite values"):
+        _standalone(atmosphere_api).nrlmsise00_density_geodetic(*point, ap_array=history)
+    with pytest.raises(ValueError, match="ap_array must contain finite values"):
+        atmosphere_api.NRLMSISE00.density_geodetic(*point, ap_array=history)
+    with pytest.raises(ValueError, match="ap_array must contain finite values"):
+        atmosphere_api.NRLMSISE00().density(position, jd, F107, F107A, AP, True, history)

@@ -79,6 +79,9 @@ def nrlmsise00_density_geodetic(
     else:
         if len(ap_array) != 7:
             raise ValueError("ap_array must contain seven Ap values")
+        # Checked before the mode selection: a NaN first entry would select daily Ap.
+        if not np.all(np.isfinite(ap_array)):
+            raise ValueError("ap_array must contain finite values")
         ap_history = ap_array
     density = msis_gtd7(
         day_of_year_utc,
@@ -144,6 +147,9 @@ def nrlmsise00_density(
     else:
         if len(ap_array) != 7:
             raise ValueError("ap_array must contain seven Ap values")
+        # Checked before the mode selection: a NaN first entry would select daily Ap.
+        if not np.all(np.isfinite(ap_array)):
+            raise ValueError("ap_array must contain finite values")
         ap_history = ap_array
     density = msis_gtd7(
         doy, sec, alt_km, lat, lon, lst, f107a, f107, ap, ap_history, effective_density
