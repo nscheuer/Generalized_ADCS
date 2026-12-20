@@ -33,7 +33,11 @@ def _satellite(*, bias: float = 2e-3, estimate_gyro: bool = True) -> g.Satellite
 
 
 def _run(
-    plant: g.Satellite, model: g.Satellite | list[g.Satellite | None] | None, *, record: bool = True
+    plant: g.Satellite,
+    model: g.Satellite | list[g.Satellite | None] | None,
+    *,
+    record: bool = True,
+    overrides: list[Any] | None = None,
 ) -> g.SimulationResult:
     state = g.State(
         g.AttitudeState(IDENTITY, ZERO),
@@ -51,6 +55,8 @@ def _run(
         return g.simulate_constellation(
             plant, states=[state, state], model_satellites=model, **shared
         )
+    if overrides is not None:
+        shared["estimator_models"] = overrides
     return g.simulate(plant, state=state, model_satellite=model, **shared)
 
 
@@ -144,5 +150,25 @@ def test_partial_configuration_with_other_model_shows_estimates_only() -> None:
     assert run.configuration is not None
     del run.configuration["solver"]
     with pytest.warns(UserWarning, match="model satellite was not saved"):
+        lines = _drawn(run, ylabel="Bias")
+    assert list(lines) == GENERIC
+
+
+@pytest.mark.parametrize("damage", ["no_rows", "wrong_kind"])
+def test_damaged_override_rows_show_estimates_only(damage: str) -> None:
+    # A per-filter override selects the gyroscope model. Without an intact row for
+    # that filter, the saved plant's magnetometer flag must not be used instead.
+    plant = _satellite(estimate_gyro=False)
+    model = _satellite(estimate_gyro=True)
+    run = _run(plant, None, overrides=[(plant.adcs.estimator, model)])
+    assert "Gyroscope x (real)" in _drawn(run)
+    assert run.configuration is not None
+    members = run.configuration["estimator_models"]["members"]
+    if damage == "no_rows":
+        members[0] = []
+    else:
+        members[0] = [{**members[0][0], "kind": "AttitudeMEKF", "model": None}]
+        members[0][0].pop("inherit", None)
+    with pytest.warns(UserWarning, match="model satellite was not recorded"):
         lines = _drawn(run, ylabel="Bias")
     assert list(lines) == GENERIC

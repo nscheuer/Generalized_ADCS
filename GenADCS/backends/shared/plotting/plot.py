@@ -11,6 +11,7 @@ import numpy as np
 from GenADCS.backends.shared.obc_puml import automatic_target
 from GenADCS.backends.shared.simulationresult import SimulationResult
 from GenADCS.backends.shared.simulationresult.configuration.satellite_codec import decode_satellite
+from GenADCS.backends.shared.simulationresult.configuration.estimator_models import _bindings
 from GenADCS.backends.shared.simulationresult.satellite_configuration import (
     UNREADABLE_CONFIGURATION,
 )
@@ -604,9 +605,19 @@ class EstimatedBiasPlot(_EstimatedWithTruthPlot):
         ]
         if any(ref is not None and ref != own for ref in references):
             raise ValueError(f"{reason}; the filter's model satellite was not saved")
-        return decode_satellite(
+        plant = decode_satellite(
             run.satellites[self.satellite].satellite_config, "Python", partial=True
         )
+        # Every filter needs its own row, as replay requires, or its model is unknown.
+        bindings = [row for _, row in _bindings(plant)]
+        if len(rows) != len(bindings) or any(
+            row.get("slots") != expected["slots"]
+            or row.get("kind") != expected["kind"]
+            or set(row) not in ({"kind", "slots", "model"}, {"kind", "slots", "inherit"})
+            for row, expected in zip(rows, bindings)
+        ):
+            raise ValueError(f"{reason}; the filter's model satellite was not recorded")
+        return plant
 
     def _comparison(self, runs, times, width):
         try:
