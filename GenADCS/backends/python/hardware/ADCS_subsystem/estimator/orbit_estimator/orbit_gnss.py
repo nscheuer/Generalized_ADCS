@@ -11,8 +11,10 @@ class OrbitGNSS(OrbitEstimator):
     At each GNSS tick the estimate becomes the first enabled receiver's finite
     reading ``[r, v]`` (GCRF) and the covariance becomes that receiver's
     measurement covariance. Between readings, and while every receiver is
-    masked, the last estimate is held. Before the first reading there is no
-    estimate (NaN) and consumers fall back to the true orbit.
+    masked, the last estimate and covariance are held without propagation.
+    A stale fix can mislead attitude estimation. Consider ``OrbitEKF`` if
+    outages are expected. Before the first reading the estimate is unavailable.
+    New runs use the true orbit only with ``OnboardInputs(orbit="ideal")``.
     """
 
     KIND = ORBIT_GNSS
