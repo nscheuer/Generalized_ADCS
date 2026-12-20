@@ -106,7 +106,7 @@ def measurement(q, i, config, references):
 
 @njit(cache=True, nogil=True)
 def coarse_sun_latent(
-    q: NDArray[np.float64], i: int, config: SensorConfig, references: NDArray[np.float64]
+    q: np.ndarray, i: int, config: tuple[np.ndarray, ...], references: np.ndarray
 ):
     """Coarse Sun sensor ``i`` before the cosine cut-off and the output clip.
 
@@ -244,6 +244,39 @@ def bias_jacobian(i: int, config: tuple[np.ndarray, ...], expected: np.ndarray) 
     if kind == SENSOR_COARSE_SUN_SENSOR:
         return np.array([1.0 if 0.0 < expected[0] < saturation else 0.0])
     return np.ones(2)
+
+
+# Radius, in the unit sphere, of the disc around each projection pole of a
+# fine Sun or Earth angle inside which a sigma point's angle is treated as
+# undefined. See ``fine_pole_weights`` and the estimator guide.
+FINE_POLE_RADIUS = 0.1
+
+
+@njit(cache=True, nogil=True)
+def fine_pole_weights(
+    q: np.ndarray, i: int, config: tuple[np.ndarray, ...], references: np.ndarray
+) -> np.ndarray:
+    """Weight of each fine-sensor angle of a sigma point near a projection pole.
+
+    ``atan2(x, z)`` is undefined where x and z both vanish, at the target
+    direction (0, +-1, 0) in sensor axes, and ``atan2(y, z)`` at (+-1, 0, 0).
+    Near such a pole an arbitrarily small rotation moves the angle by up to
+    half a turn. With ``r`` the distance of the unit target direction from the
+    pole's axis (``hypot(x, z)`` or ``hypot(y, z)``) the weight is the
+    smoothstep ``t^2 (3 - 2 t)`` of ``t = min(1, r / FINE_POLE_RADIUS)``: zero at the
+    pole, one (no change) outside the disc, continuous with its derivative.
+    """
+    direction = references[1] if config[0][i] == SENSOR_FINE_SUN_SENSOR else references[2]
+    s = rotate_inertial_to_sensor(direction, q, config[1][i], config[2][i])
+    norm = np.sqrt(np.dot(s, s))
+    result = np.ones(2)
+    if not norm > 0.0:
+        return result
+    s = s / norm
+    for a in range(2):
+        t = min(1.0, np.hypot(s[a], s[2]) / FINE_POLE_RADIUS)
+        result[a] = t * t * (3.0 - 2.0 * t)
+    return result
 
 
 @njit(cache=True, nogil=True)

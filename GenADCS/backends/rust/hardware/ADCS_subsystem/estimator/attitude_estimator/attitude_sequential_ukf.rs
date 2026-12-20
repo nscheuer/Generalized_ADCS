@@ -9,8 +9,9 @@ use std::f64::consts::PI;
 use super::attitude_mekf::SensorConfig;
 use super::base::{AttitudeEstimator, Mat3, Mat6};
 use super::direction_correction::{
-    coarse_sun_censoring, direction_prediction_ungated, innovation_nis, innovation_solve,
-    latent_prediction_ungated, non_detection_sigma_terms, non_detection_valid, outside_fov_angle,
+    coarse_sun_censoring, direction_prediction_ungated, fine_pole_weights, innovation_nis,
+    innovation_solve, latent_prediction_ungated, non_detection_sigma_terms, non_detection_valid,
+    outside_fov_angle,
 };
 use super::process_model::{self, Process, ProcessInputs, ProcessModel};
 use math_native::{
@@ -797,19 +798,21 @@ pub(crate) fn wrap_angle(v: f64) -> f64 {
 /// Local circular prediction for a fine Sun or Earth sensor. Limit the
 /// angular shift by forward support and the paired projections at a pole.
 /// See the estimator guide. Relative angles keep equal predictions exact.
-pub(crate) fn circular_mean(angles: &[f64], weights: &[f64]) -> f64 {
+/// `poles` holds each point's weight from `fine_pole_weights`: a point at a
+/// projection pole takes the centre's angle.
+pub(crate) fn circular_mean(angles: &[f64], weights: &[f64], poles: &[f64]) -> f64 {
     let first = angles[0];
     let n = angles.len() / 2;
+    let projection = |k: usize| poles[k] * (angles[k] - first).cos() + (1.0 - poles[k]);
     let mut sine = 0.0;
     let mut cosine = 0.0;
     let mut bound = 1.0_f64;
     for (k, (&angle, &weight)) in angles.iter().zip(weights).enumerate() {
         let relative = angle - first;
-        let projection = relative.cos();
-        sine += weight * relative.sin();
-        cosine += weight * projection;
+        sine += weight * (poles[k] * relative.sin());
+        cosine += weight * projection(k);
         if k > 0 && k <= n {
-            let pair = projection.abs() + (angles[k + n] - first).cos().abs();
+            let pair = projection(k).abs() + projection(k + n).abs();
             bound = bound.min(pair);
         }
     }
@@ -830,26 +833,41 @@ pub(crate) fn circular_mean(angles: &[f64], weights: &[f64]) -> f64 {
 
 /// Replace the angle column by its local deviations and return the
 /// circular prediction and the unresolved variance of the two possible
-/// lifts near the antipode. See the estimator guide for the mixture.
-pub(crate) fn fine_deviations(angles: &mut [f64], weights: &[f64]) -> (f64, f64) {
-    let mean = circular_mean(angles, weights);
-    let mut spread = 0.0;
-    for (k, angle) in angles.iter_mut().enumerate() {
+/// lifts near the antipode. Near a projection pole (`poles[k] < 1`) a
+/// point's angle is its own with probability `poles[k]` and the centre's
+/// otherwise, and the mean and variance are those of that mixture. See the
+/// estimator guide.
+pub(crate) fn fine_deviations(angles: &mut [f64], weights: &[f64], poles: &[f64]) -> (f64, f64) {
+    let mean = circular_mean(angles, weights, poles);
+    for angle in angles.iter_mut() {
         *angle = wrap_angle(*angle - mean);
-        if k != 0 {
-            spread += weights[k] * (*angle * *angle);
-        }
+    }
+    let centre = angles[0];
+    let mut spread = 0.0;
+    for k in 1..angles.len() {
+        spread += weights[k]
+            * (poles[k] * (angles[k] * angles[k]) + (1.0 - poles[k]) * (centre * centre));
     }
     let width = (spread / (4.0 * PI)).min(0.5 * PI);
     let mut extra = 0.0;
-    for (k, angle) in angles.iter_mut().enumerate().skip(1) {
+    for (k, slot) in angles.iter_mut().enumerate().skip(1) {
+        let mut angle = *slot;
         let gap = PI - angle.abs();
+        let mut variance = 0.0;
         if gap < width {
             let x = gap / width;
             let sign_mean = 0.5 * x * (3.0 - x * x);
-            *angle = (PI * sign_mean - gap).copysign(*angle);
-            extra += weights[k] * (PI * PI) * (1.0 - sign_mean * sign_mean);
+            angle = (PI * sign_mean - gap).copysign(angle);
+            variance = (PI * PI) * (1.0 - sign_mean * sign_mean);
         }
+        let rho = poles[k];
+        if rho < 1.0 {
+            let offset = angle - centre;
+            variance = rho * variance + rho * (1.0 - rho) * (offset * offset);
+            angle = rho * angle + (1.0 - rho) * centre;
+        }
+        *slot = angle;
+        extra += weights[k] * variance;
     }
     (mean, extra)
 }
@@ -1089,9 +1107,12 @@ fn step_impl(
             let mut dz_pts = [[0.0; 3]; SIGMA_COUNT];
             let mut residual = [0.0; 3];
             if kind == SENSOR_FINE_SUN_SENSOR || kind == SENSOR_FINE_EARTH_SENSOR {
+                let poles: [[f64; 2]; SIGMA_COUNT] =
+                    std::array::from_fn(|k| fine_pole_weights(config, i, q_pts[k]));
                 for a in 0..meas_width {
                     let mut angles: [f64; SIGMA_COUNT] = std::array::from_fn(|k| z_pts[k][a]);
-                    let (mean, variance) = fine_deviations(&mut angles, &w_m);
+                    let pole: [f64; SIGMA_COUNT] = std::array::from_fn(|k| poles[k][a]);
+                    let (mean, variance) = fine_deviations(&mut angles, &w_m, &pole);
                     for k in 0..SIGMA_COUNT {
                         dz_pts[k][a] = angles[k];
                     }

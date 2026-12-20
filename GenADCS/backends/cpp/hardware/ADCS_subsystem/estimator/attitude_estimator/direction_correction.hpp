@@ -97,24 +97,56 @@ inline CensoredTerms coarse_sun_censoring(const Sensor &sensor, double mean,
       sensor.bias[0], 0.0, sensor.saturation, sensor.bias[0] - reach,
       sensor.bias[0] + reach);
 }
+// Radius, on the unit sphere, of the disc around each projection pole of a
+// fine Sun or Earth angle inside which a sigma point's angle is treated as
+// undefined. See fine_pole_weights and the estimator guide.
+constexpr double kFinePoleRadius = 0.1;
+
+// Weight of each fine-sensor angle of a sigma point near a projection pole.
+// atan2(x, z) is undefined where x and z both vanish, and atan2(y, z) where y
+// and z do. With r = hypot(x, z) or hypot(y, z) of the unit target direction
+// in sensor axes the weight is the smoothstep t^2 (3 - 2 t) of
+// t = min(1, r / kFinePoleRadius): zero at the pole and one outside the disc.
+inline Eigen::Vector2d fine_pole_weights(const Eigen::Vector3d &direction) {
+  const double norm = std::sqrt(direction.dot(direction));
+  Eigen::Vector2d result = Eigen::Vector2d::Ones();
+  if (!(norm > 0.0)) {
+    return result;
+  }
+  const Eigen::Vector3d s = direction / norm;
+  for (int a = 0; a < 2; ++a) {
+    const double t = std::min(1.0, std::hypot(s[a], s[2]) / kFinePoleRadius);
+    result[a] = t * t * (3.0 - 2.0 * t);
+  }
+  return result;
+}
+
+inline Eigen::Vector2d fine_pole_weights(const Sensor &sensor, const Eigen::Quaterniond &q) {
+  return fine_pole_weights(sensor.rotation() *
+                           (q.normalized().toRotationMatrix() * sensor.reference));
+}
+
 // Local circular prediction for a fine Sun or Earth sensor. Limit the
 // angular shift by forward support and the paired projections at a pole.
 // See the estimator guide. Relative angles keep equal predictions exact.
-template <typename Angle, typename Weight>
-inline double circular_mean(int count, Angle angle, Weight weight,
-                            double fallback) {
+// pole(k) is the weight from fine_pole_weights: a point at a projection pole
+// takes the centre's angle.
+template <typename Angle, typename Weight, typename Pole>
+inline double circular_mean(int count, Angle angle, Weight weight, Pole pole, double fallback) {
   const double pi = 3.14159265358979323846;
   double sine = 0.0;
   double cosine = 0.0;
   const int n = count / 2;
   double bound = 1.0;
+  const auto projection = [&](int k) {
+    return pole(k) * std::cos(angle(k) - fallback) + (1.0 - pole(k));
+  };
   for (int k = 0; k < count; ++k) {
     const double relative = angle(k) - fallback;
-    sine += weight(k) * std::sin(relative);
-    cosine += weight(k) * std::cos(relative);
+    sine += weight(k) * (pole(k) * std::sin(relative));
+    cosine += weight(k) * projection(k);
     if (k > 0 && k <= n) {
-      const double pair = std::abs(std::cos(relative)) +
-                          std::abs(std::cos(angle(k + n) - fallback));
+      const double pair = std::abs(projection(k)) + std::abs(projection(k + n));
       bound = std::min(bound, pair);
     }
   }
@@ -135,27 +167,41 @@ inline double circular_mean(int count, Angle angle, Weight weight,
 // side of the angle cut. Smooth its signed deviation there, retaining the
 // variance of the two possible branches as independent measurement noise.
 // Only the centre can have a negative weight, so leave it untouched.
-template <typename Deviations, typename Weights>
-inline Eigen::Matrix2d smooth_fine_deviations(Deviations &dz,
-                                              const Weights &w_m) {
+// Near a projection pole (weight poles(k, j) < 1) the point's angle is its
+// own with probability poles(k, j) and the centre's otherwise. Use the mean
+// and variance of that mixture. See the estimator guide.
+template <typename Deviations, typename Weights, typename Poles>
+inline Eigen::Matrix2d smooth_fine_deviations(Deviations &dz, const Weights &w_m,
+                                              const Poles &poles) {
   constexpr double pi = 3.14159265358979323846;
   Eigen::Matrix2d extra = Eigen::Matrix2d::Zero();
   for (int j = 0; j < 2; ++j) {
+    const double centre = dz(0, j);
     double spread = 0.0;
     for (Eigen::Index k = 1; k < dz.rows(); ++k) {
       const double angle = dz(k, j);
-      spread += w_m[k] * (angle * angle);
+      const double rho = poles(k, j);
+      spread += w_m[k] * (rho * (angle * angle) + (1.0 - rho) * (centre * centre));
     }
     const double width = std::min(0.5 * pi, spread / (4.0 * pi));
     for (Eigen::Index k = 1; k < dz.rows(); ++k) {
-      const double angle = dz(k, j);
+      double angle = dz(k, j);
       const double gap = pi - std::abs(angle);
+      double variance = 0.0;
       if (gap < width) {
         const double x = gap / width;
         const double sign_mean = 0.5 * x * (3.0 - x * x);
-        dz(k, j) = std::copysign(pi * sign_mean - gap, angle);
-        extra(j, j) += w_m[k] * (pi * pi) * (1.0 - sign_mean * sign_mean);
+        angle = std::copysign(pi * sign_mean - gap, angle);
+        variance = (pi * pi) * (1.0 - sign_mean * sign_mean);
       }
+      const double rho = poles(k, j);
+      if (rho < 1.0) {
+        const double offset = angle - centre;
+        variance = rho * variance + rho * (1.0 - rho) * (offset * offset);
+        angle = rho * angle + (1.0 - rho) * centre;
+      }
+      dz(k, j) = angle;
+      extra(j, j) += w_m[k] * variance;
     }
   }
   return extra;

@@ -1008,10 +1008,50 @@ matches the ordinary deviation and its first derivative.
 
 This is a local approximation that treats the two sign choices independently.
 The optional underweighting adds its own covariance term. Check acquisition
-separately from tracking. An angle at a projection pole, with both arguments
-of its $\operatorname{atan2}$ zero, is undefined. A broad prior can put a
-sigma point there even for a valid reading. The interpolation does not
-guarantee continuity at such a pole.
+separately from tracking.
+
+An angle at a projection pole, with both arguments of its
+$\operatorname{atan2}$ zero, is undefined. This happens when a sigma point
+turns the target onto the sensor's y axis (for $\operatorname{atan2}(x,z)$)
+or x axis (for $\operatorname{atan2}(y,z)$), 90° from the boresight. A broad
+prior can put a sigma point there even for a valid reading, and near it an
+arbitrarily small rotation moves the angle by up to half a turn. For each
+sigma point and angle let $r$ be the distance of the unit target direction
+from that axis, $\sqrt{x^2+z^2}$ or $\sqrt{y^2+z^2}$, and
+$\rho=t^2(3-2t)$ with $t=\min(1, r/0.1)$. The filters treat the point's angle
+as its own with probability $\rho$ and as the central point's angle $a_0$
+otherwise:
+
+- the circular sums use $\rho_k\sin d_k$ and $\rho_k\cos d_k+1-\rho_k$,
+  and the pair bound uses the same projections;
+- with $c$ the deviation of the central point from the prediction and $u_k$
+  the deviation after the interpolation above, with remaining variance
+  $v_k$, the filters use the deviation $\rho_k u_k+(1-\rho_k)c$ and add
+  $w_k^m\left(\rho_k v_k+\rho_k(1-\rho_k)(u_k-c)^2\right)$ to that angle's
+  innovation variance. These are the mean and variance of the mixture.
+
+Outside the disc, $r\ge 0.1$, nothing changes. This is about 84° or more
+from the boresight, well outside a typical field of view. At the pole the
+point carries no information about that angle and adds no variance.
+When an off-centre sigma point crosses a pole and the central point's angle
+is well defined, the posterior is continuous, but it can still change
+quickly there: a prior that puts a sigma point near a pole is too broad for
+the angles to be described by the sigma points. This rule does not cover a
+central point that is itself on a pole. The circular mean is anchored on
+the centre's angle, and that anchor still jumps, inside the 0.1 disc as
+well. For example, with the predicted attitude putting the target 90° from
+the boresight, on the pole, a reading within a nanoradian of the boresight,
+an attitude standard deviation of 0.45 per axis and rate variance
+$10^{-4}$, the posteriors for the two signs of a $10^{-9}$ offset differ by
+26.8° in the augmented filters, 18.2° in the sequential ones and 37.9° in
+the batched UKF. This predates the rule (27.6° in the augmented filters
+before). Such a prediction is far from the reading, which is an acquisition
+case; see the acquisition advice above. With an attitude standard
+deviation of $(\pi/2-\operatorname{atan}0.45)/\sqrt{3}$ per axis, rate
+variance $10^{-4}$, the identity attitude and a matched reading from
+$(0.45,\pm10^{-9},1)$, the augmented UKF and SRUKF estimates were 15.3° apart
+and now agree. The six-state filters, at their own spread $\sqrt 6$, were
+5.7° (sequential) and 6.2° (batched) apart.
 
 The update approximates the posterior and does not integrate the visibility
 indicator above. A missing sample can also have causes such as eclipse or

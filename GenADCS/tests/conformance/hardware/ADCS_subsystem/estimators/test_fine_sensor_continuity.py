@@ -25,6 +25,10 @@ GenADCS filter:
   offset (``300 * offset`` is a safe bound used here). The comparison it
   replaces moved the attitude by up to 15 degrees for an offset of 1e-12 rad,
   with a sign that followed the offset.
+* a sigma point that turns the target onto a projection pole, where both
+  arguments of one ``atan2`` vanish: the posterior must not follow the sign
+  of a nanoradian offset and must change by at most 1 degree per 0.004 rad
+  of offset. The augmented filters used to jump 15.3 degrees.
 * a tight prior and a reading a small angle off the prediction: the linear
   Kalman update, ``d = delta * P / (P + R)`` about the axis perpendicular to
   both the boresight and the offset.
@@ -34,6 +38,7 @@ GenADCS filter:
 """
 
 from importlib import import_module
+from itertools import pairwise
 from typing import Any, cast
 
 import numpy as np
@@ -180,6 +185,13 @@ def _rotation_angle(q: np.ndarray) -> float:
     """Angle of the rotation a quaternion represents, in radians."""
     q = np.asarray(q, float)
     return float(2.0 * np.arctan2(np.linalg.norm(q[1:]), abs(q[0])))
+
+
+def _quaternion_difference(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """``a * conj(b)`` for scalar-first quaternions."""
+    w1, v1 = a[0], a[1:]
+    w2, v2 = b[0], -b[1:]
+    return np.concatenate(([w1 * w2 - v1 @ v2], w1 * v2 + w2 * v1 + np.cross(v1, v2)))
 
 
 def _unit(x: float, y: float) -> np.ndarray:
@@ -343,6 +355,51 @@ def test_fine_sensor_at_a_pole_or_cancellation(
                 IDENTITY.copy(), np.zeros(3), p.copy(), 0.0, z + np.array([1e-5, 0.0])
             )
             assert 1e-8 < _rotation_angle(np.asarray(q2)) < 3e-5
+
+
+@pytest.mark.parametrize("filter_name", FILTERS)
+@pytest.mark.parametrize("axis", (0, 1))
+def test_sigma_point_on_a_projection_pole_does_not_jump(
+    adcs_api: Any, filter_name: str, axis: int
+) -> None:
+    """One sigma point turns the target onto a pole of the other angle (issue #1037).
+
+    The target is along ``(0.45, e, 1)`` (or ``(e, 0.45, 1)``), the attitude is
+    right and the reading matches. Each filter uses its default sigma spread
+    ``gamma`` (sqrt(3) for the augmented filters, sqrt(6) for the others) and a
+    per-axis attitude standard deviation ``(pi/2 - atan(0.45)) / gamma``. The
+    sigma point rotated by ``pi/2 - atan(0.45)`` turns the target onto the
+    sensor's x (or y) axis, where both arguments of the other angle's
+    ``atan2`` are about ``e``. That angle then followed the sign of ``e``: the
+    augmented estimates for ``e = +-1e-9`` were 15.3 degrees apart, the
+    sequential 5.7 and the batched 6.2.
+
+    The posterior must not depend on the sign of ``e`` beyond the size of
+    ``e``, and must vary continuously as the sigma point crosses the pole. A
+    step of 0.004 rad in ``e`` may move the estimate by at most 1 degree.
+    """
+    gamma = np.sqrt(3.0 if filter_name.startswith("augmented") else 6.0)
+    sigma = (0.5 * np.pi - np.arctan(0.45)) / gamma
+    prior = np.diag([sigma**2] * 3 + [1e-4] * 3)
+
+    def posterior(offset: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        direction = _unit(0.45, offset) if axis == 0 else _unit(offset, 0.45)
+        step = _step(adcs_api, filter_name, direction, NOISE_VARIANCE, (0.0, 0.0))
+        q, w, p = step(IDENTITY.copy(), np.zeros(3), prior.copy(), 0.0, _reading(direction))
+        q = np.asarray(q)
+        return (q if q[0] >= 0.0 else -q), np.asarray(w), np.asarray(p)
+
+    epsilon = 1e-9
+    left, centre, right = posterior(-epsilon), posterior(0.0), posterior(epsilon)
+    for a, b in ((left, right), (left, centre), (centre, right)):
+        assert 2.0 * np.linalg.norm(a[0] - b[0]) < 10 * epsilon
+        np.testing.assert_allclose(a[1], b[1], rtol=0, atol=10 * epsilon)
+        np.testing.assert_allclose(a[2], b[2], rtol=0, atol=50 * epsilon)
+        assert np.linalg.eigvalsh(a[2]).min() > 0.0
+
+    estimates = [posterior(offset)[0] for offset in np.linspace(-0.2, 0.2, 101)]
+    steps = [_rotation_angle(_quaternion_difference(a, b)) for a, b in pairwise(estimates)]
+    assert np.degrees(max(steps)) < 1.0
 
 
 @pytest.mark.parametrize("filter_name", FILTERS)

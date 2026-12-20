@@ -698,7 +698,9 @@ def step(
                 continue
             effective = observed
             if kind == SENSOR_FINE_SUN_SENSOR or kind == SENSOR_FINE_EARTH_SENSOR:
-                dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
+                dz_pts, residual, extra = _fine_deviations(
+                    z_pts, w_m, observed, q_pts, i, sensor_config, references
+                )
                 if fine_sensor_underweighting:
                     extra += _second_order_noise(
                         q, i, sensor_config, references, dx_pts, w_m, z_pts[0]

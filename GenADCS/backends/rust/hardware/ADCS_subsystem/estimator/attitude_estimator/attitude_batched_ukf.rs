@@ -27,7 +27,8 @@ pub use super::attitude_sequential_ukf::{predict, predict_dynamics, predict_with
 use super::process_model::Process;
 use super::base::{AttitudeEstimator, Mat3, Mat6};
 use super::direction_correction::{
-    coarse_sun_censoring, direction_prediction_ungated, innovation_solve, latent_prediction,
+    coarse_sun_censoring, direction_prediction_ungated, fine_pole_weights, innovation_solve,
+    latent_prediction,
 };
 
 use super::innovation::innovation_solve_buffered;
@@ -575,9 +576,12 @@ fn fine_sensor_updates(
         let mut residual = [0.0; 3];
         let scalars_i = config.scalars.get(i).copied().unwrap_or([0.0; 3]);
         let mut r = sensor_noise_matrix(kind, 2, &config.noise_cholesky[i], scalars_i);
+        let poles: [[f64; 2]; SIGMA_COUNT] =
+            std::array::from_fn(|k| fine_pole_weights(config, i, q_pts[k]));
         for a in 0..2 {
             let mut angles: [f64; SIGMA_COUNT] = std::array::from_fn(|k| z_pts[k][a]);
-            let (mean, variance) = fine_deviations(&mut angles, &w_m);
+            let pole: [f64; SIGMA_COUNT] = std::array::from_fn(|k| poles[k][a]);
+            let (mean, variance) = fine_deviations(&mut angles, &w_m, &pole);
             for k in 0..SIGMA_COUNT {
                 dz_pts[k][a] = angles[k];
             }
