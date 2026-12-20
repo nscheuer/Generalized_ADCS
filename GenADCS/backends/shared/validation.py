@@ -206,7 +206,10 @@ def validate_wheel_misalignment(wheels: Collection[Any]) -> None:
             raise NotImplementedError(
                 f"ReactionWheel[{idx}].misalignment is not implemented. "
                 "Set orientation to the actual spin axis in body coordinates "
-                "and leave misalignment at (0, 0, 0)."
+                "and leave misalignment at (0, 0, 0). To model a misaligned "
+                "wheel, give the real satellite the tilted orientation and keep "
+                "the nominal axis in the filter's model satellite "
+                "(model_satellite or estimator_models)."
             )
 
 

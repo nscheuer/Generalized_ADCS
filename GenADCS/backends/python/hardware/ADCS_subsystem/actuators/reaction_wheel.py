@@ -28,9 +28,11 @@ class ReactionWheel:
     stored rotor momentum in N m s. The optional ``speed_sensor`` measures
     the rotor speed relative to its housing independently of motor commands.
 
-    The configuration stores ``misalignment``, but propagation uses only
-    ``orientation``. To simulate a tilted wheel, set its actual spin axis
-    in ``orientation``.
+    ``misalignment`` is not modelled: simulation setup rejects a nonzero
+    value with ``NotImplementedError``. To simulate a tilted wheel, set its
+    actual spin axis in ``orientation`` on the real satellite and keep the
+    nominal axis in the filter's model satellite (``model_satellite`` or
+    ``estimator_models``).
     """
 
     position: tuple[float, float, float]

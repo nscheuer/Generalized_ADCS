@@ -31,6 +31,11 @@ For example, `(0, 0, 0)` puts a panel normal along body +Z. A wheel spinning
 about that axis needs a direction such as `(0, 0, 1)`. A sensor aligned
 with the body uses `[1, 0, 0, 0]`.
 
+`ReactionWheel.misalignment` is not modelled, and simulation setup rejects
+a nonzero value on every backend. To simulate a misaligned wheel, give the
+real satellite the tilted `orientation` and keep the nominal axis in the
+filter's model satellite (`model_satellite` or `estimator_models`).
+
 ## API Reference
 
 ::::{tab-set}

@@ -3,6 +3,10 @@
 /// must have a nonzero finite norm. The constructor defaults misalignment
 /// to zero when omitted or set to None.
 ///
+/// Misalignment is not modelled: simulation setup rejects a nonzero value.
+/// To simulate a tilted wheel, set the tilted orientation on the real
+/// satellite and keep the nominal axis in the model satellite.
+///
 /// Assign a new vector to update both the Python reference and the native
 /// values. An invalid assignment leaves both unchanged. Editing a retained
 /// list or array in place bypasses the setter.

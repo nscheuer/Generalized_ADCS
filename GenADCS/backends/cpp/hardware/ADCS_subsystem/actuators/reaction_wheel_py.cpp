@@ -64,7 +64,9 @@ void bind_reaction_wheel(py::module_ &module) {
            "Create a wheel at body-frame position (m). orientation is the spin direction in body "
            "axes (finite and nonzero). rotational_inertia is the rotor inertia about that axis in "
            "kg m^2, max_torque the torque limit in N m and max_momentum the limit on stored rotor "
-           "momentum in N m s. misalignment is stored; propagation uses only orientation. "
+           "momentum in N m s. misalignment is not modelled: simulation setup rejects a nonzero "
+           "value. To simulate a tilted wheel, set the tilted orientation on the real satellite "
+           "and keep the nominal axis in the model satellite. "
            "speed_sensor optionally measures rotor speed in rad/s.")
       .def_property(
           "speed_sensor", [](const BoundReactionWheel &self) { return self.speed_sensor; },
