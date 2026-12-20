@@ -204,7 +204,7 @@ bool SpaceWeather::covers(double epoch_jd) const {
 
 SpaceWeatherValues SpaceWeather::indices(double epoch_jd) const {
   if (!covers(epoch_jd)) {
-    throw std::out_of_range("epoch is outside the space-weather record");
+    throw std::invalid_argument("epoch is outside the space-weather record");
   }
   const std::array<double, 3> none{SpaceWeatherIndices::unpinned,
                                    SpaceWeatherIndices::unpinned,

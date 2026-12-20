@@ -53,6 +53,9 @@ endpoint such as 0.6 s on the sixth 0.1 s step. A run ending at
 0.5999999999999 s still integrates the partial step, but it does not
 produce a sixth sensor tick. With `ResultsFormat(N=3)`, the first run
 records rows at 0, 0.3 and 0.6 s and the shorter run records only 0 and 0.3 s.
+`simulate()` and `simulate_constellation()` warn once, on every backend,
+when `tf` is not on that recording grid, a whole step that is a multiple of
+`ResultsFormat.N`, because the state at `tf` is then not in the result.
 
 ```{toctree}
 :maxdepth: 1

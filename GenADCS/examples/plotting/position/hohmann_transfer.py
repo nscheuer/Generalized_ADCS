@@ -89,7 +89,9 @@ def main(backend: str = BACKEND, show: bool = True):
     t_b1_end = t_b1_start + dt_b1
     t_b2_start = (t_b1_start + 0.5 * dt_b1) + t_transfer - 0.5 * dt_b2
     t_b2_end = t_b2_start + dt_b2
-    tf = t_b2_end + 6_500.0  # include ~1 full orbit at the target 1000 km altitude
+    # Include ~1 full orbit at the target 1000 km altitude. A whole number of
+    # 1 s steps keeps the final state in the result.
+    tf = float(math.ceil(t_b2_end + 6_500.0))
 
     wheels = [
         ReactionWheel((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), 1e-3, 0.2, 1.0, name="rw_x"),

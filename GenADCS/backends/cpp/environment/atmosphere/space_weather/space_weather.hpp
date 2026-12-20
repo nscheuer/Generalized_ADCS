@@ -43,7 +43,7 @@ public:
   const std::vector<bool> &estimated() const { return estimated_; }
   /// @brief Whether the UTC day containing epoch_jd is recorded.
   bool covers(double epoch_jd) const;
-  /// @brief Recorded indices; throws std::out_of_range outside the record.
+  /// @brief Recorded indices; throws std::invalid_argument outside the record.
   SpaceWeatherValues indices(double epoch_jd) const;
 
 private:

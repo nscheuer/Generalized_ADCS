@@ -1,6 +1,6 @@
 # Simulation Configuration (`simulation_config`)
 
-The `SimulationConfig` class stores configuration values. Pass the satellite, environment, dynamics, initial state and solver separately to `simulate()`. Its supported backends are Python (`"Python"`), C++ (`"C"` or `"cpp"`) and Rust (`"Rust"` or `"rust"`).
+The `SimulationConfig` class stores configuration values. Pass the satellite, environment, dynamics, initial state and solver separately to `simulate()`. Its `backend` is a stored label, `"Python"`, `"C"` or `"Rust"`; any other value raises `ValueError`. It does not select the backend of `simulate()`, which takes its own `backend` argument.
 
 ## API Reference
 
@@ -26,7 +26,7 @@ The `SimulationConfig` class stores configuration values. Pass the satellite, en
 
 .. cpp:class:: SimulationConfig
 
-   Top-level simulation configuration specifying the execution backend.
+   Stored simulation configuration holding a backend label.
 
    .. cpp:function:: explicit SimulationConfig(std::string backend = "Python")
 
@@ -45,7 +45,7 @@ The `SimulationConfig` class stores configuration values. Pass the satellite, en
 ```{eval-rst}
 .. describe:: enum SimulationBackend
 
-   Backend selection for simulation execution (``Python``, ``C``, ``Rust``, ``Jax``).
+   Backend selection for simulation execution (``Python``, ``C``, ``Rust``).
 
 .. describe:: fn SimulationBackend::parse(value: &str) -> Result<Self, &'static str>
 
@@ -57,7 +57,7 @@ The `SimulationConfig` class stores configuration values. Pass the satellite, en
 
 .. describe:: struct SimulationConfig
 
-   Top-level simulation configuration specifying the backend and epoch.
+   Stored simulation configuration holding a backend label and epoch.
 
    :field backend: ``String`` — Canonical execution backend name.
    :field julian_date: ``f64`` — Initial simulation epoch as a Julian date.

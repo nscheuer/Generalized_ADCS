@@ -57,6 +57,9 @@ A result from 3.0 can differ from the same setup on 0.2.2 or on an earlier 3.0 b
 - **`DE421` observer.** `observer` of `DE421.position_eci`, `velocity_eci` and `state_eci` is keyword-only on the C++ backend, as on Python and Rust. A positional third argument raises `TypeError` (#934).
 - **`recorded_rows`.** The C++ `recorded_rows` takes the keyword `times_s`, as Python and Rust do. The keyword `times` raises `TypeError`; positional calls are unchanged (#934).
 - **Rust sensor calls (3.0 series).** The Rust `Sensor` takes the keyword-only `owner`, which names the sensor in bias-model size errors as in Python (it raised `TypeError` before). The Rust `scalar_sun_measurement` kernel takes `earthshine=0.0`, added before bias, noise and clamping, and accepts a one-element `noise_draw` array as the Python kernel does as well as a number (#934).
+- **Epochs outside model data (3.0 series).** On the C++ backend an epoch outside the IGRF-14 or CHAOS-8.7 coefficients or the DE421 kernel raises `ValueError`, as on Python and Rust. It raised `IndexError` (`std::out_of_range`). DE421 now gives the Python and Rust message, "no SPK segment covers the requested target and epoch" (issue #1055).
+- **Final time off the recording grid (3.0 series).** `simulate()` and `simulate_constellation()` warn once, on every backend, when `tf` is not a multiple of `dt * ResultsFormat.N`. The run still integrates to `tf`, but the last row is the last multiple of `dt * N` before it, so the state at `tf` is not in the result. Nothing else changes (issue #1055).
+- **`SimulationConfig` backend (3.0 series).** `SimulationConfig` accepts only `"Python"`, `"C"` and `"Rust"` on every backend; `"JAX"` raises `ValueError` (the Rust enum loses `SimulationBackend::Jax`). It is a stored label: `simulate()` does not take `SimulationConfig` (issue #1055).
 
 ### Constants (3.0 series)
 

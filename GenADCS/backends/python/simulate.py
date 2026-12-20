@@ -24,6 +24,7 @@ from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_spac
 from GenADCS.backends.shared.validation import (
     warn_if_j_gravity_unused,
     warn_if_mekf_step_unreliable,
+    warn_if_tf_off_record_grid,
 )
 
 from .config import DynamicsConfig
@@ -304,6 +305,7 @@ def simulate(
     )
     warn_if_j_gravity_unused(environment, dynamics, solver)
     warn_if_mekf_step_unreliable(satellite, solver)
+    warn_if_tf_off_record_grid(solver, resultsformat)
     check_single_biases(resultsformat, satellite, entry_models)
     resultsformat = single_results_format(resultsformat, satellite)
     orbit_estimator = getattr(satellite.adcs, "orbit_estimator", None)

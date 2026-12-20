@@ -54,17 +54,17 @@ def test_default_backend_and_required_dependencies_are_preserved() -> None:
     assert dependencies[2].wheel_counts == [2]
 
 
-@pytest.mark.parametrize("backend", ["Python", "C", "Rust", "JAX"])
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
 def test_each_supported_backend_is_accepted(backend: str) -> None:
     dependencies = make_dependencies()
     config = SimulationConfig(*dependencies, backend=backend)
     assert config.backend == backend
 
 
-@pytest.mark.parametrize("backend", ["", "CUDA", None, 1])
+@pytest.mark.parametrize("backend", ["", "CUDA", "JAX", None, 1])
 def test_unsupported_backend_is_rejected_with_clear_error(backend: Any) -> None:
     dependencies = make_dependencies()
-    with pytest.raises(ValueError, match="backend must be Python, C, Rust, or JAX"):
+    with pytest.raises(ValueError, match="backend must be Python, C, or Rust"):
         SimulationConfig(*dependencies, backend=backend)
     # Backend validation happens before the state is consulted.
     assert dependencies[2].wheel_counts == []

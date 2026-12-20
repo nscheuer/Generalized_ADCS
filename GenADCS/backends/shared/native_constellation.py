@@ -34,6 +34,7 @@ from .validation import (
     normalize_model_satellites,
     warn_if_j_gravity_unused,
     warn_if_mekf_step_unreliable,
+    warn_if_tf_off_record_grid,
 )
 
 
@@ -117,6 +118,8 @@ def simulate_native_constellation(
     # The batched RK4 kernel has only one model slot per spacecraft.
     # The native single-member kernels support separate estimator models.
     if synchronous and not any(overrides):
+        # Other runs delegate to simulate(), which issues its own warning.
+        warn_if_tf_off_record_grid(solver, resultsformat)
         members = Members(flights, dyn_list, state_list, assumed, seeds)
         return _run_rk4(
             members, environment, epoch_jd, coupled_solver, resultsformat, backend, integrate_rk4

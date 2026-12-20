@@ -11,7 +11,10 @@ from GenADCS.backends.python.state import State
 
 @dataclass(slots=True)
 class SimulationConfig:
-    r"""Top-level configuration container for an ADCS simulation.
+    r"""Stored configuration values of one ADCS simulation.
+
+    ``simulate()`` does not take this class: pass the satellite, environment,
+    dynamics, initial state and solver to it separately.
 
     :param satellite: Spacecraft hardware configuration.
     :type satellite: Satellite
@@ -23,7 +26,7 @@ class SimulationConfig:
     :type propagator: Propagator
     :param solver: Simulation solver configuration.
     :type solver: Solver
-    :param backend: Stored label (``"Python"``, ``"C"``, ``"Rust"``, or ``"JAX"``). Only the first three run in ``simulate()``.
+    :param backend: Stored label, ``"Python"``, ``"C"`` or ``"Rust"``.
     :type backend: str
 
     """
@@ -38,8 +41,8 @@ class SimulationConfig:
     julian_date: float = field(init=False)
 
     def __post_init__(self) -> None:
-        if self.backend not in ("Python", "C", "Rust", "JAX"):
-            raise ValueError("backend must be Python, C, Rust, or JAX")
+        if self.backend not in ("Python", "C", "Rust"):
+            raise ValueError("backend must be Python, C, or Rust")
         self.state_record = self.state.to_record(
             len(self.satellite.adcs.reaction_wheels)
         )

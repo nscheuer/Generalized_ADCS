@@ -192,7 +192,7 @@ def test_single_run_benchmark(
     "name, arguments",
     [
         ("benchmarks.compare_native_backends", "--steps 8 --repeats 1"),
-        ("benchmarks.monte_carlo_scaling", "--steps 8 --runs 2 --workers 2"),
+        ("benchmarks.monte_carlo_scaling", "--steps 10 --runs 2 --workers 2"),
         ("benchmarks.single_import_backend_switch", "--steps 8 --repeats 1"),
         ("benchmarks.single_import_backend_switch", "--steps 8 --repeats 1 --adaptive"),
         (
