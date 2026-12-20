@@ -60,6 +60,13 @@ class ReferenceTests(unittest.TestCase):
         self.assertEqual(run["reference_estimated_error"]["position_m"],
                          orbit["estimated_error"]["position_m"])
 
+    def test_console_spread_in_steps_per_second(self):
+        self.assertEqual(runner.spread_text([0.1], 100), "")
+        self.assertEqual(runner.spread_text([0.2, 0.1], 100), ", range 500-1,000, n=2")
+        self.assertEqual(
+            runner.spread_text([0.1, 0.2, 0.1, 0.2], 100), ", middle half 500-1,000, n=4"
+        )
+
     def test_no_completed_runner_preserves_prior_results(self):
         self.assertEqual(runner.S.reference_solutions(iter(())), {})
         with tempfile.TemporaryDirectory() as folder:
