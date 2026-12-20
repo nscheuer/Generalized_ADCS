@@ -90,6 +90,10 @@ public:
   /// prediction).
   ProcessInputs advance(const ProcessEnvironment &environment,
                         Eigen::VectorXd commands, Eigen::VectorXd momentum);
+  /// Start the next step from the wheel momentum predicted at the end of
+  /// this one: h_i - u_i dt - J_r,i a_i . (w_end - w_start). Use it where a
+  /// step ends without a new wheel reading.
+  void carry_momentum(const ProcessInputs &inputs, double dt, const Eigen::Vector3d &rate_change);
   unsigned flags;
   Eigen::Matrix3d inertia, inverse_bus;
   Eigen::MatrixXd wheel_axes;

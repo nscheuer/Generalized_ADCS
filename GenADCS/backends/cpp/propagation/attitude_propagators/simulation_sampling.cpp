@@ -912,8 +912,9 @@ void SimulationSampler::update_attitude(const Vector &state, double time) {
       const auto n_w = runtime_.requested_wheel().size();
       Vector momentum = Vector::Zero(n_w);
       if (!wheel_sensors_.empty()) {
-        // Intermediate thruster switches are not sample times. Keep the
-        // earlier reading and use the selected estimator's own rotor model.
+        // Intermediate changes are not sample times. Keep the earlier
+        // reading there; the prediction then carries its own momentum on.
+        // Use the selected estimator's own rotor model.
         const auto &speeds = end_time == time ? wheel_speeds_ : previous_speeds_;
         momentum = process_->wheel_inertias.cwiseProduct(speeds);
       } else {
@@ -956,7 +957,12 @@ void SimulationSampler::update_attitude(const Vector &state, double time) {
         inputs.emplace(std::move(part));
         break;
       }
-      predict_interval(boundary.time - previous_time_, part);
+      const double span = boundary.time - previous_time_;
+      const Eigen::Vector3d rate = augmented ? aug_estimate_.rate : estimate_.rate;
+      predict_interval(span, part);
+      if (!wheel_sensors_.empty())
+        process_->carry_momentum(part, span,
+                                 (augmented ? aug_estimate_.rate : estimate_.rate) - rate);
       previous_time_ = boundary.time;
     }
     if (!inputs)

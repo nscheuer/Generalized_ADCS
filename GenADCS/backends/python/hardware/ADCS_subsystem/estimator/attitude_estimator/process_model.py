@@ -218,6 +218,23 @@ def advance_inputs(
 
 
 @njit(cache=True, nogil=True)
+def carry_momentum(
+    model: tuple[np.ndarray, ...], inputs: Any, dt: float, rate_change: np.ndarray
+) -> None:
+    """Start the next step from the wheel momentum predicted at the end of this one.
+
+    Use it where a step ends without a new wheel reading. The model's
+    ``hdot_i = -u_i - J_r,i a_i . wdot`` integrates exactly to
+    ``h_i - u_i dt - J_r,i a_i . (w_end - w_start)``.
+    """
+    memory = model[14]
+    for i in range(inputs[1].size):
+        memory[ENVIRONMENT_SIZE + i] = (
+            inputs[1][i] - inputs[0][i] * dt - model[4][i] * np.dot(model[3][i], rate_change)
+        )
+
+
+@njit(cache=True, nogil=True)
 def interpolate(start: np.ndarray, end: np.ndarray, fraction: float) -> np.ndarray:
     """Environment entries at ``t0 + fraction dt``, linear between the ends."""
     return (1.0 - fraction) * start + fraction * end
