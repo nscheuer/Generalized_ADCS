@@ -7,6 +7,7 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
 )
 from GenADCS.backends.python.bias.bias import Bias
 from GenADCS.backends.python.helpers.random.philox import next_draw
+from GenADCS.backends.shared.validation import noise_cholesky
 
 from .kernels import vector_measurement
 from .sensor import Sensor, StandaloneStream, advance_sensor_bias
@@ -45,7 +46,7 @@ class Accelerometer:
         self.misalignment = base.misalignment
         self.saturation_value = base.saturation_value
         self.noise = base.noise
-        self.noise_cholesky = np.linalg.cholesky(self.noise)
+        self.noise_cholesky = noise_cholesky(self.noise)
         self.bias = base.bias
         self.bias_model = base.bias_model
         self.estimate_bias = base.estimate_bias

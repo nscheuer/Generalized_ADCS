@@ -4,7 +4,7 @@ import numpy as np
 
 from GenADCS.backends.python.bias.bias import Bias, as_bias_model
 from GenADCS.backends.python.helpers.random.philox import next_draw
-from GenADCS.backends.shared.validation import check_shape
+from GenADCS.backends.shared.validation import check_shape, noise_cholesky
 
 from .kernels import gnss_measurement
 from .sensor import StandaloneStream, advance_sensor_bias
@@ -27,7 +27,7 @@ class GNSS:
         if not isinstance(bias, Bias):
             check_shape("bias", bias, (6,))
         self.noise = noise
-        self.noise_cholesky = np.linalg.cholesky(noise)
+        self.noise_cholesky = noise_cholesky(noise)
         self.bias_model, self.bias = as_bias_model(bias, 6, "GNSS")
         self.estimate_bias = bool(estimate_bias)
         self.enabled = True

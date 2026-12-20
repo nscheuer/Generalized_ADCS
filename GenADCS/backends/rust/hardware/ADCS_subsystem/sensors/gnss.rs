@@ -26,6 +26,7 @@ impl GNSS {
         if noise.len() != 6 || noise.iter().any(|r| r.len() != 6) || bias.len() != 6 {
             return Err("noise must be 6x6 and bias must have 6 components");
         }
+        kernels::require_symmetric(6, |i, j| noise[i][j])?;
         let mut l = [[0.; 6]; 6];
         for i in 0..6 {
             for j in 0..=i {

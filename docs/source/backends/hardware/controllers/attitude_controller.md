@@ -31,7 +31,7 @@ $$
 
 - `LPAllocator` and `QPAllocator` point first, with the wheels and magnetorquers together. The dump then uses the capacity that is left, and it is [scaled to fit every actuator limit](desaturation/hogan_schaub_desaturation.md). It does not change the body torque if the wheels can produce torque about all three axes. With one or two wheels it generally does.
 
-All four then apply the projected wheel bias, scaled to fit the wheel limits. Without a usable field reading, the dump command is zero.
+All four then apply the projected wheel bias, scaled to fit the wheel limits. Without a usable field reading, the dump command is zero. A satellite with magnetorquers needs a `Magnetometer` for the LP or QP allocator or for a dump with `mtq_gain` > 0; setup raises `ValueError` without one.
 
 `reference_torque` records $\boldsymbol{\tau}_c$. To compare it with the commands during dumping, add the predicted magnetic torque to the body torque from the wheels. Agreement requires enough actuator authority, and with LP or QP dumping also wheels that span all three axes.
 

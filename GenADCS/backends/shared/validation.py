@@ -158,6 +158,24 @@ def check_shape(name: str, value: np.ndarray, shape: tuple[int, ...]) -> None:
         raise ValueError(f"{name} must have shape {shape}, got {value.shape}")
 
 
+def noise_cholesky(noise: object) -> np.ndarray:
+    """Return the lower Cholesky factor of a sensor noise covariance after checking it.
+
+    The covariance must be finite, symmetric to roundoff and positive definite,
+    as on the C++ and Rust backends.
+    """
+    matrix = np.asarray(noise, dtype=np.float64)
+    if not np.isfinite(matrix).all():
+        raise ValueError("noise covariance must be finite")
+    scale = float(np.max(np.abs(matrix), initial=0.0))
+    if np.any(np.abs(matrix - matrix.T) > 1e-12 * scale):
+        raise ValueError("noise covariance must be symmetric")
+    try:
+        return np.linalg.cholesky(matrix)
+    except np.linalg.LinAlgError:
+        raise ValueError("noise covariance must be positive definite") from None
+
+
 def symmetric_geometry_inertia(value: object) -> np.ndarray:
     """Prepare one satellite's tensor without changing its input geometry.
 
@@ -615,6 +633,27 @@ def _actuator_acceleration_bound(satellite: Any) -> float:
     except (AttributeError, TypeError, ValueError):
         return 0.0
     return torque / smallest if smallest > 0.0 else 0.0
+
+
+def warn_if_initial_wheel_momentum_clipped(satellite: Any, state: Any) -> None:
+    """Warn when an initial wheel momentum exceeds that wheel's ``max_momentum``.
+
+    The run clips it to the limit at t = 0 and moves the excess into the body
+    rate, so the first recorded state differs from ``state``.
+    """
+    wheels = getattr(getattr(satellite, "adcs", None), "reaction_wheels", ()) or ()
+    internal = getattr(state, "internal", None)
+    momenta = np.asarray(getattr(internal, "wheel_momentum", ()), dtype=np.float64).ravel()
+    for index, (wheel, momentum) in enumerate(zip(wheels, momenta)):
+        limit = float(wheel.max_momentum)
+        if abs(momentum) > limit:
+            warnings.warn(
+                f"ReactionWheel[{index}] initial momentum {momentum:g} N m s exceeds "
+                f"max_momentum {limit:g} N m s. The run clips it to the limit at t = 0 "
+                "and moves the excess into the body rate.",
+                UserWarning,
+                stacklevel=3,
+            )
 
 
 def warn_if_mekf_step_unreliable(satellite: Any, solver: Any) -> None:

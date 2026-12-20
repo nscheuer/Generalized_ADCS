@@ -16,6 +16,7 @@ from GenADCS.backends.python.environment.star_catalogue.star_catalogue import (
     EARTH_RADIUS_M,
 )
 from GenADCS.backends.python.helpers.random.philox import next_draw
+from GenADCS.backends.shared.validation import noise_cholesky
 
 from .kernels import (
     star_tracker_earth_excluded,
@@ -93,7 +94,7 @@ class AutonomousStarTracker:
         self.misalignment = base.misalignment
         self.saturation_value = base.saturation_value
         self.noise = base.noise
-        self.noise_cholesky = np.linalg.cholesky(self.noise)
+        self.noise_cholesky = noise_cholesky(self.noise)
         self.bias = base.bias
         self.estimate_bias = base.estimate_bias
         self.enabled = base.enabled

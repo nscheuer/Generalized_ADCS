@@ -1,5 +1,6 @@
 #include "autonomous_star_tracker.hpp"
 #include "../../../helpers/earth_constants.hpp"
+#include "kernels.hpp"
 #include "philox.hpp"
 #include "sensor_kernels.hpp"
 
@@ -18,7 +19,7 @@ AutonomousStarTracker::AutonomousStarTracker(V p, QuatArray o, QuatArray m, doub
                                              M covariance, V b, double fov, bool est_bias,
                                              double limb_margin)
     : position(p), bias(b), orientation(kernels::normalize(o)), misalignment(kernels::normalize(m)),
-      noise(covariance), noise_cholesky(kernels::cholesky(covariance)),
+      noise(covariance), noise_cholesky(kernels::cholesky(kernels::checked_symmetric(covariance))),
       saturation_value(saturation), fov_half_angle(fov), earth_limb_margin(limb_margin),
       estimate_bias(est_bias) {
   if (!(saturation_value > 0.0)) {

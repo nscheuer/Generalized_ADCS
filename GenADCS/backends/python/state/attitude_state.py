@@ -22,11 +22,16 @@ class AttitudeState:
     orientation: Quaternion | np.ndarray
     rates: np.ndarray
 
-    def __post_init__(self) -> None:
-        rates = np.asarray(self.rates, dtype=np.float64)
-        if rates.shape != (3,) or not np.all(np.isfinite(rates)):
-            raise ValueError("rates must be a finite 3-vector")
-        self.rates = np.ascontiguousarray(rates)
+    def __setattr__(self, name: str, value: Any) -> None:
+        # Check on construction and on assignment, as the C++ and Rust states do.
+        if name == "orientation":
+            _components(value)
+        elif name == "rates":
+            rates = np.asarray(value, dtype=np.float64)
+            if rates.shape != (3,) or not np.all(np.isfinite(rates)):
+                raise ValueError("rates must be a finite 3-vector")
+            value = np.ascontiguousarray(rates)
+        object.__setattr__(self, name, value)
 
     @property
     def quaternion_array(self) -> np.ndarray:
@@ -36,14 +41,19 @@ class AttitudeState:
         :rtype: np.ndarray
 
         """
-        if isinstance(self.orientation, Quaternion) or hasattr(self.orientation, "hamilton_components"):
-            components = cast(Any, self.orientation).hamilton_components
-            quaternion: np.ndarray = np.asarray(components, dtype=np.float64)
-        else:
-            quaternion = np.asarray(self.orientation, dtype=np.float64)
-        if quaternion.shape != (4,) or not np.all(np.isfinite(quaternion)):
-            raise ValueError("orientation must resolve to a finite Hamilton quaternion")
-        magnitude = np.linalg.norm(quaternion)
-        if magnitude == 0.0:
-            raise ValueError("orientation quaternion must be nonzero")
-        return cast(np.ndarray, np.ascontiguousarray(quaternion / magnitude))
+        quaternion = _components(self.orientation)
+        return cast(np.ndarray, np.ascontiguousarray(quaternion / np.linalg.norm(quaternion)))
+
+
+def _components(orientation: Any) -> np.ndarray:
+    """Return the Hamilton components after checking they are finite and nonzero."""
+    if isinstance(orientation, Quaternion) or hasattr(orientation, "hamilton_components"):
+        components = cast(Any, orientation).hamilton_components
+        quaternion: np.ndarray = np.asarray(components, dtype=np.float64)
+    else:
+        quaternion = np.asarray(orientation, dtype=np.float64)
+    if quaternion.shape != (4,) or not np.all(np.isfinite(quaternion)):
+        raise ValueError("orientation must resolve to a finite Hamilton quaternion")
+    if not np.any(quaternion):
+        raise ValueError("orientation quaternion must be finite and nonzero")
+    return quaternion

@@ -8,9 +8,9 @@
 namespace omni::hardware::sensors {
 Gyroscope::Gyroscope(V p, QuatArray q, QuatArray mis, double saturation, M covariance, V b,
                      bool est_bias)
-    : position(p), orientation(kernels::normalize(q)),
-      misalignment(kernels::normalize(mis)), saturation_value(saturation),
-      noise(covariance), noise_cholesky(kernels::cholesky(noise)), bias(b),
+    : position(p), orientation(kernels::normalize(q)), misalignment(kernels::normalize(mis)),
+      saturation_value(saturation), noise(covariance),
+      noise_cholesky(kernels::cholesky(kernels::checked_symmetric(noise))), bias(b),
       estimate_bias(est_bias) {
   bias_model = sensor_bias::constant(bias);
   if (!(saturation_value > 0.0)) {

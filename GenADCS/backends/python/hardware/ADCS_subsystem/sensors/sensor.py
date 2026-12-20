@@ -11,7 +11,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from GenADCS.backends.python.bias.bias import Bias, as_bias_model
-from GenADCS.backends.shared.validation import check_shape
+from GenADCS.backends.shared.validation import check_shape, noise_cholesky
 
 
 class StandaloneStream(IntEnum):
@@ -80,8 +80,7 @@ class Sensor:
         for name, norm in (("orientation", orientation_norm), ("misalignment", misalignment_norm)):
             if not np.isfinite(norm) or norm == 0.0:
                 raise ValueError(f"{name} must be a quaternion with nonzero finite norm")
-        if not np.isfinite(noise).all():
-            raise ValueError("noise covariance must be finite")
+        noise_cholesky(noise)
         self.position = position
         self.orientation = orientation / orientation_norm
         self.misalignment = misalignment / misalignment_norm
