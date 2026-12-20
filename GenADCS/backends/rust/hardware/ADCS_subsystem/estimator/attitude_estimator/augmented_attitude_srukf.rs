@@ -118,6 +118,44 @@ impl AugmentedAttitudeSRUKF {
     }
 }
 
+// Only retain a factor if we can rule out a correlation eigenvalue below
+// the existing repair threshold. Forward substitution bounds each row of
+// |L^-1 diag(sqrt(diag(P)))|. Their squared sum bounds the inverse norm.
+pub(crate) fn retain_factor(cache: &mut Vec<f64>, lower: Vec<f64>, p: &[f64], n: usize) {
+    cache.clear();
+    let mut bound = vec![0.; n];
+    let mut total = 0.;
+    for i in 0..n {
+        let diag = lower[i * n + i];
+        let variance = p[i * n + i];
+        if diag <= 0. || variance <= 0. {
+            return;
+        }
+        let mut row = variance.sqrt();
+        for j in 0..i {
+            row += lower[i * n + j].abs() * bound[j];
+        }
+        bound[i] = row / diag;
+        total += bound[i] * bound[i];
+        if !total.is_finite() || total >= 1e8 {
+            return;
+        }
+    }
+    *cache = lower;
+}
+
+pub(crate) fn take_factor(
+    cache: &mut Vec<f64>,
+    p: &[f64],
+    n: usize,
+) -> Result<Vec<f64>, &'static str> {
+    if cache.len() == n * n {
+        Ok(std::mem::take(cache))
+    } else {
+        cholesky_psd_dyn(p, n)
+    }
+}
+
 /// Householder QR on `rows x cols` row-major matrix (`rows >= cols`), returning lower-triangular
 /// `S = R^T` (`cols x cols`) with non-negative diagonal entries.
 pub(crate) fn qr_to_lower_dyn(a_in: &[f64], rows: usize, cols: usize) -> Vec<f64> {
@@ -503,6 +541,7 @@ pub fn step_augmented_srukf(
         beta,
         kappa,
         None,
+        None,
     )
 }
 
@@ -529,8 +568,12 @@ fn step_impl(
     beta: f64,
     kappa: f64,
     mut diagnostics: Option<&mut [f64]>,
+    mut factor: Option<&mut Vec<f64>>,
 ) -> Result<AugmentedEstimate, &'static str> {
-    let s_in = cholesky_psd_dyn(p, n_total)?;
+    let s_in = match factor.as_deref_mut() {
+        Some(cache) => take_factor(cache, p, n_total)?,
+        None => cholesky_psd_dyn(p, n_total)?,
+    };
     let (mut q, mut w, mut aug_state, mut s_mat) = predict_sqrt_augmented(
         q,
         w,
@@ -677,6 +720,9 @@ fn step_impl(
     }
 
     let p_out = matmul_nt_dyn(&s_mat, n_total, n_total, &s_mat, n_total);
+    if let Some(cache) = factor {
+        retain_factor(cache, s_mat, &p_out, n_total);
+    }
     Ok((q, w, aug_state, sym_dyn(&p_out, n_total)))
 }
 
@@ -688,6 +734,29 @@ pub fn step_diagnostics(
     applied_torque: [f64; 3],
     wheel_momentum: [f64; 3],
     mag_field_i: [f64; 3],
+) -> Result<Vec<f64>, &'static str> {
+    step_with_factor(
+        state,
+        dt,
+        readings,
+        sensor_config,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn step_with_factor(
+    state: &mut AugmentedSrukfRuntimeState,
+    dt: f64,
+    readings: &[f64],
+    sensor_config: &SensorConfig,
+    applied_torque: [f64; 3],
+    wheel_momentum: [f64; 3],
+    mag_field_i: [f64; 3],
+    factor: Option<&mut Vec<f64>>,
 ) -> Result<Vec<f64>, &'static str> {
     let n_aug = state.base.aug_state.len();
     let n_total = state.base.n_total;
@@ -714,6 +783,7 @@ pub fn step_diagnostics(
         state.beta,
         state.kappa,
         Some(&mut out),
+        factor,
     )?;
     state.base.quaternion = qn;
     state.base.rate = wn;

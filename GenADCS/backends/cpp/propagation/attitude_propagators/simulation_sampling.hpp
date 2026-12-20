@@ -187,6 +187,8 @@ private:
       const omni::hardware::estimator::AttitudeEstimator *candidate);
   omni::hardware::estimator::AugmentedConfig aug_config_;
   omni::hardware::estimator::AugmentedState aug_estimate_;
+  // Owned by this sampler only. Never transfer a factor to a new prior.
+  Eigen::MatrixXd augmented_factor_;
   double previous_time_ = 0.0;
   // Relative momentum per wheel at the last sensor tick, before projection.
   Eigen::VectorXd previous_wheel_momenta_;

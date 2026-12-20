@@ -7,6 +7,10 @@
 #include <string>
 #include <vector>
 
+namespace omni::propagation {
+class SimulationSampler;
+}
+
 namespace omni::hardware::estimator {
 
 class AugmentedAttitudeSRUKF : public AttitudeEstimator {
@@ -104,6 +108,29 @@ public:
   const double beta;
   const double kappa;
   const Eigen::Vector3d ukf_params;
+
+private:
+  // Only the sampler owns a factor guaranteed to match the input covariance.
+  friend class omni::propagation::SimulationSampler;
+
+  static AugmentedState
+  predict_with_factor(const Eigen::Vector4d &q, const Eigen::Vector3d &w,
+                      const Eigen::VectorXd &aug_state, const Eigen::MatrixXd &p,
+                      const Eigen::Matrix3d &acceleration_psd, const Eigen::VectorXd &aug_psd,
+                      const AugmentedLayout &aug_meta, const Eigen::Matrix3d &nominal_inertia,
+                      const Eigen::Vector3d &applied_torque, const Eigen::Vector3d &wheel_momentum,
+                      const Eigen::Vector3d &mag_field_i, double dt, double alpha, double beta,
+                      std::optional<double> kappa, AugmentedProcess *process,
+                      Eigen::MatrixXd *live_factor);
+
+  static void
+  update_with_factor(AugmentedState &current, const Eigen::Matrix3d &acceleration_psd,
+                     const AugmentedConfig &config, const Eigen::Vector3d &applied_torque,
+                     const Eigen::Vector3d &wheel_momentum, const Eigen::Vector3d &mag_field_i,
+                     double dt, const Eigen::VectorXd &truth, const Eigen::VectorXd &readings,
+                     const std::vector<Sensor> &sensors,
+                     std::map<std::string, Eigen::MatrixXd> &output, Eigen::Index row, double alpha,
+                     double beta, std::optional<double> kappa, Eigen::MatrixXd *live_factor);
 };
 
 } // namespace omni::hardware::estimator

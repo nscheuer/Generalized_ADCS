@@ -5,7 +5,7 @@ use super::augmented_attitude_mekf::{
     build_inertia, clamp_inertia_augmented, identity_dyn, matmul_dyn, matmul_nt_dyn, sym_dyn,
     AugmentedMeta, AugmentedRuntimeState,
 };
-use super::augmented_attitude_srukf::predicted_factor;
+use super::augmented_attitude_srukf::{predicted_factor, retain_factor, take_factor};
 use super::augmented_attitude_ukf::{
     cholesky_psd_dyn, predicted_covariance, propagated_statistics,
     sigma_points_from_factor_augmented,
@@ -243,14 +243,27 @@ impl<'a> AugmentedProcess<'a> {
     /// The two UKFs share their sigma points and mean, and each uses its
     /// own covariance update, including the SRUKF's QR and signed rank-one step.
     pub(crate) fn predict_ukf(
+        self,
+        s: &mut AugmentedRuntimeState,
+        dt: f64,
+        tuning: [f64; 3],
+        square_root: bool,
+    ) -> Result<(), &'static str> {
+        self.predict_with_factor(s, dt, tuning, square_root.then_some(&mut Vec::new()))
+    }
+
+    pub(crate) fn predict_with_factor(
         mut self,
         s: &mut AugmentedRuntimeState,
         dt: f64,
         [alpha, beta, kappa]: [f64; 3],
-        square_root: bool,
+        mut live: Option<&mut Vec<f64>>,
     ) -> Result<(), &'static str> {
         let n = s.n_total;
-        let factor = cholesky_psd_dyn(&s.covariance, n)?;
+        let factor = match live.as_deref_mut() {
+            Some(cache) => take_factor(cache, &s.covariance, n)?,
+            None => cholesky_psd_dyn(&s.covariance, n)?,
+        };
         let mut pts = sigma_points_from_factor_augmented(
             s.quaternion,
             s.rate,
@@ -270,9 +283,11 @@ impl<'a> AugmentedProcess<'a> {
         }
         let (q, w, state, deviations) =
             propagated_statistics(&pts.q_pts, &pts.w_pts, &pts.aug_pts, &pts.w_m, &self.meta);
-        let covariance = if square_root {
+        let covariance = if let Some(cache) = live {
             let factor = predicted_factor(&deviations, &pts.w_c, &noise, n)?;
-            sym_dyn(&matmul_nt_dyn(&factor, n, n, &factor, n), n)
+            let p = sym_dyn(&matmul_nt_dyn(&factor, n, n, &factor, n), n);
+            retain_factor(cache, factor, &p, n);
+            p
         } else {
             predicted_covariance(&deviations, &pts.w_c, noise, n)
         };
