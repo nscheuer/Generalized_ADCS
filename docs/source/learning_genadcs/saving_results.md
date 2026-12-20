@@ -41,7 +41,9 @@ Increase `N` to store fewer rows. The spacing is `N * dt` seconds.
 
 For example, with `dt=0.25` s, `N=2` and `tf=1.375` s, `sat.times_s` holds
 0, 0.5 and 1 s. The solver advances to 1.375 s without adding a row for
-the final partial interval. See [solver timing](../backends/solver/index.md)
+the final partial interval, and `simulate()` warns once that the state at
+`tf` is not in the result. Choose `tf` as a multiple of `N * dt` to record
+it. See [solver timing](../backends/solver/index.md)
 for endpoints near the recording grid.
 
 Use `"atmospheric_density" in sat.fields` to check whether the run recorded

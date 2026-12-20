@@ -41,7 +41,7 @@ def test_constructor_defaults_backend_and_initializes_state_snapshots(config_bac
     assert values[2].wheel_counts == [2]
 
 
-@pytest.mark.parametrize("backend", ["Python", "C", "Rust", "JAX"])
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
 def test_supported_backend_names_are_accepted(config_backend: Any, backend: str) -> None:
     assert (
         config_backend.SimulationConfig(*make_dependencies(), backend=backend).backend
@@ -49,7 +49,7 @@ def test_supported_backend_names_are_accepted(config_backend: Any, backend: str)
     )
 
 
-@pytest.mark.parametrize("backend", ["", "CUDA", None])
+@pytest.mark.parametrize("backend", ["", "CUDA", "JAX", None])
 def test_unsupported_backend_names_are_rejected(config_backend: Any, backend: Any) -> None:
     values = make_dependencies()
     expected_error = (
