@@ -33,6 +33,7 @@ from .validation import (
     member_estimator_models,
     normalize_model_satellites,
     warn_if_j_gravity_unused,
+    warn_if_initial_wheel_momentum_clipped,
     warn_if_mekf_step_unreliable,
 )
 
@@ -111,6 +112,7 @@ def simulate_native_constellation(
         # Other solvers delegate to simulate(), which issues its own warning.
         if synchronous:
             warn_if_mekf_step_unreliable(sat, solver)
+            warn_if_initial_wheel_momentum_clipped(sat, state_list[i])
 
     check_fleet_biases(resultsformat, sat_list, entries_by_satellite)
     seeds = [_noise_seed(int(seed), i) for i in range(len(sat_list))]

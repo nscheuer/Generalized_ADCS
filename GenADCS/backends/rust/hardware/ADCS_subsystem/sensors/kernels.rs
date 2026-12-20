@@ -32,6 +32,24 @@ impl<T> MeasurementNoise<T> {
     }
 }
 
+/// Reject an n x n noise covariance whose transpose differs by more than roundoff.
+pub fn require_symmetric(n: usize, at: impl Fn(usize, usize) -> f64) -> Result<(), &'static str> {
+    let mut scale = 0.0_f64;
+    for i in 0..n {
+        for j in 0..n {
+            scale = scale.max(at(i, j).abs());
+        }
+    }
+    for i in 0..n {
+        for j in 0..i {
+            if (at(i, j) - at(j, i)).abs() > 1e-12 * scale {
+                return Err("noise covariance must be symmetric");
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn cholesky3(a: Mat3) -> Option<Mat3> {
     let mut l = [[0.0; 3]; 3];
     for i in 0..3 {

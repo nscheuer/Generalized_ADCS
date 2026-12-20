@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use nalgebra::DMatrix;
 
+use super::allocator::{ALLOC_LP, ALLOC_QP};
 use super::attitude_controller::{step as attitude_step, AttitudeController};
 use super::bcross::step as bcross_step;
 use super::bdot::{step as bdot_step, BDotMemory};
@@ -9,6 +10,7 @@ use super::controller::{
     Controller, ControllerOutput, NoController, SensorConfig, CTRL_ATTITUDE, CTRL_BCROSS,
     CTRL_BDOT, CTRL_LOVERA, CTRL_MAGSPIN, CTRL_NONE, CTRL_WISNIEWSKI, CTRL_WISNIEWSKI_PD,
 };
+use super::desaturation::DESAT_HOGAN_SCHAUB;
 use super::feedback::Mat3;
 use super::lovera::step_with_gyro as lovera_step;
 use super::magspin::step_with_goal_axis as magspin_step;
@@ -206,6 +208,36 @@ pub struct ControllerRuntime {
     pub desat_targets: Vec<Vec<f64>>,
 }
 
+const MTQ_NEEDS_MAGNETOMETER: &str = "AttitudeController commands the magnetorquers (LP or QP \
+     allocator, or HoganSchaubDesaturation with mtq_gain > 0) and requires a Magnetometer onboard \
+     the satellite";
+
+/// Reject an AttitudeController that commands magnetorquers without a magnetometer.
+///
+/// The LP and QP allocators and a HoganSchaub magnetic dump (`mtq_gain > 0`)
+/// need the measured field. Without it they would silently command no dipole.
+fn require_magnetometer_for_magnetorquers(
+    tbl: &ControllerTable,
+    sensor_types: &[&str],
+    n_mtq: usize,
+) -> Result<(), String> {
+    if n_mtq == 0 || sensor_types.contains(&"Magnetometer") {
+        return Ok(());
+    }
+    for (kind, p) in tbl.kinds.iter().zip(&tbl.params) {
+        if *kind != CTRL_ATTITUDE {
+            continue;
+        }
+        let alloc_kind = p[2] as i32;
+        let uses_allocator = alloc_kind == ALLOC_LP || alloc_kind == ALLOC_QP;
+        let uses_dump = p[3] as i32 == DESAT_HOGAN_SCHAUB && p[6] > 0.0;
+        if uses_allocator || uses_dump {
+            return Err(MTQ_NEEDS_MAGNETOMETER.into());
+        }
+    }
+    Ok(())
+}
+
 pub fn prepare_controllers(
     controllers: &[Option<Arc<dyn Controller>>],
     sensor_types: &[&str],
@@ -226,6 +258,7 @@ pub fn prepare_controllers(
     for ctrl in &tbl.objects {
         ctrl.validate_sensors(sensor_types)?;
     }
+    require_magnetometer_for_magnetorquers(tbl, sensor_types, mtq_axes.len())?;
     let enabled = tbl.kinds.iter().any(|&k| k != CTRL_NONE);
 
     let n_m = mtq_axes.len();

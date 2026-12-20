@@ -43,6 +43,7 @@ from GenADCS.backends.shared.validation import (
     member_estimator_models,
     normalize_model_satellites,
     warn_if_j_gravity_unused,
+    warn_if_initial_wheel_momentum_clipped,
     warn_if_mekf_step_unreliable,
 )
 
@@ -342,6 +343,9 @@ def _prepare_members(
     prepared: list[tuple[np.ndarray, int, SensorConfig, Any, Any, Any]] = []
     for i, (sat, dyn, st) in enumerate(zip(sat_list, dyn_list, state_list, strict=True)):
         rt = _prepare(sat, environment, dyn)
+        if synchronous:
+            # Other solvers delegate to simulate(), which issues its own warning.
+            warn_if_initial_wheel_momentum_clipped(sat, st)
         y = pack_state(st, rt.wheel_commands.size)
         if rt.wheel_commands.size:
             _project_wheel_momentum(y, rt)

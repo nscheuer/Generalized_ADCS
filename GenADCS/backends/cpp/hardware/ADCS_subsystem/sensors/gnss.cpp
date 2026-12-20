@@ -1,4 +1,5 @@
 #include "gnss.hpp"
+#include "kernels.hpp"
 #include "philox.hpp"
 
 #include <cmath>
@@ -7,6 +8,7 @@
 namespace omni::hardware::sensors {
 GNSS::GNSS(M6 covariance, V6 b, bool est_bias)
     : noise(covariance), bias(b), estimate_bias(est_bias) {
+  kernels::checked_symmetric(noise);
   for (std::size_t i = 0; i < 6; ++i) {
     if (std::abs(noise[i][i]) <= 0.0) {
       throw std::invalid_argument("noise covariance must be positive definite");

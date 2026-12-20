@@ -11,6 +11,7 @@ FineSunSensor::FineSunSensor(V p, QuatArray q, QuatArray m, M2 covariance, V2 b,
     : position(p), orientation(kernels::normalize(q)),
       misalignment(kernels::normalize(m)), noise(covariance), bias(b),
       fov_half_angles(fov), estimate_bias(est_bias) {
+  kernels::checked_symmetric(noise);
   const double a = noise[0][0];
   const double off_diagonal = 0.5 * noise[0][1] + 0.5 * noise[1][0];
   const double d = noise[1][1];

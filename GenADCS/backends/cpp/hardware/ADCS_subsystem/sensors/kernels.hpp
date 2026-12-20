@@ -1,8 +1,31 @@
 #ifndef GENADCS_HARDWARE_SENSORS_KERNELS_HPP
 #define GENADCS_HARDWARE_SENSORS_KERNELS_HPP
 #include "../../../helpers/math/rotations/sensor_kernels.hpp"
+#include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
+#include <stdexcept>
 namespace omni::hardware::sensors::kernels {
+/// Return a noise covariance after rejecting one whose transpose differs by more than roundoff.
+template <std::size_t N>
+const std::array<std::array<double, N>, N> &
+checked_symmetric(const std::array<std::array<double, N>, N> &a) {
+  double scale = 0.0;
+  for (const auto &row : a) {
+    for (double value : row) {
+      scale = std::max(scale, std::abs(value));
+    }
+  }
+  for (std::size_t i = 0; i < N; ++i) {
+    for (std::size_t j = 0; j < i; ++j) {
+      if (std::abs(a[i][j] - a[j][i]) > 1e-12 * scale) {
+        throw std::invalid_argument("noise covariance must be symmetric");
+      }
+    }
+  }
+  return a;
+}
 // A zero half-angle is an unset low-level estimator slot. A hemisphere
 // keeps the signed latent cosine for the existing censored update.
 inline bool outside_coarse_cone(double cosine, double half_angle) {

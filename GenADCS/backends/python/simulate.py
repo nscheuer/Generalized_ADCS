@@ -23,6 +23,7 @@ from GenADCS.backends.shared.simulationresult.resultsformat import single_result
 from GenADCS.backends.shared.space_weather import warn_if_simulation_leaves_space_weather
 from GenADCS.backends.shared.validation import (
     warn_if_j_gravity_unused,
+    warn_if_initial_wheel_momentum_clipped,
     warn_if_mekf_step_unreliable,
 )
 
@@ -304,6 +305,7 @@ def simulate(
     )
     warn_if_j_gravity_unused(environment, dynamics, solver)
     warn_if_mekf_step_unreliable(satellite, solver)
+    warn_if_initial_wheel_momentum_clipped(satellite, state)
     check_single_biases(resultsformat, satellite, entry_models)
     resultsformat = single_results_format(resultsformat, satellite)
     orbit_estimator = getattr(satellite.adcs, "orbit_estimator", None)

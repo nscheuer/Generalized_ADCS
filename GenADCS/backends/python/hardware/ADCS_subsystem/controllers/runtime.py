@@ -11,6 +11,7 @@ from numba import njit
 from GenADCS.backends.shared._runtime_spec import CTRL_PARAM_WIDTH
 from GenADCS.backends.shared.controller_records import snapshot_controller
 
+from .allocator import ALLOC_LP, ALLOC_QP
 from .attitude_controller import AttitudeController
 from .attitude_controller import step as attitude_step
 from .bcross import step as bcross_step
@@ -32,6 +33,7 @@ from .controller import (
 )
 from ..sensors.sensor_config import SensorConfig
 from .custom import CustomController, CustomRuntime, prepare_custom, step_custom
+from .desaturation import DESAT_HOGAN_SCHAUB
 from .lovera import Lovera
 from .lovera import step as lovera_step
 from .magspin import step as magspin_step
@@ -79,6 +81,29 @@ class ControllerTable:
         self.kd.append(kd_mat)
         self.objects.append(controller)
         return idx
+
+
+def require_magnetometer_for_magnetorquers(
+    kinds: Sequence[int], params: Sequence[np.ndarray], sensor_types: Sequence[str], n_mtq: int
+) -> None:
+    """Reject an AttitudeController that commands magnetorquers without a magnetometer.
+
+    The LP and QP allocators and a HoganSchaub magnetic dump (``mtq_gain > 0``)
+    need the measured field. Without it they would silently command no dipole.
+    """
+    if n_mtq == 0 or "Magnetometer" in sensor_types:
+        return
+    for kind, p in zip(kinds, params, strict=True):
+        if kind != CTRL_ATTITUDE:
+            continue
+        uses_allocator = int(p[2]) in (ALLOC_LP, ALLOC_QP)
+        uses_dump = int(p[3]) == DESAT_HOGAN_SCHAUB and p[6] > 0.0
+        if uses_allocator or uses_dump:
+            raise ValueError(
+                "AttitudeController commands the magnetorquers (LP or QP allocator, or "
+                "HoganSchaubDesaturation with mtq_gain > 0) and requires a Magnetometer "
+                "onboard the satellite"
+            )
 
 
 class ControllerRuntime(NamedTuple):
@@ -168,6 +193,12 @@ def prepare_controllers(
         table.register(ctrl)
     for ctrl in table.objects:
         ctrl.validate_sensors(sensors)
+    require_magnetometer_for_magnetorquers(
+        table.kinds,
+        table.params,
+        [type(s).__name__ for s in sensors],
+        int(np.asarray(mtq_axes).size // 3),
+    )
     enabled = any(k != CTRL_NONE for k in table.kinds)
 
     m_axes = (
