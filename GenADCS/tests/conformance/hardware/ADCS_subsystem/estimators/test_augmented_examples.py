@@ -24,6 +24,10 @@ TRUE_GYRO_BIAS = np.array([4.0e-3, -3.0e-3, 2.5e-3])
 TRUE_RESIDUAL_DIPOLE = np.array([0.4, -0.3, 0.2])
 # The gravity gradient adds less than 1e-7 N m to this.
 TRUE_EXTERNAL_TORQUE = np.array([4.0e-6, -3.0e-6, 2.0e-6])
+# The inertia examples command rate steps about every axis (persistent
+# excitation) and start 16-35 % off in each principal moment.
+TRUE_INERTIA = np.array([[0.14, 0.01, -0.005], [0.01, 0.11, 0.004], [-0.005, 0.004, 0.06]])
+INERTIA_PRINCIPAL_RTOL = 1e-2
 # Names simulate() accepts for the backend each example is asked to run on.
 BACKEND_NAMES = {"python": ("python",), "cpp": ("c", "cpp", "c++"), "rust": ("rust",)}
 
@@ -67,3 +71,7 @@ def test_augmented_example_runs_on_requested_backend(
         np.testing.assert_allclose(estimate, TRUE_RESIDUAL_DIPOLE, atol=1e-2)
     if quantity == "external_torque":
         np.testing.assert_allclose(estimate, TRUE_EXTERNAL_TORQUE, atol=5e-7)
+    if quantity == "inertia":
+        error = example.principal_inertia_error(getattr(rows, field), TRUE_INERTIA)
+        assert np.all(np.abs(error[0]) > 0.15)
+        assert np.all(np.abs(error[-1]) < INERTIA_PRINCIPAL_RTOL)

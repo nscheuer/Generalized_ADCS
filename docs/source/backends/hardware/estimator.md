@@ -664,6 +664,12 @@ It leaves products of inertia unchanged, so it cannot guarantee a positive
 definite tensor. The floor applies only to the estimate. It leaves the
 simulated satellite's inertia unchanged.
 
+The inertia is observable only while the satellite accelerates: the filter
+compares the commanded torque with the change in rate. A run that holds one
+rate gives it little to work with, and the estimate can settle far from the
+truth. The `example_augmented_*_inertia.py` examples step an `AngularRateGoal`
+about each body axis with an ADCS timeline for this reason.
+
 For a plain `AttitudeMEKF`, request the full error covariance with
 `record=("estimated_covariance",)` on the estimator or
 `ResultsFormat(estimated_covariance=True)` on the simulation. The subsystem
