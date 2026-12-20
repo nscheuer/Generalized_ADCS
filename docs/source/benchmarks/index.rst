@@ -62,9 +62,10 @@ Method
 * **Speed:** wall-clock time of the propagation call, including each tool's
   per-step state recording, after an untimed setup and warm-up. Median of at
   least three runs; fast tools repeat until two seconds of samples are
-  collected. The charts use the middle recorded duration (upper middle for
-  even sample counts). The archived sample counts vary with the tool and the
-  duration of the run.
+  collected. The charts use the median duration (the mean of the two middle
+  durations for even sample counts). Results archived before 3.0 used the
+  upper middle duration for even counts instead. The archived sample counts
+  vary with the tool and the duration of the run.
 * **Accuracy in the archived table.** The reference used SciPy's DOP853
   with a relative tolerance of 1e-13.
 * **Reproducing the comparison today.** The current scripts evaluate the
