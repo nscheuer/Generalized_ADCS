@@ -3,7 +3,7 @@
 Each trial draws the full initial error and has independent gyro noise. Known
 torques along three axes excite all six independent inertia entries. Changing
 the reference field separates dipole torque from constant body torque.
-These piecewise constant inputs are an identification experiment, not an orbit.
+These piecewise constant inputs isolate the identification problem.
 """
 
 from importlib import import_module
@@ -12,13 +12,15 @@ from typing import Any
 
 import numpy as np
 import pytest
-from scipy.integrate import solve_ivp
-from scipy.spatial.transform import Rotation
-from scipy.stats import chi2
 
 from GenADCS import IGRF14, Environment, Gyroscope, Magnetometer
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import prepare_sensors
 from GenADCS.backends.shared._runtime_spec import SENSOR_GYROSCOPE, SENSOR_MAGNETOMETER
+
+# The CI environment installs SciPy without its optional type stubs.
+solve_ivp = import_module("scipy.integrate").solve_ivp
+Rotation = import_module("scipy.spatial.transform").Rotation
+chi2 = import_module("scipy.stats").chi2
 
 Q = np.array([1.0, 0.0, 0.0, 0.0])
 ZERO = np.zeros(3)
@@ -48,7 +50,7 @@ def _measurements(rng: np.random.Generator, error: np.ndarray) -> np.ndarray:
         # dC/dt = -[w]x C, with the cross product applied to each column.
         return np.r_[-np.cross(w, c.T).T.ravel(), dw]
 
-    readings = []
+    readings: list[np.ndarray] = []
     for torque, field in zip(TORQUES, FIELDS, strict=True):
         sol = solve_ivp(
             dynamics, (0, 1), state, args=(torque, field), method="DOP853", rtol=1e-11, atol=1e-13
@@ -113,8 +115,8 @@ def test_parameter_consistency(
         estimate_external_torque=True,
     )
     initial, psd, meta, bias_map, inertia = estimator.build_augmented_config(sensors=sensors)
-    errors = []
-    covariances = []
+    errors: list[np.ndarray] = []
+    covariances: list[np.ndarray] = []
     for delta, readings in trials:
         q, w, p, accel = estimator.prepare()
         parameters = initial.copy()
@@ -149,7 +151,7 @@ def test_parameter_consistency(
     assert np.all(rms_ratio < 0.6), rms_ratio
 
     # Count only the final error from each independent trial. Marginal NEES
-    # uses the block of the covariance, not the block of the full precision.
+    # uses the inverse of the corresponding covariance block.
     # As in test_rate_consistency, allow a conservative two-sided tail
     # probability for this deterministic ensemble and the small nonlinearity.
     covariance = np.array(covariances)
