@@ -532,10 +532,10 @@ class EstimatedBiasPlot(_EstimatedWithTruthPlot):
     The estimator model selects the sensors. The corresponding devices on
     the physical satellite supply the true biases, in each sensor's units.
     When the run configuration cannot be read, the saved satellite selects
-    them instead: silently if the configuration shows that the filter used
-    the satellite itself as its model, with a warning if it holds no model
-    record. If a different model was used and not saved, only estimates are
-    shown.
+    them instead, but only if the saved configuration records that every
+    filter used the satellite itself as its model. Without that record (no
+    configuration, or one without its model entries), or if a different
+    model was used and not saved, only estimates are shown, with a warning.
     Record ``sensor_biases`` to draw a true bias that changes during the run
     (``LinearDrift`` or ``RandomWalkBias``). Without that field, only constant
     biases are drawn, from the saved satellite.
@@ -585,27 +585,25 @@ class EstimatedBiasPlot(_EstimatedWithTruthPlot):
         return layouts.pop(), plant.adcs.sensors
 
     def _saved_plant(self, run, index, reason):
-        """The saved satellite, when the filter models can be taken from its own flags."""
+        """The saved satellite, only if the run records that every filter used it as its model."""
         configuration = run.configuration if isinstance(run.configuration, dict) else {}
         block = configuration.get("estimator_models")
-        if block is None:
-            warnings.warn(
-                f"the run configuration cannot be read ({reason}); the estimated bias columns "
-                "are taken from the saved satellite's estimate_bias flags, which is wrong if "
-                "the filter used a different model satellite",
-                stacklevel=4,
-            )
-        else:
-            # Reference 0 (one satellite) or ``index`` (a fleet) is the member's own plant.
-            own = 0 if configuration.get("one_satellite") else index
-            default = block.get("default")
-            if isinstance(default, list):
-                default = default[index] if index < len(default) else "missing"
-            members = block.get("members") or []
-            rows = members[index if len(members) > 1 else 0] if members else []
-            references = [default] + [row.get("model") for row in rows if not row.get("inherit")]
-            if any(ref is not None and ref != own for ref in references):
-                raise ValueError(f"{reason}; the filter's model satellite was not saved")
+        members = block.get("members") if isinstance(block, dict) else None
+        if not isinstance(members, list) or not members or "default" not in block:
+            raise ValueError(f"{reason}; the filter's model satellite was not recorded")
+        rows = members[index if len(members) > 1 else 0]
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise ValueError(f"{reason}; the filter's model satellite was not recorded")
+        # Reference 0 (one satellite) or ``index`` (a fleet) is the member's own plant.
+        own = 0 if configuration.get("one_satellite") else index
+        default = block["default"]
+        if isinstance(default, list):
+            default = default[index] if index < len(default) else "missing"
+        references = [default] + [
+            row.get("model", "missing") for row in rows if row.get("inherit") is not True
+        ]
+        if any(ref is not None and ref != own for ref in references):
+            raise ValueError(f"{reason}; the filter's model satellite was not saved")
         return decode_satellite(
             run.satellites[self.satellite].satellite_config, "Python", partial=True
         )
