@@ -534,9 +534,11 @@ class EstimatedBiasPlot(_EstimatedWithTruthPlot):
     the physical satellite supply the true biases, in each sensor's units.
     When the run configuration cannot be read, the saved satellite selects
     them instead, but only if the saved configuration records that every
-    filter used the satellite itself as its model. Without that record (no
-    configuration, or one without its model entries), or if a different
-    model was used and not saved, only estimates are shown, with a warning.
+    filter used the satellite itself as its model. Failing that, the sensor
+    and axis the run recorded for each column
+    (``SatelliteResult.estimated_bias_sensors``) select them, if they match
+    the saved satellite's sensors. Without any of these records (older files),
+    or with a malformed one, only estimates are shown, with a warning.
     Record ``sensor_biases`` to draw a true bias that changes during the run
     (``LinearDrift`` or ``RandomWalkBias``). Without that field, only constant
     biases are drawn, from the saved satellite.
@@ -548,16 +550,18 @@ class EstimatedBiasPlot(_EstimatedWithTruthPlot):
 
     def _layout(self, run):
         """Recover the model's shared augmented layout and the matching plant sensors."""
-        from GenADCS.backends.shared.sensor_records import sensor_bias_width
+        from GenADCS.backends.shared.sensor_records import estimated_bias_layout
         from GenADCS.backends.shared.simulationresult.simulationresult import key_index
-        from GenADCS.backends.shared.validation import resolve_estimator_models
 
         index = key_index(self.satellite)
         try:
             # Replay handles shared hardware, plant references and estimator overrides.
             inputs = run.to_inputs(backend="Python")
         except UNREADABLE_CONFIGURATION as exc:
-            plant = self._saved_plant(run, index, exc)
+            try:
+                plant = self._saved_plant(run, index, exc)
+            except UNREADABLE_CONFIGURATION as saved:
+                return self._recorded_layout(run, saved)
             model = overrides = None
         else:
             plant = inputs.get("satellites", inputs.get("satellite"))
@@ -569,21 +573,26 @@ class EstimatedBiasPlot(_EstimatedWithTruthPlot):
                 model = model[index]
             if "satellites" in inputs and overrides is not None:
                 overrides = overrides[index]
-        layouts = set()
-        for estimator, hardware in resolve_estimator_models(plant, model, overrides):
-            if not hasattr(estimator, "estimate_inertia"):
-                continue
-            sensors = (plant if hardware is None else hardware).adcs.sensors
-            layouts.add(
-                tuple(
-                    (i, type(sensor).__name__, sensor_bias_width(sensor))
-                    for i, sensor in enumerate(sensors)
-                    if sensor.estimate_bias and sensor_bias_width(sensor)
-                )
-            )
-        if len(layouts) != 1:
-            raise ValueError("no unique augmented sensor layout")
-        return layouts.pop(), plant.adcs.sensors
+        return estimated_bias_layout(plant, model, overrides), plant.adcs.sensors
+
+    def _recorded_layout(self, run, reason):
+        """The layout the run recorded for its estimated bias columns, checked against the saved satellite."""
+        from GenADCS.backends.shared.sensor_records import layout_from_columns, sensor_bias_width
+
+        result = run.satellites[self.satellite]
+        try:
+            layout = layout_from_columns(result.estimated_bias_sensors)
+        except ValueError as exc:
+            raise ValueError(f"{reason}; {exc}") from exc
+        sensors = decode_satellite(result.satellite_config, "Python", partial=True).adcs.sensors
+        if any(
+            i >= len(sensors)
+            or type(sensors[i]).__name__ != kind
+            or sensor_bias_width(sensors[i]) != n
+            for i, kind, n in layout
+        ):
+            raise ValueError(f"{reason}; the estimated bias columns do not match the saved sensors")
+        return layout, sensors
 
     def _saved_plant(self, run, index, reason):
         """The saved satellite, only if the run records that every filter used it as its model."""

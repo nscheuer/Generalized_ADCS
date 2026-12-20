@@ -357,6 +357,43 @@ def _attach_satellite_blocks(result, blocks) -> None:
         satellite_result.satellite_config = block
 
 
+def _attach_bias_sensors(result, arguments: dict, constellation: bool) -> None:
+    """Name the sensor and axis of each recorded estimated bias column.
+
+    The record lets a result without its run configuration still say which
+    sensor each column belongs to. A member whose filters disagree, or whose
+    layout does not match the recorded width, gets no record.
+    """
+    satellites = getattr(result, "satellites", None)
+    if not isinstance(satellites, dict):
+        return
+    from GenADCS.backends.shared.sensor_records import bias_columns, estimated_bias_layout
+
+    from ..simulationresult import key_index
+
+    plants = _as_list(arguments["satellites" if constellation else "satellite"])
+    models = arguments.get("model_satellites" if constellation else "model_satellite")
+    overrides = arguments.get("estimator_models")
+    for key, satellite_result in satellites.items():
+        values = satellite_result.fields.get("estimated_sensor_biases")
+        if values is None:
+            continue
+        index = key_index(key)
+        try:
+            plant = plants[index if len(plants) > 1 else 0]
+            model, member = models, overrides
+            if constellation:
+                if isinstance(models, (list, tuple)):
+                    model = models[index]
+                if overrides is not None:
+                    member = overrides[index]
+            columns = bias_columns(estimated_bias_layout(plant, model, member))
+        except Exception:  # noqa: BLE001 - recording must never stop a simulation
+            columns = None
+        if columns is not None and len(columns) == values.shape[1]:
+            satellite_result.estimated_bias_sensors = columns
+
+
 def records_configuration(constellation: bool = False):
     r"""
     Record the configuration at entry, before integration. Nested backend calls share one
@@ -417,6 +454,7 @@ def records_configuration(constellation: bool = False):
                 del _ACTIVE.binding_checks
             if blocks is not None:
                 _attach_satellite_blocks(result, blocks)
+            _attach_bias_sensors(result, bound.arguments, constellation)
             if hasattr(result, "configuration"):
                 result.configuration = configuration
             return result

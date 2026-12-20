@@ -109,6 +109,15 @@ run_output.h5
     └── ...                      (any other enabled ResultsFormat fields)
 ```
 
+The `estimated_sensor_biases` dataset also names the sensor behind each
+column in three attributes, one entry per column: `column_sensor` (the
+sensor's index in `adcs.sensors`), `column_kind` (its class name) and
+`column_axis` (`"x"`, `"y"`, `"z"`, or `""` for a sensor with one bias
+column). `SatelliteResult.estimated_bias_sensors` holds the same record as a
+list of `{"sensor", "kind", "axis"}` dictionaries. It is `None` for a file
+written before the record existed, and when the run's filters do not share
+one bias layout.
+
 Inside a `configuration` group every object is a group with the attributes
 `kind` and `name` (its class) and a `config` subgroup. Numbers, flags and text
 are HDF5 attributes; arrays are datasets of their own dtype and shape; a list

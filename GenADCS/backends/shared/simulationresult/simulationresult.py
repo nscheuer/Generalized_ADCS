@@ -24,11 +24,18 @@ class SatelliteResult:
     one row per time, including scalar fields with a single column.
     ``sat.satellite_position`` returns ``sat.fields["satellite_position"]``
     when recorded and ``None`` otherwise.
+
+    ``estimated_bias_sensors`` names the sensor behind each column of
+    ``estimated_sensor_biases``: one ``{"sensor": index, "kind": class name,
+    "axis": "x", "y", "z" or None}`` record per column, where ``index`` is the
+    sensor's position in ``satellite.adcs.sensors``. It is ``None`` when the
+    columns could not be identified and in files written before it existed.
     """
 
     times_s: np.ndarray
     fields: dict[str, np.ndarray]
     satellite_config: dict
+    estimated_bias_sensors: list[dict[str, Any]] | None = None
     _backend: str = field(default="", init=False, repr=False)
 
     def to_satellite(self, partial: bool = False):
@@ -99,6 +106,44 @@ def _by_index(items: dict, kind: str) -> dict:
 #: (the run). Neither a satellite key nor a result field can have this name.
 CONFIGURATION_GROUP = "configuration"
 
+#: Attributes of the ``estimated_sensor_biases`` dataset that hold
+#: ``SatelliteResult.estimated_bias_sensors``, one entry per column: the
+#: sensor index, its class name and its axis ("" for a single column).
+BIAS_SENSOR_ATTRIBUTES = ("column_sensor", "column_kind", "column_axis")
+
+
+def _write_bias_sensors(dataset: Any, columns: Any) -> None:
+    """Store a well-formed column record. Anything else is not written."""
+    from GenADCS.backends.shared.sensor_records import layout_from_columns
+
+    try:
+        layout_from_columns(columns)
+    except ValueError:
+        return
+    sensor, kind, axis = BIAS_SENSOR_ATTRIBUTES
+    dataset.attrs[sensor] = np.array([column["sensor"] for column in columns], dtype=np.int64)
+    dataset.attrs[kind] = [column["kind"] for column in columns]
+    dataset.attrs[axis] = [column["axis"] or "" for column in columns]
+
+
+def _read_bias_sensors(dataset: Any) -> list[dict[str, Any]] | None:
+    """The column record, or ``None`` for files written before it existed."""
+    try:
+        sensors, kinds, axes = (list(dataset.attrs[name]) for name in BIAS_SENSOR_ATTRIBUTES)
+    except (KeyError, TypeError):
+        return None
+    if not len(sensors) == len(kinds) == len(axes):
+        return None
+    if not all(
+        isinstance(sensor, np.integer) and isinstance(kind, str) and isinstance(axis, str)
+        for sensor, kind, axis in zip(sensors, kinds, axes)
+    ):
+        return None
+    return [
+        {"sensor": int(sensor), "kind": kind, "axis": axis or None}
+        for sensor, kind, axis in zip(sensors, kinds, axes)
+    ]
+
 
 def _write_satellites(group: Any, satellites: dict[str, SatelliteResult]) -> None:
     """Write one HDF5 subgroup per satellite."""
@@ -115,6 +160,8 @@ def _write_satellites(group: Any, satellites: dict[str, SatelliteResult]) -> Non
             dataset.attrs["frame"] = spec.frame
             if spec.quaternion_order is not None:
                 dataset.attrs["quaternion_order"] = spec.quaternion_order
+            if name == "estimated_sensor_biases" and satellite.estimated_bias_sensors is not None:
+                _write_bias_sensors(dataset, satellite.estimated_bias_sensors)
 
 
 def _read_satellites(group: Any) -> dict[str, SatelliteResult]:
@@ -130,7 +177,12 @@ def _read_satellites(group: Any) -> dict[str, SatelliteResult]:
         else:
             # A file written before the configuration became HDF5 groups.
             satellite_config = json.loads(sat_group.attrs["satellite_config"])
-        satellites[key] = SatelliteResult(sat_group["times_s"][...], fields, satellite_config)
+        bias_sensors = None
+        if "estimated_sensor_biases" in fields:
+            bias_sensors = _read_bias_sensors(sat_group["estimated_sensor_biases"])
+        satellites[key] = SatelliteResult(
+            sat_group["times_s"][...], fields, satellite_config, bias_sensors
+        )
     return satellites
 
 
