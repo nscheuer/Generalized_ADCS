@@ -226,42 +226,34 @@ void correct_srukf_augmented(Q &q, Eigen::Vector3d &w, Eigen::VectorXd &aug_stat
 } // namespace
 
 AugmentedAttitudeSRUKF::AugmentedAttitudeSRUKF(
-    Eigen::Vector4d quaternion_in, Eigen::Vector3d rate_in,
-    Eigen::MatrixXd covariance_in, Eigen::Matrix3d acceleration_psd_in,
-    bool sensor_bias_psd_is_scalar_in, double sensor_bias_psd_scalar_in,
-    Eigen::VectorXd sensor_bias_psd_vec_in,
-    std::optional<Eigen::VectorXd> initial_sensor_bias_in,
-    bool estimate_inertia_in,
+    Eigen::Vector4d quaternion_in, Eigen::Vector3d rate_in, Eigen::MatrixXd covariance_in,
+    Eigen::Matrix3d acceleration_psd_in, bool sensor_bias_psd_is_scalar_in,
+    double sensor_bias_psd_scalar_in, Eigen::VectorXd sensor_bias_psd_vec_in,
+    std::optional<Eigen::VectorXd> initial_sensor_bias_in, bool estimate_inertia_in,
     std::optional<Eigen::Matrix<double, 6, 1>> initial_inertia_in,
-    Eigen::Matrix<double, 6, 1> inertia_psd_in,
-    bool estimate_residual_dipole_in,
+    Eigen::Matrix<double, 6, 1> inertia_psd_in, bool estimate_residual_dipole_in,
     std::optional<Eigen::Vector3d> initial_residual_dipole_in,
-    Eigen::Vector3d residual_dipole_psd_in,
-    bool estimate_external_torque_in,
+    Eigen::Vector3d residual_dipole_psd_in, bool estimate_external_torque_in,
     std::optional<Eigen::Vector3d> initial_external_torque_in,
-    Eigen::Vector3d external_torque_psd_in,
-    std::optional<Eigen::Matrix3d> inertia_in, double alpha_in,
-    double beta_in, std::optional<double> kappa_in,
+    Eigen::Vector3d external_torque_psd_in, std::optional<Eigen::Matrix3d> inertia_in,
+    double alpha_in, double beta_in, std::optional<double> kappa_in,
     std::set<std::string> record_in, const std::string &propagation,
-    std::vector<std::string> disturbance_torques,
-    std::optional<Eigen::VectorXd> control_noise)
-    : AttitudeEstimator(std::move(quaternion_in), std::move(rate_in),
-                        std::move(covariance_in),
-                        std::move(acceleration_psd_in), std::move(record_in),
-                        true, PropagationOptions::make(
-                                  propagation, inertia_in,
-                                  std::move(disturbance_torques),
-                                  std::move(control_noise))),
+    std::vector<std::string> disturbance_torques, std::optional<Eigen::VectorXd> control_noise,
+    bool fine_sensor_underweighting_in)
+    : AttitudeEstimator(std::move(quaternion_in), std::move(rate_in), std::move(covariance_in),
+                        std::move(acceleration_psd_in), std::move(record_in), true,
+                        PropagationOptions::make(propagation, inertia_in,
+                                                 std::move(disturbance_torques),
+                                                 std::move(control_noise))),
       sensor_bias_psd_is_scalar(sensor_bias_psd_is_scalar_in),
       sensor_bias_psd_scalar(sensor_bias_psd_scalar_in),
       sensor_bias_psd_vec(std::move(sensor_bias_psd_vec_in)),
-      initial_sensor_bias(std::move(initial_sensor_bias_in)),
-      estimate_inertia(estimate_inertia_in),
+      initial_sensor_bias(std::move(initial_sensor_bias_in)), estimate_inertia(estimate_inertia_in),
       estimate_residual_dipole(estimate_residual_dipole_in),
-      estimate_external_torque(estimate_external_torque_in),
-      inertia(std::move(inertia_in)), alpha(alpha_in), beta(beta_in),
-      kappa(detail::resolve_kappa(kappa_in, covariance.rows())),
-      ukf_params(alpha_in, beta_in, kappa) {
+      estimate_external_torque(estimate_external_torque_in), inertia(std::move(inertia_in)),
+      alpha(alpha_in), beta(beta_in), kappa(detail::resolve_kappa(kappa_in, covariance.rows())),
+      ukf_params(alpha_in, beta_in, kappa),
+      fine_sensor_underweighting(fine_sensor_underweighting_in) {
   if (options.propagation == Propagation::constant_rate &&
       (estimate_inertia || estimate_residual_dipole || estimate_external_torque))
     throw std::invalid_argument("physical parameter estimation requires dynamics");
@@ -417,7 +409,7 @@ step_impl(const Eigen::Vector4d &q_in, const Eigen::Vector3d &w_in, const Eigen:
           const Eigen::Matrix3d &nominal_inertia, const Eigen::Vector3d &applied_torque,
           const Eigen::Vector3d &wheel_momentum, double dt, const Eigen::VectorXd &readings,
           const std::vector<Sensor> &sensors, const Eigen::Vector3d *mag_field_i_override,
-          double alpha, double beta, std::optional<double> kappa_in,
+          double alpha, double beta, std::optional<double> kappa_in, bool underweighting,
           const detail::AugmentedDiagnostics *log, Eigen::MatrixXd *live_factor) {
   const double kappa = detail::resolve_kappa(kappa_in, p_in.rows());
   detail::validate_augmented_predict_inputs(
@@ -576,7 +568,14 @@ step_impl(const Eigen::Vector4d &q_in, const Eigen::Vector3d &w_in, const Eigen:
         for (int c = 0; c < meas_width; ++c) {
           residual[c] = detail::wrap_angle(observed[c] - z_mean[c]);
         }
-        const Eigen::Matrix2d extra = smooth_fine_deviations(dz_pts, w_m, poles);
+        Eigen::Matrix2d extra = smooth_fine_deviations(dz_pts, w_m, poles);
+        if (underweighting) {
+          Eigen::Matrix2d second;
+          if (!detail::second_order_noise_aug(local_sensor, q_pts[0], dx_pts, w_m, second)) {
+            continue; // As the sequential filters: skipped, not counted.
+          }
+          extra += second;
+        }
         if (extra(0, 0) > 0.0 || extra(1, 1) > 0.0) {
           add_fine_noise(s_r, extra);
         }
@@ -623,16 +622,15 @@ AugmentedState AugmentedAttitudeSRUKF::step_augmented_srukf(
     const Eigen::MatrixXd &p_in, const Eigen::Matrix3d &acceleration_psd,
     const Eigen::VectorXd &aug_psd, const AugmentedLayout &aug_meta,
     const Eigen::Matrix<Eigen::Index, Eigen::Dynamic, 2> &sensor_bias_map,
-    const Eigen::Matrix3d &nominal_inertia,
-    const Eigen::Vector3d &applied_torque,
-    const Eigen::Vector3d &wheel_momentum, double dt,
-    const Eigen::VectorXd &readings, const std::vector<Sensor> &sensors,
-    const Eigen::Vector3d *mag_field_i_override, double alpha, double beta,
-    std::optional<double> kappa) {
+    const Eigen::Matrix3d &nominal_inertia, const Eigen::Vector3d &applied_torque,
+    const Eigen::Vector3d &wheel_momentum, double dt, const Eigen::VectorXd &readings,
+    const std::vector<Sensor> &sensors, const Eigen::Vector3d *mag_field_i_override, double alpha,
+    double beta, std::optional<double> kappa, bool fine_sensor_underweighting) {
   require_nonzero_quaternion(q_in);
   return step_impl(q_in, w_in, aug_in, p_in, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
                    nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensors,
-                   mag_field_i_override, alpha, beta, kappa, nullptr, nullptr);
+                   mag_field_i_override, alpha, beta, kappa, fine_sensor_underweighting, nullptr,
+                   nullptr);
 }
 
 std::map<std::string, Eigen::MatrixXd> AugmentedAttitudeSRUKF::allocate_samples(
@@ -647,9 +645,10 @@ void AugmentedAttitudeSRUKF::update_sample(
     const Eigen::Vector3d &mag_field_i, double dt, const Eigen::VectorXd &truth,
     const Eigen::VectorXd &readings, const std::vector<Sensor> &sensors,
     std::map<std::string, Eigen::MatrixXd> &output, Eigen::Index row, double alpha, double beta,
-    std::optional<double> kappa) {
+    std::optional<double> kappa, bool fine_sensor_underweighting) {
   update_with_factor(current, acceleration_psd, config, applied_torque, wheel_momentum, mag_field_i,
-                     dt, truth, readings, sensors, output, row, alpha, beta, kappa, nullptr);
+                     dt, truth, readings, sensors, output, row, alpha, beta, kappa,
+                     fine_sensor_underweighting, nullptr);
 }
 
 void AugmentedAttitudeSRUKF::update_with_factor(
@@ -658,13 +657,13 @@ void AugmentedAttitudeSRUKF::update_with_factor(
     const Eigen::Vector3d &mag_field_i, double dt, const Eigen::VectorXd &truth,
     const Eigen::VectorXd &readings, const std::vector<Sensor> &sensors,
     std::map<std::string, Eigen::MatrixXd> &output, Eigen::Index row, double alpha, double beta,
-    std::optional<double> kappa, Eigen::MatrixXd *live_factor) {
+    std::optional<double> kappa, bool fine_sensor_underweighting, Eigen::MatrixXd *live_factor) {
   const detail::AugmentedDiagnostics log(output, row);
-  current =
-      step_impl(current.quaternion, current.rate, current.aug_state, current.covariance,
-                acceleration_psd, config.aug_psd, config.aug_meta, config.sensor_bias_map,
-                config.nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensors,
-                &mag_field_i, alpha, beta, kappa, log.requested() ? &log : nullptr, live_factor);
+  current = step_impl(current.quaternion, current.rate, current.aug_state, current.covariance,
+                      acceleration_psd, config.aug_psd, config.aug_meta, config.sensor_bias_map,
+                      config.nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensors,
+                      &mag_field_i, alpha, beta, kappa, fine_sensor_underweighting,
+                      log.requested() ? &log : nullptr, live_factor);
   detail::store_augmented_sample_diagnostics(current, config, truth, output, row);
 }
 
@@ -727,10 +726,10 @@ AugmentedAttitudeSRUKF::sample_augmented_srukf(
         }
       }
     }
-    update_sample(current, estimator.acceleration_psd, config, torque, momentum,
-                  mag, time - previous, truth.row(row).transpose(),
-                  readings.row(row).transpose(), local_sensors, output, row,
-                  estimator.alpha, estimator.beta, estimator.kappa);
+    update_sample(current, estimator.acceleration_psd, config, torque, momentum, mag,
+                  time - previous, truth.row(row).transpose(), readings.row(row).transpose(),
+                  local_sensors, output, row, estimator.alpha, estimator.beta, estimator.kappa,
+                  estimator.fine_sensor_underweighting);
     previous = time;
   }
   return output;

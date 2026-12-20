@@ -26,7 +26,9 @@ use super::handoff_py;
 /// spectral density in rad^2/s^3; each block has an estimate switch, an initial value and a
 /// random-walk spectral density in its squared unit per second. alpha, beta and kappa are the
 /// parameters of the scaled unscented transform; kappa None means 3 minus the size of the error
-/// state. record names the diagnostic fields to record. propagation, inertia, disturbance_torques
+/// state. fine_sensor_underweighting adds the second-order covariance of the fine Sun/Earth angles,
+/// from the attitude rows of the sigma points, to their noise. record names the diagnostic fields
+/// to record. propagation, inertia, disturbance_torques
 /// and control_noise set the process model as in AttitudeEstimator.
 ///
 #[doc = super::base_py::saturation_help!()]
@@ -107,6 +109,7 @@ impl PyAugmentedAttitudeUKF {
         alpha=1.0,
         beta=2.0,
         kappa=None,
+        fine_sensor_underweighting=true,
         record=None
     ))]
     fn new(
@@ -135,6 +138,7 @@ impl PyAugmentedAttitudeUKF {
         alpha: f64,
         beta: f64,
         kappa: Option<f64>,
+        fine_sensor_underweighting: bool,
         record: Option<&PyAny>,
     ) -> PyResult<(Self, PyAttitudeEstimator)> {
         let q = vector(py, quaternion, "quaternion")?;
@@ -203,7 +207,8 @@ impl PyAugmentedAttitudeUKF {
             kappa,
             rec,
         )
-        .map_err(PyValueError::new_err)?;
+        .map_err(PyValueError::new_err)?
+        .with_fine_sensor_underweighting(fine_sensor_underweighting);
 
         let base = AttitudeEstimator::new(q, w, [[0.0; 6]; 6], acc_psd, Vec::new())
             .map_err(PyValueError::new_err)?
@@ -287,6 +292,10 @@ impl PyAugmentedAttitudeUKF {
     #[getter]
     fn ukf_params(&self, py: Python<'_>) -> PyResult<PyObject> {
         out(py, self.inner.ukf_params().to_vec())
+    }
+    #[getter]
+    fn fine_sensor_underweighting(&self) -> bool {
+        self.inner.fine_sensor_underweighting
     }
 
     #[getter]
@@ -485,9 +494,10 @@ fn predict_augmented_ukf(
 /// sensor configuration arrays of the Python backend and references an array of shape (3, 3) whose
 /// rows are the inertial magnetic field (tesla), the vector to the Sun and the vector to the Earth
 /// centre. A fourth row, as attitude_references of the Python backend returns, is accepted and not
-/// read. kappa None means 3 minus the size of the error state.
+/// read. kappa None means 3 minus the size of the error state. fine_sensor_underweighting is the
+/// estimator option of that name.
 #[pyfunction]
-#[pyo3(signature=(q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config, references=None, alpha=1.0, beta=2.0, kappa=None))]
+#[pyo3(signature=(q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config, references=None, alpha=1.0, beta=2.0, kappa=None, fine_sensor_underweighting=true))]
 fn step_augmented_ukf(
     py: Python<'_>,
     q: &PyAny,
@@ -508,6 +518,7 @@ fn step_augmented_ukf(
     alpha: f64,
     beta: f64,
     kappa: Option<f64>,
+    fine_sensor_underweighting: bool,
 ) -> PyResult<PyObject> {
     let q_v = quaternion(py, q)?;
     let w_v = vector::<3>(py, w, "w")?;
@@ -533,9 +544,27 @@ fn step_augmented_ukf(
         _ => [f64::NAN; 3],
     };
 
-    let (qn, wn, an, pn) = augmented_attitude_ukf::step_augmented_ukf(
-        q_v, w_v, &aug_v, &p_flat, n_total, acc_v, &apsd_v, &meta, &sbm, nom_j, app_t, wh_h, mag_i,
-        dt, &reading, &cfg, alpha, beta, kappa,
+    let (qn, wn, an, pn) = augmented_attitude_ukf::step_augmented_ukf_with_underweighting(
+        q_v,
+        w_v,
+        &aug_v,
+        &p_flat,
+        n_total,
+        acc_v,
+        &apsd_v,
+        &meta,
+        &sbm,
+        nom_j,
+        app_t,
+        wh_h,
+        mag_i,
+        dt,
+        &reading,
+        &cfg,
+        alpha,
+        beta,
+        kappa,
+        fine_sensor_underweighting,
     )
     .map_err(PyValueError::new_err)?;
     warn_skipped(py, &cfg)?;

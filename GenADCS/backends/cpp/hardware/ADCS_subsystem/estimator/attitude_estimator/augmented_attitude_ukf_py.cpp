@@ -161,7 +161,8 @@ void bind_estimator_augmented_ukf(py::module_ &m) {
                  py::object residual_dipole_psd, bool estimate_external_torque,
                  std::optional<Eigen::Vector3d> initial_external_torque,
                  py::object external_torque_psd, std::optional<Eigen::Matrix3d> inertia,
-                 double alpha, double beta, std::optional<double> kappa, py::object record_obj,
+                 double alpha, double beta, std::optional<double> kappa,
+                 bool fine_sensor_underweighting, py::object record_obj,
                  const std::string &propagation, std::vector<std::string> disturbance_torques,
                  std::optional<Eigen::VectorXd> control_noise, const std::string &saturation_policy,
                  std::optional<double> saturation_inflation) {
@@ -209,7 +210,8 @@ void bind_estimator_augmented_ukf(py::module_ &m) {
                     estimate_inertia, init_j, j_psd, estimate_residual_dipole,
                     initial_residual_dipole, d_psd, estimate_external_torque,
                     initial_external_torque, t_psd, inertia, alpha, beta, kappa, record,
-                    propagation, std::move(disturbance_torques), std::move(control_noise));
+                    propagation, std::move(disturbance_torques), std::move(control_noise),
+                    fine_sensor_underweighting);
                 filter.saturation = SaturationSettings(saturation_policy, saturation_inflation);
                 return filter;
               }),
@@ -222,8 +224,8 @@ void bind_estimator_augmented_ukf(py::module_ &m) {
           py::arg("estimate_external_torque") = false,
           py::arg("initial_external_torque") = std::nullopt, py::arg("external_torque_psd") = 0.0,
           py::arg("inertia") = std::nullopt, py::arg("alpha") = 1.0, py::arg("beta") = 2.0,
-          py::arg("kappa") = py::none(), py::arg("record") = py::tuple(),
-          py::arg("propagation") = "dynamics",
+          py::arg("kappa") = py::none(), py::arg("fine_sensor_underweighting") = true,
+          py::arg("record") = py::tuple(), py::arg("propagation") = "dynamics",
           py::arg("disturbance_torques") = std::vector<std::string>{},
           py::arg("control_noise") = std::optional<Eigen::VectorXd>{},
           py::arg("saturation_policy") = "discard",
@@ -242,7 +244,9 @@ void bind_estimator_augmented_ukf(py::module_ &m) {
                "random-walk "
                "spectral density in its squared unit per second. alpha, beta and kappa are the "
                "parameters of the scaled unscented transform; kappa None means 3 minus the size of "
-               "the error state. record names the diagnostic fields to record. propagation, "
+               "the error state. fine_sensor_underweighting adds the second-order covariance of "
+               "the fine Sun/Earth angles, from the attitude rows of the sigma points, to their "
+               "noise. record names the diagnostic fields to record. propagation, "
                "inertia, "
                "disturbance_torques and control_noise set the process model as in "
                "AttitudeEstimator."
@@ -271,6 +275,7 @@ void bind_estimator_augmented_ukf(py::module_ &m) {
       .def_readonly("beta", &AugmentedAttitudeUKF::beta)
       .def_readonly("kappa", &AugmentedAttitudeUKF::kappa)
       .def_readonly("ukf_params", &AugmentedAttitudeUKF::ukf_params)
+      .def_readonly("fine_sensor_underweighting", &AugmentedAttitudeUKF::fine_sensor_underweighting)
       .def(
           "build_augmented_config",
           [](const AugmentedAttitudeUKF &self, const std::vector<Sensor> &sensors,
@@ -328,13 +333,14 @@ void bind_estimator_augmented_ukf(py::module_ &m) {
          Eigen::Matrix3d nominal_inertia, Eigen::Vector3d applied_torque,
          Eigen::Vector3d wheel_momentum, double dt, Eigen::VectorXd readings,
          std::vector<Sensor> sensors, std::optional<Eigen::Vector3d> mag_field_i, double alpha,
-         double beta, std::optional<double> kappa) {
+         double beta, std::optional<double> kappa, bool fine_sensor_underweighting) {
         check_bias_map(sensor_bias_map, sensors, AugmentedLayout(aug_meta).n_bias);
         const CountedSensors counted(std::move(sensors));
         auto s = AugmentedAttitudeUKF::step_augmented_ukf(
             q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
             nominal_inertia, applied_torque, wheel_momentum, dt, readings, counted.sensors(),
-            mag_field_i.has_value() ? &(*mag_field_i) : nullptr, alpha, beta, kappa);
+            mag_field_i.has_value() ? &(*mag_field_i) : nullptr, alpha, beta, kappa,
+            fine_sensor_underweighting);
         counted.warn();
         return py::make_tuple(s.quaternion, s.rate, s.aug_state, s.covariance);
       },
@@ -343,12 +349,14 @@ void bind_estimator_augmented_ukf(py::module_ &m) {
       py::arg("nominal_inertia"), py::arg("applied_torque"), py::arg("wheel_momentum"),
       py::arg("dt"), py::arg("readings"), py::arg("sensors"), py::arg("mag_field_i") = std::nullopt,
       py::arg("alpha") = 1.0, py::arg("beta") = 2.0, py::arg("kappa") = py::none(),
+      py::arg("fine_sensor_underweighting") = true,
       "Predict an augmented UKF state over dt seconds as predict_augmented_ukf, then apply each "
       "valid reading in sensor order, and return (q, w, aug_state, p). sensor_bias_map gives "
       "the first bias state and bias width of each sensor, readings is the flat reading vector "
       "and sensors the list of Sensor entries. mag_field_i is the inertial magnetic field in "
       "tesla; None uses the reference of the first magnetometer. kappa None means 3 minus the "
-      "size of the error state.");
+      "size of the error state. "
+      "fine_sensor_underweighting is the estimator option of that name.");
 
   m.def("sample_augmented_ukf", counted_sample(&AugmentedAttitudeUKF::sample_augmented_ukf),
         py::arg("estimator"), py::arg("times"), py::arg("truth"), py::arg("readings"),

@@ -147,7 +147,7 @@ result = simulate(satellite, environment, dynamics, state, solver, backend="Pyth
 | --- | --- | --- |
 | Hardware | a `Satellite` plus a separate controller, estimator and orbit estimator passed to `simulate` | `Satellite(geometry=..., adcs=ADCSSubsystem(...), obc=...)`. Sensors, estimator, orbit estimator, controller and ADCS state machine live in `satellite.adcs`. |
 | Goals | one `Goal` or a `GoalList` | goals are bound to modes of an ADCS state machine, which an OBC state machine can command. See [Subsystems and state machines](../learning_genadcs/state_machines.md). |
-| Disturbances | `*_Disturbance` objects on the satellite | `DynamicsConfig(forces=[...], torques=[...])` of force and torque models. See [Forces and torques](../backends/dynamics/index.md). |
+| Disturbances | `*_Disturbance` objects on the satellite | `DynamicsConfig(forces=[...], torques=[...])` of force and torque models. `forces` and `torques` read back as tuples: assign a new list to add a model, since `append` raises. See [Forces and torques](../backends/dynamics/index.md). |
 | Time step and end time | `dt`, `tf` arguments | a `Solver` or `CoupledSolver` with a propagator that carries `dt`, and `tf`. See [Solvers](../backends/solver/index.md). |
 | State | `State` and `Orbital_State` (`os0`) | `State(attitude=AttitudeState(...), orbit=OrbitalState(...))` |
 | Backend | Python with SciPy `solve_ivp` | `backend="Python"`, `"C"` or `"Rust"`; the C++ and Rust backends need the local build. |
@@ -161,7 +161,7 @@ The 3.0 `simulate` also takes `resultsformat` and `seed`. The seed, tick and sen
 - **Ground pointing.** `Coordinate_Goal` left roll free and so does `CoordinateGoal` by default. Pass `constrain_roll=True` to put body +X along the projected velocity.
 - **Commands.** Check the first sample and each switch tick. The OBC acts before the ADCS mode, then the simulation samples the enabled sensors. An OBC condition at the initial tick sees the estimator prior.
 - **Estimation.** If a reading is skipped with an innovation covariance warning, check for redundant measurements or a zero variance in the predicted measurement. Other valid sensor blocks can still update the batched UKF. Keep raw magnetometer readings in tesla, including when estimating a bias.
-- **Fine-sensor underweighting.** `AttitudeSequentialUKF` and `AttitudeSequentialSRUKF` now default to `fine_sensor_underweighting=True`. Pass `False` to reproduce a run from an earlier 3.0 build. In the regression run that starts 160° off, the error first falls below 1° at tick 4 instead of 105. Some starts from a wide prior remain slow. See [Attitude estimation](../backends/hardware/estimator.md).
+- **Fine-sensor underweighting.** `AttitudeSequentialUKF` and `AttitudeSequentialSRUKF` now default to `fine_sensor_underweighting=True`. Pass `False` to reproduce a run from an earlier 3.0 build. In the regression run that starts 160° off, the error first falls below 1° at tick 4 instead of 105. Some starts from a wide prior remain slow. `AugmentedAttitudeUKF` and `AugmentedAttitudeSRUKF` also default to `fine_sensor_underweighting=True`; in the same run they reach 1° at tick 4 instead of 69. See [Attitude estimation](../backends/hardware/estimator.md).
 - **Viewer.** Set `ResultsFormat(eclipse_state=True)` to preserve the simulated shadow in a replay. Without recorded fractions the exporter recomputes the shadow with a fixed 6,378,137 m sphere.
 
 ## Choosing what the flight computer knows

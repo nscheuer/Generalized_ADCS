@@ -633,9 +633,12 @@ def decode_object(entry: dict, ctx: _Context):
             )
         else:
             config = {**config, "propagation": "constant_rate"}
-    # Fine-sensor underweighting became the default later. A block without
-    # the option was written when it was off.
-    if name in {"AttitudeSequentialUKF", "AttitudeSequentialSRUKF"} and "fine_sensor_underweighting" not in config:
+    # Fine-sensor underweighting became the default later, and the augmented
+    # UKF and SRUKF gained it later still. A block without the option was
+    # written when it was off.
+    sequential = {"AttitudeSequentialUKF", "AttitudeSequentialSRUKF"}
+    augmented = {"AugmentedAttitudeUKF", "AugmentedAttitudeSRUKF"}
+    if name in sequential | augmented and "fine_sensor_underweighting" not in config:
         config = {**config, "fine_sensor_underweighting": False}
     # encode_object tags every override relative to the satellite, not the parent.
     saved = {

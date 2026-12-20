@@ -102,7 +102,7 @@ def _step(
 ) -> Any:
     """``step(q, w, p, dt, reading) -> (q, w, p)`` for one fine Sun sensor on the boresight.
 
-    ``options`` are extra keyword arguments of the sequential filters' step.
+    ``options`` are extra keyword arguments of the sequential and augmented steps.
     """
     name = _backend_name(adcs_api)
     base = f"{adcs_api.__name__}.estimator.attitude_estimator"
@@ -142,6 +142,7 @@ def _step(
             sensors=config_sensors
         )
         assert aug_state.size == 0
+        kwargs = {**kwargs, **options}
 
         def augmented(q: Any, w: Any, p: Any, dt: float, reading: Any) -> Any:
             q1, w1, _, p1 = kernel(
@@ -286,11 +287,12 @@ def test_ambiguous_sigma_angle_keeps_its_variance(adcs_api: Any, filter_name: st
     moment. The two angle channels are uncorrelated by reflection symmetry.
     Each off-centre point has weight 1/(2 a^2). The x rate couples only
     to the x rotation. Its covariance is unaffected by the attitude reset.
-    The closed form is that of the plain update, so the sequential filters run
-    with their underweighting (on by default) switched off.
+    The closed form is that of the plain update, so the sequential and
+    augmented filters run with their underweighting (on by default) switched
+    off.
     """
     direction = _unit(0.45, 0.0)
-    options = {"fine_sensor_underweighting": False} if filter_name.startswith("sequential") else {}
+    options = {} if filter_name == "batched_ukf" else {"fine_sensor_underweighting": False}
     step = _step(adcs_api, filter_name, direction, NOISE_VARIANCE, (0.0, 0.0), **options)
     prior = np.diag([1.0] * 3 + [1e-4] * 3)
     cross = 0.002

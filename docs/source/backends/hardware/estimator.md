@@ -213,9 +213,12 @@ covariance after such an update is too small before any reset is applied.
 The reset changes coordinates only after the correction. The first-order
 form enlarged the covariance after a large correction and so hid part of
 this. The exact reset removes that inflation. The sequential UKF and SRUKF
-therefore underweight fine-sensor updates by default
-(`fine_sensor_underweighting=True`), which reduces the gain of those updates.
-Pass `fine_sensor_underweighting=False` for the plain unscented update.
+and the augmented UKF and SRUKF therefore underweight fine-sensor updates by
+default (`fine_sensor_underweighting=True`), which reduces the gain of those
+updates. Pass `fine_sensor_underweighting=False` for the plain unscented
+update. The augmented filters build the term from the attitude rows of their
+sigma points. A fine-sensor bias adds to the angles, so the bias, inertia,
+dipole and torque rows add no curvature.
 
 The Python sequential UKF regression test covers 20 runs from a 1 rad prior with
 gyro, fine Sun and fine Earth sensor, targets 35° to 58° off boresight. With
@@ -229,6 +232,16 @@ Without underweighting those values are 39.7° and about 6.2 million, and the
 error falls to 0.13° by tick 150. These measurements apply to this sensor
 geometry, noise sequence and initial covariance. Underweighting does not
 remove the slow tail.
+
+The augmented UKF and SRUKF give the same values on all three backends. On
+seed 58 they first get below 1° at tick 4 by default, with 0.085° and a NEES
+of 10.6 at tick 30. Without underweighting they need 69 ticks and are 7.2° off
+with a NEES of about 95,000 at tick 30. Over the 20 off-boresight runs, all 20
+are below 1° by tick 29 by default. Without underweighting one run takes more
+than 300 ticks, and four runs instead of three are above the 99% NEES bound at
+tick 30. A run that also estimates the gyro bias and a fine Sun sensor bias
+gives bias errors and bias NEES within a few percent of the run without
+underweighting.
 
 Direct initialization from a quaternion and covariance remains supported.
 With two reliable, well-separated directions, consider QUEST or TRIAD for
@@ -779,10 +792,16 @@ recording interface across Python, C++ and Rust.
 .. cpp:class:: AugmentedAttitudeUKF
 
    Augmented UKF with optional sensor bias, inertia, residual dipole and external torque states.
+   ``fine_sensor_underweighting`` (on by default) adds the same second-order
+   term as in the sequential filters, built from the attitude rows of the
+   sigma points.
 
 .. cpp:class:: AugmentedAttitudeSRUKF
 
    Augmented square-root UKF with optional sensor bias, inertia, residual dipole and external torque states.
+   ``fine_sensor_underweighting`` (on by default) adds the same second-order
+   term as in the sequential filters, built from the attitude rows of the
+   sigma points.
 
 .. cpp:function:: CensoredMoments censored_gaussian_moments(double mean, double variance, double lower, double upper)
 
@@ -859,10 +878,16 @@ recording interface across Python, C++ and Rust.
 .. describe:: struct AugmentedAttitudeUKF
 
    Augmented UKF with optional sensor bias, inertia, residual dipole and external torque states.
+   ``fine_sensor_underweighting`` (on by default) adds the same second-order
+   term as in the sequential filters, built from the attitude rows of the
+   sigma points.
 
 .. describe:: struct AugmentedAttitudeSRUKF
 
    Augmented square-root UKF with optional sensor bias, inertia, residual dipole and external torque states.
+   ``fine_sensor_underweighting`` (on by default) adds the same second-order
+   term as in the sequential filters, built from the attitude rows of the
+   sigma points.
 
 .. describe:: fn censored_gaussian_moments(mean, variance, lower, upper) -> CensoredMoments
 
@@ -1049,8 +1074,9 @@ well. For example, with the predicted attitude putting the target 90° from
 the boresight, on the pole, a reading within a nanoradian of the boresight,
 an attitude standard deviation of 0.45 per axis and rate variance
 $10^{-4}$, the posteriors for the two signs of a $10^{-9}$ offset differ by
-26.8° in the augmented filters, 18.2° in the sequential ones and 37.9° in
-the batched UKF. This predates the rule (27.6° in the augmented filters
+26.8° in the augmented filters without underweighting (8.4° with their
+default underweighting), 18.2° in the sequential ones and 37.9° in the
+batched UKF. This predates the rule (27.6° in the augmented filters
 before). Such a prediction is far from the reading, which is an acquisition
 case; see the acquisition advice above. With an attitude standard
 deviation of $(\pi/2-\operatorname{atan}0.45)/\sqrt{3}$ per axis, rate

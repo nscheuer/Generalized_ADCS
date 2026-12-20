@@ -78,15 +78,15 @@ def _q_identity():
 
 
 def _mount(axis):
-    """Quaternion rotating the selected body face normal (+Z) onto axis."""
+    """Body-to-sensor quaternion rotating ``axis`` onto sensor boresight (+Z)."""
     axis = np.asarray(axis, dtype=float)
     axis /= np.linalg.norm(axis)
     z = np.array([0., 0., 1.])
     dot = np.clip(np.dot(z, axis), -1., 1.)
     if dot < -0.999999:
         return np.array([0., 1., 0., 0.])
-    cross = np.cross(z, axis)
-    q = np.r_[1. + dot, cross]
+    # Active rotation from +Z to axis is [1+dot, z x axis]; conjugate gives body->sensor.
+    q = np.r_[1.0 + dot, -np.cross(z, axis)]
     return q / np.linalg.norm(q)
 
 

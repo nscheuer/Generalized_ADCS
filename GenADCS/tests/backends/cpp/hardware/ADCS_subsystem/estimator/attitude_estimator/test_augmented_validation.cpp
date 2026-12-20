@@ -349,5 +349,75 @@ int main() {
     CHECK(std::abs(w_imp[0] - expected) < 1e-13);
   }
 
+  // Fine-sensor underweighting. With kappa = 0 and no augmented block the
+  // sigma points are those of the sequential UKF, so the pinned one-tick
+  // values of its wide-prior test apply: an independent numpy UKF that adds to
+  // each fine sensor's R the cross terms of (1/2) tr(H_a P H_b P).
+  {
+    const double fov60 = 1.0471975511965976;
+    Sensor fss;
+    fss.code = 4;
+    fss.reference = Eigen::Vector3d(0.282216260515, 0.188144173677, 0.940720868384);
+    fss.fov = Eigen::Vector2d(fov60, fov60);
+    fss.bias = Eigen::Vector3d(0.002, -0.001, 0.0);
+    fss.noise_cholesky = Eigen::Matrix3d::Identity() * 1e-3;
+    Sensor fes;
+    fes.code = 5;
+    fes.orientation = Eigen::Vector4d(0.7071067811865476, 0.0, -0.7071067811865475, 0.0);
+    fes.reference = Eigen::Vector3d(0.960030721475, -0.240007680369, 0.144004608221);
+    fes.fov = Eigen::Vector2d(fov60, fov60);
+    fes.noise_cholesky = Eigen::Matrix3d::Identity() * 2e-3;
+    fes.offset = 2;
+    const std::vector<Sensor> fine{fss, fes};
+    Eigen::VectorXd fine_readings(4);
+    fine_readings << 0.201171, 0.157416, -0.215663, -0.196876;
+    Eigen::MatrixXd fine_p = Eigen::MatrixXd::Zero(6, 6);
+    fine_p.diagonal() << 0.25, 0.25, 0.25, 1e-4, 1e-4, 1e-4;
+    const Eigen::Vector4d fine_q(0.986159102054, -0.124427058713, 0.0867680470827,
+                                 -0.0669286074935);
+    const Eigen::Vector3d fine_w(0.01, -0.02, 0.005);
+    const Eigen::Matrix3d fine_psd = Eigen::Matrix3d::Identity() * 1e-8;
+    Eigen::MatrixXd p_ref(6, 6);
+    p_ref << 0.0785543632304, 0.0023690442545, 0.0173683569197, -3.19838743723e-05,
+        8.25529551221e-07, -4.19748684181e-06, 0.0023690442545, 0.0235476658829, -0.00540934835285,
+        -1.39751125472e-06, -9.14900974804e-06, 2.98435423719e-06, 0.0173683569197,
+        -0.00540934835285, 0.0179562887824, -7.41120087255e-06, 2.12844578656e-06,
+        -6.7410813146e-06, -3.19838743723e-05, -1.39751125472e-06, -7.41120087255e-06,
+        9.99830597977e-05, -1.53011126288e-10, 1.8303821711e-09, 8.25529551221e-07,
+        -9.14900974804e-06, 2.12844578656e-06, -1.53011126288e-10, 9.9973617019e-05,
+        -1.11100219079e-09, -4.19748684181e-06, 2.98435423719e-06, -6.7410813146e-06,
+        1.8303821711e-09, -1.11100219079e-09, 9.99726529924e-05;
+    const Eigen::Vector4d q_ref(0.998970939247, -0.0453125246459, -0.000841656883151,
+                                -0.00176897269525);
+    const Eigen::Vector3d w_ref(0.0099322390671, -0.0199239779408, 0.00494249291224);
+    for (const bool square_root : {false, true}) {
+      const auto run = [&](bool underweighting) {
+        return square_root ? AugmentedAttitudeSRUKF::step_augmented_srukf(
+                                 fine_q, fine_w, aug0, fine_p, fine_psd, aug_psd0, meta0, empty_map,
+                                 nom_j, zero3, zero3, 1.0, fine_readings, fine, nullptr, 1.0, 2.0,
+                                 0.0, underweighting)
+                           : AugmentedAttitudeUKF::step_augmented_ukf(
+                                 fine_q, fine_w, aug0, fine_p, fine_psd, aug_psd0, meta0, empty_map,
+                                 nom_j, zero3, zero3, 1.0, fine_readings, fine, nullptr, 1.0, 2.0,
+                                 0.0, underweighting);
+      };
+      const AugmentedState under = run(true);
+      CHECK((under.quaternion - q_ref).norm() < 1e-9);
+      CHECK((under.rate - w_ref).norm() < 1e-9);
+      CHECK((under.covariance - p_ref).norm() < 1e-9);
+      CHECK((run(false).quaternion - q_ref).norm() > 1e-5);
+    }
+
+    // The switch is on by default and stored on the estimator.
+    const Eigen::MatrixXd p_id = Eigen::MatrixXd::Identity(6, 6);
+    CHECK(AugmentedAttitudeUKF(q, w, p_id, accel_psd).fine_sensor_underweighting);
+    CHECK(AugmentedAttitudeSRUKF(q, w, p_id, accel_psd).fine_sensor_underweighting);
+    const AugmentedAttitudeUKF plain_ukf(
+        q, w, p_id, accel_psd, true, 0.0, Eigen::VectorXd(), std::nullopt, false, std::nullopt,
+        Eigen::Matrix<double, 6, 1>::Zero(), false, std::nullopt, zero3, false, std::nullopt, zero3,
+        std::nullopt, 1.0, 2.0, std::nullopt, {}, "dynamics", {}, std::nullopt, false);
+    CHECK(!plain_ukf.fine_sensor_underweighting);
+  }
+
   return 0;
 }
