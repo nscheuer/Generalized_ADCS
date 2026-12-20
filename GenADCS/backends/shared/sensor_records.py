@@ -171,6 +171,74 @@ def sensor_bias_width(sensor: object) -> int:
     return _BIAS_WIDTHS.get(type(sensor).__name__, 0)
 
 
+def estimated_bias_layout(
+    satellite: Any, model_satellite: Any = None, estimator_models: Any = None
+) -> tuple[tuple[int, str, int], ...]:
+    """``(sensor index, sensor kind, width)`` of each block in the estimated bias state.
+
+    Every augmented filter of the run must estimate the same sensors, taken
+    from its own model satellite. Raises ``ValueError`` when no filter does or
+    when the filters disagree, since the recorded columns are then ambiguous.
+    """
+    from GenADCS.backends.shared.validation import resolve_estimator_models
+
+    layouts = set()
+    for estimator, hardware in resolve_estimator_models(
+        satellite, model_satellite, estimator_models
+    ):
+        if not hasattr(estimator, "estimate_inertia"):
+            continue
+        sensors = (satellite if hardware is None else hardware).adcs.sensors
+        layouts.add(
+            tuple(
+                (i, type(sensor).__name__, sensor_bias_width(sensor))
+                for i, sensor in enumerate(sensors)
+                if sensor.estimate_bias and sensor_bias_width(sensor)
+            )
+        )
+    if len(layouts) != 1:
+        raise ValueError("no unique augmented sensor layout")
+    return layouts.pop()
+
+
+def bias_axes(width: int) -> list[str | None]:
+    """Axis names of a sensor's bias columns: ``None`` for a single column."""
+    return [None] if width == 1 else list("xyz"[:width])
+
+
+def bias_columns(layout: Iterable[tuple[int, str, int]]) -> list[dict[str, Any]]:
+    """One ``{"sensor", "kind", "axis"}`` record per estimated bias column."""
+    return [
+        {"sensor": index, "kind": kind, "axis": axis}
+        for index, kind, width in layout
+        for axis in bias_axes(width)
+    ]
+
+
+def layout_from_columns(columns: Any) -> tuple[tuple[int, str, int], ...]:
+    """Invert :func:`bias_columns`. Raises ``ValueError`` for a malformed record."""
+    if not isinstance(columns, list) or not columns:
+        raise ValueError("the estimated bias columns were not recorded")
+    layout: list[tuple[int, str, int]] = []
+    position = 0
+    while position < len(columns):
+        first = columns[position]
+        if not isinstance(first, dict) or set(first) != {"sensor", "kind", "axis"}:
+            raise ValueError("the estimated bias column record is malformed")
+        index, kind = first["sensor"], first["kind"]
+        width = _BIAS_WIDTHS.get(kind, 0) if isinstance(kind, str) else 0
+        if isinstance(index, bool) or not isinstance(index, int) or index < 0 or not width:
+            raise ValueError("the estimated bias column record is malformed")
+        expected = [{"sensor": index, "kind": kind, "axis": axis} for axis in bias_axes(width)]
+        if columns[position : position + width] != expected:
+            raise ValueError("the estimated bias column record is malformed")
+        if layout and index <= layout[-1][0]:
+            raise ValueError("the estimated bias column record is malformed")
+        layout.append((index, kind, width))
+        position += width
+    return tuple(layout)
+
+
 _MODULES = (
     "GenADCS.backends.python.hardware.ADCS_subsystem.sensors",
     "GenADCS.backends.cpp.hardware.ADCS_subsystem._adcs_subsystem",
