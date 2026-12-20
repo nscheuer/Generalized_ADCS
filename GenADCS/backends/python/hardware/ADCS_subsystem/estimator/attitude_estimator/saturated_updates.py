@@ -62,7 +62,10 @@ def sigma_observation(
     gyro_mount: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Use the full latent innovation, then mask discarded sigma deviations."""
-    innovation = (dz.T * weights) @ dz + noise if scalars[1] == CENSORED else noise
+    # Callers pass a slice of the sigma deviations; '@' needs it contiguous.
+    innovation = (
+        (dz.T * weights) @ np.ascontiguousarray(dz) + noise if scalars[1] == CENSORED else noise
+    )
     effective, covariance, keep = condition_saturated(
         residual, innovation, noise, observed, scalars[0], int(scalars[1]), scalars[2]
     )

@@ -580,7 +580,10 @@ def _standalone_stage(
     jacobian = _stage_jacobian(q, w, aug_state, aug_meta, factor, k_w, wheel_momentum, mag_field_i)
     d_q = quaternion_derivative_jacobian(w) @ tq + quaternion_rate_matrix(q) @ tw
     # The attitude columns are in the left error: dtheta = 4 G(q)^T dq.
-    d_w = jacobian[:, 0:3] @ (4.0 * quaternion_error_basis(q).T @ tq) + jacobian[:, 3:6] @ tw
+    d_w = (
+        np.ascontiguousarray(jacobian[:, 0:3]) @ (4.0 * quaternion_error_basis(q).T @ tq)
+        + np.ascontiguousarray(jacobian[:, 3:6]) @ tw
+    )
     d_w[:, 6:] += jacobian[:, 6:]
     return k_q, k_w, d_q, d_w
 
@@ -1051,7 +1054,8 @@ def _step_augmented(
         if not np.all(np.isfinite(h)):
             continue
 
-        r_cov = chol[i, :width, :width] @ chol[i, :width, :width].T
+        noise_factor = np.ascontiguousarray(chol[i, :width, :width])
+        r_cov = noise_factor @ np.ascontiguousarray(noise_factor.T)
         if kind == SENSOR_COARSE_SUN_SENSOR:
             r_cov[0, 0] = scalars[i, 2] ** 2
         residual = observed - expected
@@ -1123,7 +1127,8 @@ def _step_augmented(
             continue
         mounting_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
         mount = quaternion_to_dcm(mounting_q)
-        noise = chol[i, :3, :3] @ chol[i, :3, :3].T
+        noise_factor = np.ascontiguousarray(chol[i, :3, :3])
+        noise = noise_factor @ np.ascontiguousarray(noise_factor.T)
         h = np.zeros((3, n_total))
         if kind == SENSOR_GYROSCOPE:
             h[:, 3:6] = mount
