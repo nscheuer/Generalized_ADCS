@@ -7,6 +7,10 @@
 //! inertial angular momentum. Conventions: J is the total inertia including the
 //! rotors, h is each wheel's momentum along its unit axis a, a command u puts
 //! +a u on the body and -u on the rotor, and H_b = J w + sum a h.
+
+// Tests index several arrays at once, like the reference formulas.
+#![allow(clippy::needless_range_loop)]
+
 use crate::{integrate_dop853_native, Runtime};
 
 type M3 = [[f64; 3]; 3];

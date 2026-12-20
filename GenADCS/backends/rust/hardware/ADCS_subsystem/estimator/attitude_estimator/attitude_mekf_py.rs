@@ -272,7 +272,6 @@ impl PyAttitudeMEKF {
     }
 
     #[new]
-    #[allow(clippy::too_many_arguments)]
     #[pyo3(signature=(quaternion,rate,covariance,acceleration_psd,record=None, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None, saturation_policy="discard", saturation_inflation=None))]
     fn new(
         py: Python<'_>,
@@ -496,7 +495,6 @@ fn direction_prediction(
 /// Left-error (or, with `full`, raw quaternion) Jacobian of
 /// `direction_prediction`; `expected` is that prediction at `quaternion`.
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 fn direction_attitude_jacobian(
     py: Python<'_>,
     sensor_config: &PyAny,

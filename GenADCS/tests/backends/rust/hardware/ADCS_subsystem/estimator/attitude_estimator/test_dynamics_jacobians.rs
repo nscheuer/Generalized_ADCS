@@ -525,6 +525,8 @@ fn parameter_columns() {
 }
 
 /// One panel with normal +x at `n . u = incidence` and the identity attitude.
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 fn switching_case(drag: bool, incidence: f64) -> Case {
     let mut case = make_case(
         disturbance(if drag { "drag" } else { "srp" }),

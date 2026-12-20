@@ -47,7 +47,7 @@ impl Quaternion {
     /// Create the rotation by angle (rad) about axis, a nonzero 3-vector of any length.
     #[staticmethod]
     fn from_axis_angle(py: Python<'_>, axis: &PyAny, angle: f64) -> PyResult<Self> {
-        let q: _ = _axis_angle_to_quaternion(py, axis, angle)?;
+        let q = _axis_angle_to_quaternion(py, axis, angle)?;
         Self::new(py, Some(q.as_ref(py)), "Hamilton")
     }
     /// Create the rotation from a rotation vector, the rotation axis scaled by the angle in rad.

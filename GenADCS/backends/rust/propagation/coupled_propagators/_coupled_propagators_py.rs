@@ -186,7 +186,6 @@ fn gcd(mut a: usize, mut b: usize) -> usize {
 /// Run coupled orbit and attitude propagation from UTC Julian date for tf seconds.
 #[pyfunction]
 #[pyo3(signature=(y,jd,dt,tf,record_every,sensor_every,runtime,sensors,environment,seed=0,estimator=None,nees=false,adaptive=false,rtol=1e-9,atol=None,max_step=0.0,min_step=1e-6,progress=false,progress_chunk_steps=500,adcs=None,obc=None,ctrl_log_flags=0,mu=crate::earth_constants::EARTH_MU_M3_S2,model_runtime=None,model_adcs=None,estimator_models=None))]
-#[allow(clippy::too_many_arguments)]
 pub(super) fn simulate_coupled(
     py: Python<'_>,
     y: &PyAny,
@@ -371,7 +370,6 @@ struct ConstellationMember {
 /// Propagate multiple coupled states from the UTC epoch for tf seconds.
 #[pyfunction]
 #[pyo3(signature=(ys,jd,dt,tf,record_every,sensor_everys,runtimes,sensorss,environment,seeds,estimators,nees=false,progress=false,progress_chunk_steps=500,adcss=None,obcs=None,ctrl_log_flags=0,mu=crate::earth_constants::EARTH_MU_M3_S2,model_runtimes=None,model_adcss=None,threads=1))]
-#[allow(clippy::too_many_arguments)]
 pub(super) fn simulate_constellation_coupled(
     py: Python<'_>,
     ys: Vec<&PyAny>,
@@ -579,7 +577,7 @@ pub(super) fn simulate_constellation_coupled(
             let h = if step == full { remainder } else { dt };
             let jd_step = jd + elapsed / 86_400.0;
             let t = if step < full { (step + 1) as f64 * dt } else { tf };
-            let recorded = (step + 1) % record_every == 0 || step + 1 == total_steps;
+            let recorded = (step + 1).is_multiple_of(record_every) || step + 1 == total_steps;
             // Ticks follow the whole step count, never t over the tick interval.
             // The tf remainder step ends off the dt grid.
             let completed = (step < full).then_some(step + 1);

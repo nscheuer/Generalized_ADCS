@@ -38,7 +38,6 @@ fn owned_speed_sensor(py: Python<'_>, sensor: Option<PyObject>) -> PyResult<Opti
 impl ReactionWheel {
     #[new]
     #[pyo3(signature = (position, orientation, rotational_inertia, max_torque, max_momentum, misalignment=None, noise=0.0, bias=0.0, enabled=true, name=None, speed_sensor=None))]
-    #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         position: PyObject,

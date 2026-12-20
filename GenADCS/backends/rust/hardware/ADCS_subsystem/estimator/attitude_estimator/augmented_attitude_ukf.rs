@@ -13,7 +13,7 @@ use super::attitude_sequential_ukf::{
 use super::augmented_attitude_mekf::{
     clamp_inertia_augmented, diagnostic_nis, identity_dyn, matmul_dyn, matmul_nt_dyn, mul, mul3v,
     normalize, record_augmented_measurement, rk4_propagate_state, sym_dyn, AugmentedAttitudeMEKF,
-    AugmentedMeta, AugmentedRuntimeState, PsdSpec,
+    AugmentedConfig, AugmentedEstimate, AugmentedMeta, AugmentedRuntimeState, PsdSpec,
 };
 use super::base::Mat3;
 use super::direction_correction::direction_prediction_ungated_with_bias;
@@ -43,7 +43,6 @@ pub struct AugmentedUkfRuntimeState {
 }
 
 impl AugmentedAttitudeUKF {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         quaternion: [f64; 4],
         rate: [f64; 3],
@@ -103,10 +102,12 @@ impl AugmentedAttitudeUKF {
         &self,
         sensors: &[(&str, bool)],
         satellite_inertia: Option<Mat3>,
-    ) -> Result<(Vec<f64>, Vec<f64>, AugmentedMeta, Vec<[isize; 2]>, Mat3), String> {
+    ) -> Result<AugmentedConfig, String> {
         self.base.build_augmented_config(sensors, satellite_inertia)
     }
 
+    // Builds a new runtime state from the borrowed filter; the name is kept.
+    #[allow(clippy::wrong_self_convention)]
     pub fn into_runtime_state(
         &self,
         sensors: &[(&str, bool)],
@@ -502,6 +503,7 @@ pub(crate) fn state_deviations_augmented(
 }
 
 /// Prediction owns these points. Propagate them in place before computing the mean.
+#[allow(clippy::type_complexity)]
 pub(crate) fn propagate_sigma_points_augmented(
     pts: &mut AugmentedSigmaPoints,
     aug_meta: &AugmentedMeta,
@@ -613,7 +615,6 @@ pub(crate) fn build_process_noise_augmented(
     noise
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn predict_augmented_ukf(
     q: [f64; 4],
     w: [f64; 3],
@@ -631,7 +632,7 @@ pub fn predict_augmented_ukf(
     alpha: f64,
     beta: f64,
     kappa: f64,
-) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+) -> Result<AugmentedEstimate, &'static str> {
     if !dt.is_finite() || dt < 0.0 {
         return Err("dt must be finite and nonnegative");
     }
@@ -740,7 +741,6 @@ impl UnscentedCorrection {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn correct_unscented_augmented(
     q: [f64; 4],
     w: [f64; 3],
@@ -903,8 +903,8 @@ pub(crate) fn compute_measurement_sigma_points(
             sensor_config.orientation[i],
         ));
         let mut z_pts = Vec::with_capacity(count);
-        for k in 0..count {
-            z_pts.push(normalize(mul(mount_q, pts.q_pts[k])));
+        for &q_pt in &pts.q_pts[..count] {
+            z_pts.push(normalize(mul(mount_q, q_pt)));
         }
         let z_mean = quaternion_mean_dyn(&z_pts, &pts.w_m);
         let z_mean_conj = conjugate(z_mean);
@@ -984,7 +984,6 @@ pub(crate) fn compute_measurement_sigma_points(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn step_augmented_ukf(
     q: [f64; 4],
     w: [f64; 3],
@@ -1005,7 +1004,7 @@ pub fn step_augmented_ukf(
     alpha: f64,
     beta: f64,
     kappa: f64,
-) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+) -> Result<AugmentedEstimate, &'static str> {
     step_impl(
         q, w, aug_state, p, n_total, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
         nominal_inertia, applied_torque, wheel_momentum, mag_field_i, dt, readings, sensor_config,
@@ -1013,7 +1012,8 @@ pub fn step_augmented_ukf(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 fn step_impl(
     q: [f64; 4],
     w: [f64; 3],
@@ -1035,7 +1035,7 @@ fn step_impl(
     beta: f64,
     kappa: f64,
     mut diagnostics: Option<&mut [f64]>,
-) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+) -> Result<AugmentedEstimate, &'static str> {
     let (mut q, mut w, mut aug_state, mut p) = predict_augmented_ukf(
         q,
         w,
@@ -1179,7 +1179,6 @@ fn step_impl(
     Ok((q, w, aug_state, p))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn step_diagnostics(
     state: &mut AugmentedUkfRuntimeState,
     dt: f64,

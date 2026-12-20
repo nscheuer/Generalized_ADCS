@@ -1,6 +1,10 @@
 //! GNSS pass-through against closed forms: the reading and covariance pass
 //! through, ECEF-axis noise rotates by the Earth rotation angle at J2000, and
 //! a Monte Carlo NEES of the pass-through error is chi-square(6) consistent.
+
+// Tests index several arrays at once, like the reference formulas.
+#![allow(clippy::needless_range_loop)]
+
 use super::base::{measurement_covariance, Mat6, OrbitMeasurement};
 use super::orbit_gnss::orbit_gnss;
 use super::orbit_test_support::{cholesky, diag, draw, era, quadratic, rz};

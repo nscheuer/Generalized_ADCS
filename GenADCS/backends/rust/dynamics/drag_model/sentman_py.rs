@@ -69,7 +69,6 @@ pub fn sentman_reemission_ratio(
 /// in body axes (m/s) and normals_b the unit outward panel normals in body axes with shape (n, 3).
 /// Temperatures are in K and the molecular mass in amu.
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 pub fn sentman_drag_coefficients(
     py: Python<'_>,
     velocity_b: &PyAny,
@@ -94,7 +93,6 @@ pub fn sentman_drag_coefficients(
 /// velocity relative to the atmosphere in body axes (m/s). The density is in kg/m^3, the panel
 /// areas in m^2, the temperatures in K and the molecular mass in amu.
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 pub fn sentman_face_forces(
     py: Python<'_>,
     velocity_b: &PyAny,
@@ -129,7 +127,6 @@ pub fn sentman_face_forces(
 /// temperatures (K), the energy accommodation coefficient (0 to 1) and the mean molecular mass
 /// (amu).
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 pub fn sentman_drag_force(
     py: Python<'_>,
     velocity_relative_i: &PyAny,
@@ -161,7 +158,6 @@ pub fn sentman_drag_force(
 /// m). The arguments are those of sentman_drag_force plus arms_b, the panel centers of pressure
 /// relative to the center of mass in body axes (m) with shape (n, 3).
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 pub fn sentman_drag_torque(
     py: Python<'_>,
     velocity_relative_i: &PyAny,

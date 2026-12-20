@@ -64,7 +64,6 @@ pub(super) fn integrate_uncoupled_native(
 /// The observer gets the elapsed time, the state, whether the row is recorded,
 /// and the whole number of `dt` steps completed (`None` on a `tf` remainder
 /// step that ends off the step grid).
-#[allow(clippy::too_many_arguments)]
 pub(super) fn integrate_uncoupled_observed(
     y: Vec<f64>,
     jd: f64,
@@ -123,7 +122,6 @@ pub(super) fn require_sgp4_orbit(runtime: &Runtime, ignore_thruster_force: bool)
 
 /// Split-solver loop; with `sgp4` the orbit is SGP4 at the absolute time of
 /// every stage (initial orbit replaced by SGP4 at `jd`), otherwise Keplerian.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn integrate_uncoupled_on_orbit(
     mut y: Vec<f64>,
     jd: f64,
@@ -200,7 +198,7 @@ pub(super) fn integrate_uncoupled_on_orbit(
     if record_every == 0 {
         return Err("record_every must be a positive integer".into());
     }
-    if reference_mode < -1 || reference_mode > 2 {
+    if !(-1..=2).contains(&reference_mode) {
         return Err("reference_mode must be -1, 0, 1, or 2".into());
     }
     if runtime.body_disturbances.body_fixed_force {

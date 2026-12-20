@@ -213,7 +213,6 @@ impl PyAugmentedAttitudeMEKF {
     }
 
     #[new]
-    #[allow(clippy::too_many_arguments)]
     #[pyo3(signature=(
         quaternion,
         rate,
@@ -640,7 +639,6 @@ pub(crate) fn flat_matrix(py: Python<'_>, value: &PyAny, label: &str) -> PyResul
 /// body axes) and the inertial magnetic field mag_field_i (tesla) when inertia, residual dipole or
 /// external torque is estimated; otherwise it is held constant.
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 fn predict_augmented(
     py: Python<'_>,
     q: &PyAny,
@@ -740,7 +738,6 @@ fn correct_augmented(
 /// centre. A fourth row, as attitude_references of the Python backend returns, is accepted and not
 /// read.
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 #[pyo3(signature=(q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config, references=None))]
 fn step_augmented(
     py: Python<'_>,
@@ -817,7 +814,6 @@ fn meta_of(py: Python<'_>, value: &PyAny, n: usize) -> PyResult<AugmentedMeta> {
 
 /// Angular acceleration of the standalone augmented prediction.
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 fn omega_dot(
     py: Python<'_>,
     q: &PyAny,
@@ -846,7 +842,6 @@ fn omega_dot(
 
 /// `d omega_dot / d [dtheta, w, aug_state]`, 3 x (6 + n).
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 fn omega_dot_jacobian(
     py: Python<'_>,
     q: &PyAny,
@@ -884,7 +879,6 @@ fn omega_dot_jacobian(
 /// parameters `state`: (angular acceleration, its Jacobian
 /// `[d/d dtheta, d/d w, d/d state]`, 3 x (6 + n)).
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 fn process_rate(
     py: Python<'_>,
     flags: u32,
@@ -976,7 +970,6 @@ fn rows_of(data: &[f64], rows: usize, cols: usize) -> Vec<Vec<f64>> {
 /// -> the same of the unscented filters (default alpha, beta, kappa; the
 /// batched UKF predicts with the sequential UKF's prediction).
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 #[pyo3(signature = (
     kind, flags, inertia, wheel_axes, wheel_inertias, mtq_axes, normals, arms, areas,
     drag_coefficients, optical_coefficients, dipole, mu, commands, momentum, start, end, meta,
@@ -1188,7 +1181,6 @@ fn process_jacobians(
 /// The standalone augmented prediction's exact RK4 step: (q+, w+, the
 /// error-state rows `[d/d dtheta, d/d w, d/d aug_state]`, 6 x (6 + n)).
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 fn standalone_transition(
     py: Python<'_>,
     q: &PyAny,

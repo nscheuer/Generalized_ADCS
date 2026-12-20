@@ -179,7 +179,7 @@ impl PyStarCatalogue {
     #[getter]
     fn directions(&self, py: Python<'_>) -> PyResult<PyObject> {
         let flat: Vec<f64> = self.inner.directions().iter().flatten().copied().collect();
-        Ok(array(py, flat).call_method1(py, "reshape", (self.inner.len(), 3))?)
+        array(py, flat).call_method1(py, "reshape", (self.inner.len(), 3))
     }
     #[getter]
     fn vmag(&self, py: Python<'_>) -> PyObject {

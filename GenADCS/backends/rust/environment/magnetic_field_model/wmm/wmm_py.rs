@@ -3,6 +3,8 @@ use super::*;
 /// NOAA World Magnetic Model WMM2025 with the bundled coefficients.
 ///
 /// Load the bundled WMM2025 coefficients.
+// The Python class is named WMM.
+#[allow(clippy::upper_case_acronyms)]
 #[pyclass(extends = MagneticFieldModel)]
 pub(super) struct WMM {
     model: Wmm2025,

@@ -205,6 +205,8 @@ fn saturated_magnetometer_rows_are_zero() {
 /// reading keeps 5 % of the limit (0.02 for the coarse Sun) from it, far more
 /// than the differencing steps.
 #[test]
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 fn bias_jacobians_match_richardson_differences() {
     let mut rng = Normal(15);
     let (mut held, mut inside) = (0, 0);

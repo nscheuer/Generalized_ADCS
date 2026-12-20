@@ -20,3 +20,6 @@ ephemeris_native = { package = "genadcs-rust-ephemeris", path = "../environment/
 [features]
 python-extension = ["pyo3/extension-module"]
 
+
+[lints]
+workspace = true

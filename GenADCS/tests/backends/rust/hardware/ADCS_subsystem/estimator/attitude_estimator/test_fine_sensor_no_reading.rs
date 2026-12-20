@@ -9,6 +9,8 @@
 //! * one-update results from a separate numpy sigma-point implementation with
 //!   `scipy.stats.truncnorm` moments (`reference_update` in
 //!   `GenADCS/tests/conformance/hardware/ADCS_subsystem/estimators/fine_sensor_no_reading_reference.py`).
+// Tests index several arrays at once, like the reference formulas.
+#![allow(clippy::needless_range_loop)]
 
 use std::f64::consts::PI;
 

@@ -1,4 +1,4 @@
-/// Rust-native geometry types and operations shared by the dynamics models.
+// Rust-native geometry types and operations shared by the dynamics models.
 
 pub type Vector3 = [f64; 3];
 pub type Quaternion = [f64; 4];

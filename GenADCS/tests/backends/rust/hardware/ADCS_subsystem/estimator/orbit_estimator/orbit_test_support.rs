@@ -28,7 +28,7 @@ pub fn rk4_reference(x: &Vec6, h: f64, j2: bool) -> Vec6 {
 }
 
 pub fn era(jd_ut1: f64) -> f64 {
-    let turns = 0.7790572732640 + 1.00273781191135448 * (jd_ut1 - 2451545.0);
+    let turns = 0.7790572732640 + 1.0027378119113546 * (jd_ut1 - 2451545.0);
     2.0 * std::f64::consts::PI * (turns - turns.floor())
 }
 

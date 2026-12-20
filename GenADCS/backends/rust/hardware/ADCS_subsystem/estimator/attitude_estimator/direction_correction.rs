@@ -557,6 +557,8 @@ fn direction_factor<const N: usize>(mut p: [[f64; N]; N]) -> Result<[[f64; N]; N
 ///
 /// Returns `Ok(None)` when the predicted measurement is unavailable (outside FOV) or when
 /// its Jacobian is non-finite.
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 pub fn correct_direction<const N: usize>(
     q: [f64; 4],
     w: [f64; 3],

@@ -64,6 +64,9 @@ impl SentmanParameters {
 // double-precision coefficients of Cody's CALERF routine in SPECFUN
 // (ACM TOMS Algorithm 715, 19(1):22-30, 1993, doi:10.1145/151271.151273).
 // Used because `f64::erf` is not stable Rust and the workspace has no libm.
+// The coefficients keep Cody's published digits; each rounds to the same f64
+// as Clippy's shorter form, so allow excessive_precision on them.
+#[allow(clippy::excessive_precision)]
 const ERF_A: [f64; 5] = [
     3.16112374387056560e00,
     1.13864154151050156e02,
@@ -71,12 +74,14 @@ const ERF_A: [f64; 5] = [
     3.20937758913846947e03,
     1.85777706184603153e-1,
 ];
+#[allow(clippy::excessive_precision)]
 const ERF_B: [f64; 4] = [
     2.36012909523441209e01,
     2.44024637934444173e02,
     1.28261652607737228e03,
     2.84423683343917062e03,
 ];
+#[allow(clippy::excessive_precision)]
 const ERF_C: [f64; 9] = [
     5.64188496988670089e-1,
     8.88314979438837594e00,
@@ -88,6 +93,7 @@ const ERF_C: [f64; 9] = [
     1.23033935479799725e03,
     2.15311535474403846e-8,
 ];
+#[allow(clippy::excessive_precision)]
 const ERF_D: [f64; 8] = [
     1.57449261107098347e01,
     1.17693950891312499e02,
@@ -98,6 +104,7 @@ const ERF_D: [f64; 8] = [
     3.43936767414372164e03,
     1.23033935480374942e03,
 ];
+#[allow(clippy::excessive_precision)]
 const ERF_P: [f64; 6] = [
     3.05326634961232344e-1,
     3.60344899949804439e-1,
@@ -106,6 +113,7 @@ const ERF_P: [f64; 6] = [
     6.58749161529837803e-4,
     1.63153871373020978e-2,
 ];
+#[allow(clippy::excessive_precision)]
 const ERF_Q: [f64; 5] = [
     2.56852019228982242e00,
     1.87295284992346725e00,
@@ -113,6 +121,7 @@ const ERF_Q: [f64; 5] = [
     6.05183413124413191e-2,
     2.33520497626869185e-3,
 ];
+#[allow(clippy::excessive_precision)]
 const ONE_OVER_SQRT_PI: f64 = 5.6418958354775628695e-1;
 const ERF_THRESHOLD: f64 = 0.46875;
 const ERF_XSMALL: f64 = 1.11e-16;

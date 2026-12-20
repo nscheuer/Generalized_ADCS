@@ -12,7 +12,6 @@ use super::feedback::{finite_gain_matrix, GainInput, Mat3};
 ///
 /// `s = J w_e + Lq e_q`, `tau = J (w x w_e) - Lq de_q/dt - Ls s` with
 /// `de_q/dt = 0.5 (e_0 w_e + e_q x w_e)`, and `m = (B x tau) / |B|^2`.
-#[allow(clippy::too_many_arguments)]
 pub fn step(
     q: [f64; 4],
     omega: [f64; 3],

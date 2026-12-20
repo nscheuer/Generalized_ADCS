@@ -6,6 +6,8 @@
 //! over the cosine and the noise, and from them the best linear update.
 //! Prior: 0.005 rad per axis, so the cosine is linear in the attitude error to
 //! a few 1e-3 of its spread.
+// Tests index several arrays at once, like the reference formulas.
+#![allow(clippy::needless_range_loop)]
 
 use std::f64::consts::PI;
 
@@ -335,7 +337,12 @@ fn wide_prior_loop(filter: &str, error: [f64; 3]) -> f64 {
         z[..3].copy_from_slice(&rate);
         for i in 0..6 {
             let n = normals[1 + i];
-            z[3 + i] = (n[0] * sun[0] + n[1] * sun[1] + n[2] * sun[2]).max(0.0).min(1.0);
+            // Not clamp(): max() maps NaN to 0.0, like the sensor model.
+            #[allow(clippy::manual_clamp)]
+            let reading = (n[0] * sun[0] + n[1] * sun[1] + n[2] * sun[2])
+                .max(0.0)
+                .min(1.0);
+            z[3 + i] = reading;
         }
         let entries: Vec<f64> = match filter {
             "ekf" => {

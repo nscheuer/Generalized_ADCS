@@ -3,8 +3,8 @@
 use super::attitude_mekf::SensorConfig;
 use super::augmented_attitude_mekf::{
     clamp_inertia_augmented, identity_dyn, matmul_nt_dyn, mul, normalize,
-    record_augmented_measurement, sym_dyn, AugmentedAttitudeMEKF, AugmentedMeta,
-    AugmentedRuntimeState, PsdSpec,
+    record_augmented_measurement, sym_dyn, AugmentedAttitudeMEKF, AugmentedConfig,
+    AugmentedEstimate, AugmentedMeta, AugmentedRuntimeState, PsdSpec,
 };
 use super::augmented_attitude_ukf::{
     build_process_noise_augmented, cholesky_psd_dyn, compute_measurement_sigma_points,
@@ -38,7 +38,6 @@ pub struct AugmentedSrukfRuntimeState {
 }
 
 impl AugmentedAttitudeSRUKF {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         quaternion: [f64; 4],
         rate: [f64; 3],
@@ -98,10 +97,12 @@ impl AugmentedAttitudeSRUKF {
         &self,
         sensors: &[(&str, bool)],
         satellite_inertia: Option<Mat3>,
-    ) -> Result<(Vec<f64>, Vec<f64>, AugmentedMeta, Vec<[isize; 2]>, Mat3), String> {
+    ) -> Result<AugmentedConfig, String> {
         self.base.build_augmented_config(sensors, satellite_inertia)
     }
 
+    // Builds a new runtime state from the borrowed filter; the name is kept.
+    #[allow(clippy::wrong_self_convention)]
     pub fn into_runtime_state(
         &self,
         sensors: &[(&str, bool)],
@@ -220,7 +221,6 @@ pub(crate) fn cholupdate_dyn(
     Ok(out)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn predict_sqrt_augmented(
     q: [f64; 4],
     w: [f64; 3],
@@ -238,7 +238,7 @@ fn predict_sqrt_augmented(
     alpha: f64,
     beta: f64,
     kappa: f64,
-) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+) -> Result<AugmentedEstimate, &'static str> {
     if !dt.is_finite() || dt < 0.0 {
         return Err("dt must be finite and nonnegative");
     }
@@ -294,7 +294,6 @@ pub(crate) fn predicted_factor(
     cholupdate_dyn(&s_pred, &v0, n_total, sign0, false)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn predict_augmented_srukf(
     q: [f64; 4],
     w: [f64; 3],
@@ -312,7 +311,7 @@ pub fn predict_augmented_srukf(
     alpha: f64,
     beta: f64,
     kappa: f64,
-) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+) -> Result<AugmentedEstimate, &'static str> {
     let s_in = cholesky_psd_dyn(p, n_total)?;
     let (q_mean, w_mean, aug_mean, s_pred) = predict_sqrt_augmented(
         q,
@@ -336,7 +335,6 @@ pub fn predict_augmented_srukf(
     Ok((q_mean, w_mean, aug_mean, sym_dyn(&p_pred, n_total)))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn correct_srukf_augmented(
     q: [f64; 4],
     w: [f64; 3],
@@ -463,7 +461,6 @@ fn correct_srukf_augmented(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn step_augmented_srukf(
     q: [f64; 4],
     w: [f64; 3],
@@ -484,15 +481,33 @@ pub fn step_augmented_srukf(
     alpha: f64,
     beta: f64,
     kappa: f64,
-) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+) -> Result<AugmentedEstimate, &'static str> {
     step_impl(
-        q, w, aug_state, p, n_total, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
-        nominal_inertia, applied_torque, wheel_momentum, mag_field_i, dt, readings, sensor_config,
-        alpha, beta, kappa, None,
+        q,
+        w,
+        aug_state,
+        p,
+        n_total,
+        acceleration_psd,
+        aug_psd,
+        aug_meta,
+        sensor_bias_map,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+        dt,
+        readings,
+        sensor_config,
+        alpha,
+        beta,
+        kappa,
+        None,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 fn step_impl(
     q: [f64; 4],
     w: [f64; 3],
@@ -514,7 +529,7 @@ fn step_impl(
     beta: f64,
     kappa: f64,
     mut diagnostics: Option<&mut [f64]>,
-) -> Result<([f64; 4], [f64; 3], Vec<f64>, Vec<f64>), &'static str> {
+) -> Result<AugmentedEstimate, &'static str> {
     let s_in = cholesky_psd_dyn(p, n_total)?;
     let (mut q, mut w, mut aug_state, mut s_mat) = predict_sqrt_augmented(
         q,
@@ -621,18 +636,8 @@ fn step_impl(
         }
 
         if let Some(corr) = srukf_correction(correct_srukf_augmented(
-            q,
-            w,
-            &aug_state,
-            &s_mat,
-            n_total,
-            &dx_pts,
-            &dz_pts,
-            meas_width,
-            &pts.w_c,
-            &s_r,
-            &residual,
-            aug_meta,
+            q, w, &aug_state, &s_mat, n_total, &dx_pts, &dz_pts, meas_width, &pts.w_c, &s_r,
+            &residual, aug_meta,
         ))? {
             if let Some(out) = diagnostics.as_deref_mut() {
                 let mut post = corr.post_fit(i, observed, sensor_config, sensor_bias_map);
@@ -654,9 +659,8 @@ fn step_impl(
                     whitened[a] = value / sz[a * m + a];
                     nis += whitened[a] * whitened[a];
                     for b in 0..m {
-                        covariance[a * m + b] = (0..=a.min(b))
-                            .map(|j| sz[a * m + j] * sz[b * m + j])
-                            .sum();
+                        covariance[a * m + b] =
+                            (0..=a.min(b)).map(|j| sz[a * m + j] * sz[b * m + j]).sum();
                     }
                 }
                 record_augmented_measurement(out, &residual, &covariance, nis, &post, &corr.gain);
@@ -676,7 +680,6 @@ fn step_impl(
     Ok((q, w, aug_state, sym_dyn(&p_out, n_total)))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn step_diagnostics(
     state: &mut AugmentedSrukfRuntimeState,
     dt: f64,

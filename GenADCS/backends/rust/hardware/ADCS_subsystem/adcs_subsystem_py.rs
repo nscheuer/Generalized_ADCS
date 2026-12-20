@@ -55,7 +55,6 @@ impl ADCSSubsystem {
     #[new]
     #[pyo3(signature = (reaction_wheels=None, magnetorquers=None, thrusters=None, sensors=None, N=1, estimator=None, state_machine=None, controller=None, orbit_estimator=None, use_estimated_orbit=true))]
     #[allow(non_snake_case)]
-    #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         reaction_wheels: Option<Vec<PyObject>>,

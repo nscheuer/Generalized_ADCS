@@ -1,3 +1,5 @@
+// The module path mirrors the Python package layout.
+#[allow(clippy::module_inception)]
 pub mod feedback;
 pub mod mrpfeedbacklinearization;
 pub mod quaternionpd;

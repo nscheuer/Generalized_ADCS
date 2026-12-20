@@ -3,6 +3,10 @@
 //! STM), closed-form Kalman algebra, and NEES consistency (Bar-Shalom, Li &
 //! Kirubarajan 2001, sec. 5.4) on a Keplerian truth and on a J2 truth
 //! integrated here with RK4 at a 0.1 s substep.
+
+// Tests index several arrays at once, like the reference formulas.
+#![allow(clippy::needless_range_loop)]
+
 use super::base::{
     rk4_state_and_stm, two_body_derivative, two_body_gradient, Mat6, OrbitMeasurement, Vec6,
 };

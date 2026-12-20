@@ -162,8 +162,8 @@ pub(crate) fn second_order_noise(
                     diff[j] += 4.0 * su * sv * wrap_angle(z[j] - z_center[j]);
                 }
             }
-            for j in 0..2 {
-                diff[j] *= 2.0 * w_m[1];
+            for value in &mut diff[..2] {
+                *value *= 2.0 * w_m[1];
             }
             for j in 0..2 {
                 for k in 0..2 {
@@ -210,6 +210,8 @@ pub(crate) fn chart_limited_alpha(alpha: f64, kappa: f64, factor: &Mat6) -> f64 
     alpha
 }
 
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 fn jacobi_eigh6(mut a: Mat6) -> ([f64; 6], Mat6) {
     let mut v = identity6();
     for _ in 0..(64 * 6 * 6) {
@@ -298,6 +300,8 @@ pub(crate) fn correlation_is_well_conditioned(
     })
 }
 
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 fn cholesky_psd(p: Mat6) -> Result<Mat6, &'static str> {
     if p.iter().flatten().any(|x| !x.is_finite()) {
         return Err("UKF covariance must be finite");
@@ -553,7 +557,6 @@ pub fn predict(
 /// prior mean plus the held actuator-noise term `Gamma Q_u Gamma^T`, with
 /// `Gamma` the exact derivative of the prior mean's RK4 step with respect to
 /// the held commands ([`process_model::discrete_noise`]).
-#[allow(clippy::too_many_arguments)]
 pub fn predict_dynamics(
     q: [f64; 4],
     w: [f64; 3],
@@ -601,7 +604,6 @@ pub fn predict_dynamics(
 }
 
 /// Dynamics prediction when a process model is given, constant rate otherwise.
-#[allow(clippy::too_many_arguments)]
 pub fn predict_with(
     q: [f64; 4],
     w: [f64; 3],
@@ -629,8 +631,10 @@ pub(crate) struct UnscentedCorrection {
     pub(crate) p_zz: Mat3,
 }
 
-/// Joseph form for a gyro with H = [0, mount]. Keep the prior and sensor
-/// contributions separate to avoid subtracting nearly equal covariances.
+// Joseph form for a gyro with H = [0, mount]. Keep the prior and sensor
+// contributions separate to avoid subtracting nearly equal covariances.
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 fn gyro_posterior(p: Mat6, gain: [[f64; 3]; 6], mount: Mat3, r: Mat3) -> Mat6 {
     let mut map = identity6();
     for i in 0..6 {
@@ -652,7 +656,6 @@ fn gyro_posterior(p: Mat6, gain: [[f64; 3]; 6], mount: Mat3, r: Mat3) -> Mat6 {
     post
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn correct_unscented(
     q: [f64; 4],
     w: [f64; 3],
@@ -879,7 +882,6 @@ pub(crate) fn record_measurement_diagnostics(
 }
 
 /// Non-detection update for a silent fine sensor; see `direction_correction`.
-#[allow(clippy::too_many_arguments)]
 fn correct_non_detection(
     q: [f64; 4],
     w: [f64; 3],
@@ -928,7 +930,8 @@ fn correct_non_detection(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 fn step_impl(
     q_init: [f64; 4],
     w_init: [f64; 3],
@@ -1126,8 +1129,8 @@ fn step_impl(
                         .sum();
                     let terms =
                         coarse_sun_censoring(config, i, z_mean[0], variance, observed[0]);
-                    for k in 0..SIGMA_COUNT {
-                        dz_pts[k][0] *= terms.slope;
+                    for point in &mut dz_pts[..SIGMA_COUNT] {
+                        point[0] *= terms.slope;
                     }
                     residual[0] = observed[0] - terms.expected;
                     r[0][0] = terms.noise;
@@ -1185,7 +1188,6 @@ fn step_impl(
 
 /// Predict and process valid attitude sensor readings from prepared sensor rows.
 /// The fine-sensor underweighting is off.
-#[allow(clippy::too_many_arguments)]
 pub fn step(
     q: [f64; 4],
     w: [f64; 3],
@@ -1214,7 +1216,6 @@ pub fn step(
 }
 
 /// `step` with the fine-sensor underweighting switched on or off.
-#[allow(clippy::too_many_arguments)]
 pub fn step_with_underweighting(
     q: [f64; 4],
     w: [f64; 3],
@@ -1251,7 +1252,6 @@ pub fn step_with_underweighting(
 /// reading is NaN is used as "target outside the field of view" (see
 /// `direction_correction`); the Sun sensor only while `sun_lit` says that the
 /// Sun is not eclipsed.
-#[allow(clippy::too_many_arguments)]
 pub fn step_no_reading(
     q: [f64; 4],
     w: [f64; 3],
@@ -1287,7 +1287,6 @@ pub fn step_no_reading(
 /// `step` with both fine-sensor switches: the underweighting, and the
 /// no-reading update (`no_reading_update`, with the Sun sensor used only while
 /// `sun_lit` says that the Sun is not eclipsed).
-#[allow(clippy::too_many_arguments)]
 pub fn step_with_switches(
     q: [f64; 4],
     w: [f64; 3],
@@ -1351,7 +1350,6 @@ pub fn step_diagnostics_sun(
 }
 
 /// [`step_diagnostics_sun`] with an optional dynamics process model.
-#[allow(clippy::too_many_arguments)]
 pub fn step_diagnostics_process(
     state: &mut AttitudeSequentialUKF,
     dt: f64,

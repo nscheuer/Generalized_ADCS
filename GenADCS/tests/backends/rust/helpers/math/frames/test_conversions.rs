@@ -188,7 +188,8 @@ const ARCSECOND: f64 = PI / (180. * 3600.);
 // 2020-01-01T00 and 2026-12-02T06 TT. skyfield uses IAU 2000A/2006 and this
 // library uses IAU-76/80 with four nutation terms; the two differ by at most
 // 0.17 arcsec over 1990-2031.
-const SKYFIELD_EARTH_ORIENTATION: [(f64, f64, [[f64; 3]; 3], [[f64; 3]; 3]); 3] = [
+type EarthOrientationRow = (f64, f64, [[f64; 3]; 3], [[f64; 3]; 3]);
+const SKYFIELD_EARTH_ORIENTATION: [EarthOrientationRow; 3] = [
     (
         2451544.999261239,
         2451545.0,

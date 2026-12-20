@@ -41,7 +41,6 @@ pub struct ReactionWheelData {
 }
 
 impl ReactionWheelData {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         position: Vec<f64>,
         orientation: Vec<f64>,

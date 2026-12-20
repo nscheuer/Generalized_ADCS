@@ -71,6 +71,9 @@ impl GoalFieldModel for NativeMagneticField {
     }
 }
 
+/// Builds a field model; the flag includes the static (crustal) field.
+type FieldModelBuilder = fn(bool) -> Result<NativeMagneticField, String>;
+
 /// Process-wide field model for `magnetic_kind` (1 IGRF14, 2 CHAOS8, 3 WMM), built
 /// once and shared by every goal that needs it.
 pub fn shared_field_model(
@@ -81,16 +84,14 @@ pub fn shared_field_model(
     static CHAOS: OnceLock<Arc<NativeMagneticField>> = OnceLock::new();
     static CHAOS_STATIC: OnceLock<Arc<NativeMagneticField>> = OnceLock::new();
     static WMM: OnceLock<Arc<NativeMagneticField>> = OnceLock::new();
-    let (cell, build): (
-        &OnceLock<Arc<NativeMagneticField>>,
-        fn(bool) -> Result<NativeMagneticField, String>,
-    ) = match magnetic_kind {
-        MAGNETIC_IGRF14 => (&IGRF, |_| NativeMagneticField::igrf14()),
-        MAGNETIC_CHAOS8 if include_static => (&CHAOS_STATIC, NativeMagneticField::chaos8),
-        MAGNETIC_CHAOS8 => (&CHAOS, NativeMagneticField::chaos8),
-        MAGNETIC_WMM => (&WMM, |_| NativeMagneticField::wmm()),
-        _ => return Err(MISSING_FIELD_MODEL.to_string()),
-    };
+    let (cell, build): (&OnceLock<Arc<NativeMagneticField>>, FieldModelBuilder) =
+        match magnetic_kind {
+            MAGNETIC_IGRF14 => (&IGRF, |_| NativeMagneticField::igrf14()),
+            MAGNETIC_CHAOS8 if include_static => (&CHAOS_STATIC, NativeMagneticField::chaos8),
+            MAGNETIC_CHAOS8 => (&CHAOS, NativeMagneticField::chaos8),
+            MAGNETIC_WMM => (&WMM, |_| NativeMagneticField::wmm()),
+            _ => return Err(MISSING_FIELD_MODEL.to_string()),
+        };
     if let Some(model) = cell.get() {
         return Ok(model.clone());
     }

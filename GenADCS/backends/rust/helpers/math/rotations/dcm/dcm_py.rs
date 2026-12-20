@@ -10,6 +10,8 @@ fn dcmarg(py: Python<'_>, x: &PyAny) -> PyResult<M> {
 ///
 /// Create a DCM from a 3 x 3 matrix (identity by default). Raises ValueError unless the matrix is a
 /// proper rotation (orthonormal with determinant +1).
+// The Python class is named DCM.
+#[allow(clippy::upper_case_acronyms)]
 #[pyclass]
 struct DCM {
     m: M,

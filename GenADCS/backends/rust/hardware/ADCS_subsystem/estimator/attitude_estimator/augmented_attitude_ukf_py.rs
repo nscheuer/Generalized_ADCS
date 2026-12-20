@@ -81,7 +81,6 @@ impl PyAugmentedAttitudeUKF {
     }
 
     #[new]
-    #[allow(clippy::too_many_arguments)]
     #[pyo3(signature=(
         quaternion,
         rate,
@@ -432,7 +431,6 @@ impl PyAugmentedAttitudeUKF {
 /// when inertia, residual dipole or external torque is estimated; otherwise it is held constant.
 /// kappa None means 3 minus the size of the error state.
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 #[pyo3(signature=(q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, nominal_inertia, applied_torque, wheel_momentum, mag_field_i, dt, alpha=1.0, beta=2.0, kappa=None))]
 fn predict_augmented_ukf(
     py: Python<'_>,
@@ -489,7 +487,6 @@ fn predict_augmented_ukf(
 /// centre. A fourth row, as attitude_references of the Python backend returns, is accepted and not
 /// read. kappa None means 3 minus the size of the error state.
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 #[pyo3(signature=(q, w, aug_state, p, acceleration_psd, aug_psd, aug_meta, sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum, dt, readings, sensor_config, references=None, alpha=1.0, beta=2.0, kappa=None))]
 fn step_augmented_ukf(
     py: Python<'_>,

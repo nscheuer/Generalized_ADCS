@@ -21,7 +21,6 @@ use super::feedback::{
 };
 use super::feedforward::{passthrough_step, Feedforward, Passthrough, FF_PASSTHROUGH};
 
-#[allow(clippy::too_many_arguments)]
 pub fn step(
     q: [f64; 4],
     omega: [f64; 3],

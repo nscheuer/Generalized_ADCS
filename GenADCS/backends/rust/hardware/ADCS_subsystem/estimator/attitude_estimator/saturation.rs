@@ -82,6 +82,8 @@ impl Saturation {
 
     /// Each row of dz is one sigma point. Zero discarded components for
     /// both the state cross-covariance and the Joseph update.
+    // Index loops follow the matrix formulas of the other backends.
+    #[allow(clippy::needless_range_loop)]
     pub fn unscented(
         &mut self,
         dz: &mut [[f64; 3]],
@@ -215,6 +217,8 @@ impl Saturation {
         self.discarded.contains(&false)
     }
 
+    // Index loops follow the matrix formulas of the other backends.
+    #[allow(clippy::needless_range_loop)]
     pub fn mask_mount(&self, mount: &mut Mat3) {
         for i in 0..3 {
             if self.discarded[i] {
