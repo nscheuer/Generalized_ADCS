@@ -9,8 +9,8 @@ use std::f64::consts::PI;
 use super::attitude_mekf::SensorConfig;
 use super::base::{AttitudeEstimator, Mat3, Mat6};
 use super::direction_correction::{
-    coarse_sun_censoring, direction_prediction_ungated, innovation_nis, innovation_solve,
-    fine_pole_weights, latent_prediction_ungated, non_detection_sigma_terms, non_detection_valid,
+    coarse_sun_censoring, direction_prediction_ungated, fine_pole_weights, innovation_nis,
+    innovation_solve, latent_prediction_ungated, non_detection_sigma_terms, non_detection_valid,
     outside_fov_angle,
 };
 use super::process_model::{self, Process, ProcessInputs, ProcessModel};
@@ -845,7 +845,8 @@ pub(crate) fn fine_deviations(angles: &mut [f64], weights: &[f64], poles: &[f64]
     let centre = angles[0];
     let mut spread = 0.0;
     for k in 1..angles.len() {
-        spread += weights[k] * (poles[k] * (angles[k] * angles[k]) + (1.0 - poles[k]) * (centre * centre));
+        spread += weights[k]
+            * (poles[k] * (angles[k] * angles[k]) + (1.0 - poles[k]) * (centre * centre));
     }
     let width = (spread / (4.0 * PI)).min(0.5 * PI);
     let mut extra = 0.0;

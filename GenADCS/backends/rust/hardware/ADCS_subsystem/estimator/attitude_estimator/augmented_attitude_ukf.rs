@@ -951,8 +951,9 @@ pub(crate) fn compute_measurement_sigma_points(
             let mut extra = [0.0; 2];
             let mut angles = vec![0.0; count];
             let mut pole = vec![0.0; count];
-            let poles: Vec<[f64; 2]> =
-                (0..count).map(|k| fine_pole_weights(sensor_config, i, pts.q_pts[k])).collect();
+            let poles: Vec<[f64; 2]> = (0..count)
+                .map(|k| fine_pole_weights(sensor_config, i, pts.q_pts[k]))
+                .collect();
             for a in 0..meas_width {
                 for k in 0..count {
                     angles[k] = dz[k * meas_width + a];

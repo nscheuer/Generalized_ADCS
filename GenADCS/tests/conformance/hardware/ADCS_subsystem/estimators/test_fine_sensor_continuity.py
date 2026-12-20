@@ -38,6 +38,7 @@ GenADCS filter:
 """
 
 from importlib import import_module
+from itertools import pairwise
 from typing import Any, cast
 
 import numpy as np
@@ -397,7 +398,7 @@ def test_sigma_point_on_a_projection_pole_does_not_jump(
         assert np.linalg.eigvalsh(a[2]).min() > 0.0
 
     estimates = [posterior(offset)[0] for offset in np.linspace(-0.2, 0.2, 101)]
-    steps = [_rotation_angle(_quaternion_difference(a, b)) for a, b in zip(estimates, estimates[1:])]
+    steps = [_rotation_angle(_quaternion_difference(a, b)) for a, b in pairwise(estimates)]
     assert np.degrees(max(steps)) < 1.0
 
 

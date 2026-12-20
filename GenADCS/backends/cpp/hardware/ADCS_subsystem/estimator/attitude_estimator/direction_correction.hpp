@@ -132,8 +132,7 @@ inline Eigen::Vector2d fine_pole_weights(const Sensor &sensor, const Eigen::Quat
 // pole(k) is the weight from fine_pole_weights: a point at a projection pole
 // takes the centre's angle.
 template <typename Angle, typename Weight, typename Pole>
-inline double circular_mean(int count, Angle angle, Weight weight, Pole pole,
-                            double fallback) {
+inline double circular_mean(int count, Angle angle, Weight weight, Pole pole, double fallback) {
   const double pi = 3.14159265358979323846;
   double sine = 0.0;
   double cosine = 0.0;

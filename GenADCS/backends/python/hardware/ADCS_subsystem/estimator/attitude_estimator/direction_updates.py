@@ -106,7 +106,7 @@ def measurement(q, i, config, references):
 
 @njit(cache=True, nogil=True)
 def coarse_sun_latent(
-    q: NDArray[np.float64], i: int, config: SensorConfig, references: NDArray[np.float64]
+    q: np.ndarray, i: int, config: tuple[np.ndarray, ...], references: np.ndarray
 ):
     """Coarse Sun sensor ``i`` before the cosine cut-off and the output clip.
 
@@ -253,7 +253,9 @@ FINE_POLE_RADIUS = 0.1
 
 
 @njit(cache=True, nogil=True)
-def fine_pole_weights(q, i, config, references):
+def fine_pole_weights(
+    q: np.ndarray, i: int, config: tuple[np.ndarray, ...], references: np.ndarray
+) -> np.ndarray:
     """Weight of each fine-sensor angle of a sigma point near a projection pole.
 
     ``atan2(x, z)`` is undefined where x and z both vanish, at the target
