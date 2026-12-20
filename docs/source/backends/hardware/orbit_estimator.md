@@ -14,6 +14,18 @@ estimators exist in the Python, C++ and Rust backends.
 - `OrbitEKF(position, velocity, covariance, process_noise, gravity_degree=2)`
   is an extended Kalman filter on $\mathbf{x}$.
 
+```{warning}
+During a GNSS outage, `OrbitGNSS` holds the last position, velocity and
+covariance unchanged while the spacecraft keeps moving. A held fix is still
+finite, so `on_missing="inhibit"` does not detect that it is stale. An
+attitude filter can predict the wrong magnetic field at that position and
+report a small uncertainty even when its attitude estimate is far off.
+
+If you expect outages, consider `OrbitEKF` and test the longest expected
+gap. Check orbit error, attitude estimation error and actual pointing error
+separately.
+```
+
 ## Orbit EKF
 
 Between ticks the filter predicts with one RK4 step of

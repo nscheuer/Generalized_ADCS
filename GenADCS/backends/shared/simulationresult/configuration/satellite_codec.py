@@ -519,7 +519,13 @@ def _set(obj, attribute: str, value) -> None:
         except (AttributeError, TypeError) as exc:
             # A native constructor can already have populated a read-only value.
             name = f"{type(obj).__name__}.{attribute}"
-            if not hasattr(obj, attribute) or _difference(value, getattr(obj, attribute), name) is not None:
+            missing = object()
+            actual = getattr(obj, attribute, missing)
+            # C++ exposes the read-only six doubles as a list. Compare them
+            # with the saved array using the same dtype, shape and bit checks.
+            if name == "GNSS.bias" and isinstance(value, np.ndarray) and isinstance(actual, list):
+                actual = np.asarray(actual)
+            if actual is missing or _difference(value, actual, name) is not None:
                 raise CodecError(f"cannot restore {name} to its saved value") from exc
 
 
