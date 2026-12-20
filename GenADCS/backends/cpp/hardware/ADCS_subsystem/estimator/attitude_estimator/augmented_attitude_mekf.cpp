@@ -675,8 +675,7 @@ step_impl(const Eigen::Vector4d &q_in, const Eigen::Vector3d &w_in, const Eigen:
       continue;
     }
 
-    Eigen::MatrixXd r_cov = sensor.noise_cholesky.topLeftCorner(width, width) *
-                            sensor.noise_cholesky.topLeftCorner(width, width).transpose();
+    Eigen::MatrixXd r_cov = sensor.noise_covariance(width);
     if (kind == SENSOR_COARSE_SUN_SENSOR) {
       r_cov(0, 0) = sensor.noise_std * sensor.noise_std;
     }
@@ -729,9 +728,8 @@ step_impl(const Eigen::Vector4d &q_in, const Eigen::Vector3d &w_in, const Eigen:
       continue;
     }
 
-    const Q mounting_q = (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
-    const Eigen::Matrix3d mount = mounting_q.toRotationMatrix();
-    Eigen::Matrix3d noise = sensor.noise_cholesky * sensor.noise_cholesky.transpose();
+    const Eigen::Matrix3d mount = sensor.rotation();
+    Eigen::Matrix3d noise = sensor.noise_covariance();
     Eigen::MatrixXd h = Eigen::MatrixXd::Zero(3, n_total);
     Eigen::Vector3d residual;
     if (kind == SENSOR_GYROSCOPE) {
@@ -746,8 +744,9 @@ step_impl(const Eigen::Vector4d &q_in, const Eigen::Vector3d &w_in, const Eigen:
       }
       residual = value.head<3>() - (mount * st.rate + b_est);
     } else {
-      residual = AttitudeMEKF::tracker_residual(st.quaternion, value.head<4>(), vec(mounting_q));
-      h.block<3, 3>(0, 0) = AttitudeMEKF::tracker_jacobian(residual, vec(mounting_q));
+      residual =
+          AttitudeMEKF::tracker_residual(st.quaternion, value.head<4>(), vec(sensor.mounting()));
+      h.block<3, 3>(0, 0) = AttitudeMEKF::tracker_jacobian(residual, vec(sensor.mounting()));
     }
 
     try {

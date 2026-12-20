@@ -52,7 +52,7 @@ fn wrap_angle(x: f64) -> f64 {
     }
 }
 
-fn field<'a>(line: &'a str, start: usize, len: usize) -> &'a str {
+fn field(line: &str, start: usize, len: usize) -> &str {
     &line[start..(start + len).min(line.len())]
 }
 
@@ -242,7 +242,6 @@ pub fn tle_bstar_field(value: f64) -> Result<String, String> {
 }
 
 /// Format mean elements (radians, rev/day, UTC JD) as TLE lines (0.2.2 layout).
-#[allow(clippy::too_many_arguments)]
 pub fn format_tle(
     epoch_jd: f64,
     inclination: f64,

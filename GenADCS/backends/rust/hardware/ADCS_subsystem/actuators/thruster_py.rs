@@ -24,7 +24,6 @@ pub struct Thruster {
 impl Thruster {
     #[new]
     #[pyo3(signature = (position, orientation, thrust, isp, misalignment=None, noise=0.0, bias=0.0, enabled=true, name=None))]
-    #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         position: PyObject,

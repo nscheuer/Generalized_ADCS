@@ -22,3 +22,6 @@ frames_native = { package = "genadcs-rust-frames", path = "../../helpers/math/fr
 
 [dev-dependencies]
 pyo3 = { version = "0.20", features = ["auto-initialize"] }
+
+[lints]
+workspace = true

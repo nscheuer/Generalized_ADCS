@@ -1,5 +1,9 @@
 //! Native tests of the Rust star catalogue against hand geometry and the
 //! published Bright Star Catalogue entries.
+
+// Tests index several arrays at once, like the reference formulas.
+#![allow(clippy::needless_range_loop)]
+
 use crate::star_catalogue::{count_visible, disc_cosine, StarCatalogue, MOON_RADIUS_M};
 
 const DEG: f64 = std::f64::consts::PI / 180.0;

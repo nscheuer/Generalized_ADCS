@@ -43,7 +43,6 @@ fn censored_measurement_terms(
 /// the prediction bounded. u lies between least and greatest, and a reading well inside the limits
 /// moves the prediction no further than the unclipped Kalman step.
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 fn censored_measurement_update(
     reading: f64,
     mean: f64,

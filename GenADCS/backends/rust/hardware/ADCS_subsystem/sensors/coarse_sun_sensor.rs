@@ -458,7 +458,6 @@ enum Parameter {
 /// Attitude Jacobian of `kernels::earthshine_measurement`: the factor times
 /// the cosine-law Jacobian towards nadir (only the nadir direction depends on
 /// attitude); zero unless the sensor faces the Earth.
-#[allow(clippy::too_many_arguments)]
 fn earthshine_attitude_jacobian(
     sun_from_earth: Vec3,
     position: Vec3,
@@ -490,7 +489,6 @@ fn earthshine_attitude_jacobian(
     )
     .map(|x| factor * x)
 }
-#[allow(clippy::too_many_arguments)]
 fn coarse_attitude_jacobian(
     sun: Vec3,
     attitude: [f64; 4],

@@ -182,7 +182,6 @@ impl NRLMSISE00 {
     /// seven-value ap_array selects the storm-time Ap history. With a space-weather record the call
     /// can warn about indices that are outside the record or estimated.
     #[pyo3(signature = (position_inertial_m, epoch_jd, f107=None, f107a=None, ap=None, effective_density=true, ap_array=None))]
-    #[allow(clippy::too_many_arguments)]
     fn density(
         slf: PyRef<'_, Self>,
         py: Python<'_>,

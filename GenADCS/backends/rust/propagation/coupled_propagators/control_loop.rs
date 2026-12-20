@@ -81,7 +81,6 @@ impl ObcEstimate {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn compute_obc_cond_inputs(
     obc_rt: &OBCRuntime,
     has_adcs_sm: bool,
@@ -359,7 +358,6 @@ pub struct ControlLoopContext {
 }
 
 impl ControlLoopContext {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         has_obc: bool,
         obc_rt: OBCRuntime,
@@ -604,7 +602,6 @@ impl ControlLoopContext {
         });
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn step_obc(
         &mut self,
         t: f64,

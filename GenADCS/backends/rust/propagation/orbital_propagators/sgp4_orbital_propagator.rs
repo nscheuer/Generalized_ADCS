@@ -184,7 +184,6 @@ fn gstime(jdut1: f64) -> f64 {
 }
 
 /// Lunar-solar periodics (reference `dpper`, improved mode).
-#[allow(clippy::too_many_arguments)]
 fn dpper(
     rec: &Sgp4Record,
     t: f64,
@@ -297,7 +296,6 @@ struct DscomOut {
 }
 
 /// Deep-space common terms (reference `dscom`); fills record fields.
-#[allow(clippy::too_many_arguments)]
 fn dscom(rec: &mut Sgp4Record, epoch: f64, ep: f64, argpp: f64, tc: f64, inclp: f64, nodep: f64, np: f64) -> DscomOut {
     let (zes, zel, c1ss, c1l) = (0.01675, 0.05490, 2.9864797e-6, 4.7968065e-7);
     let (zsinis, zcosis, zcosgs, zsings) = (0.39785416, 0.91744867, 0.1945905, -0.98088458);
@@ -445,6 +443,8 @@ fn dscom(rec: &mut Sgp4Record, epoch: f64, ep: f64, argpp: f64, tc: f64, inclp: 
 fn dsinit(rec: &mut Sgp4Record, w: &DscomOut, tc: f64, xpidot: f64, eccsq: f64, inclm: f64) {
     let (q22, q31, q33) = (1.7891679e-6, 2.1460748e-6, 2.2123015e-7);
     let (root22, root44, root54) = (1.7891679e-6, 7.3636953e-9, 2.1765803e-9);
+    // Vallado SGP4 literal, kept verbatim to match the Python and C++ kernels.
+    #[allow(clippy::excessive_precision)]
     let rptim = 4.37526908801129966e-3;
     let (root32, root52) = (3.7393792e-7, 1.1428639e-7);
     let (znl, zns) = (1.5835218e-4, 1.19459e-5);
@@ -598,7 +598,6 @@ fn dsinit(rec: &mut Sgp4Record, w: &DscomOut, tc: f64, xpidot: f64, eccsq: f64, 
 }
 
 /// Deep-space secular effects and resonance integration (reference `dspace`).
-#[allow(clippy::too_many_arguments)]
 fn dspace(
     rec: &Sgp4Record,
     t: f64,
@@ -612,6 +611,8 @@ fn dspace(
 ) {
     let (fasx2, fasx4, fasx6) = (0.13130908, 2.8843198, 0.37448087);
     let (g22, g32, g44, g52, g54) = (5.7686396, 0.95240898, 1.8014998, 1.0508330, 4.4108898);
+    // Vallado SGP4 literal, kept verbatim to match the Python and C++ kernels.
+    #[allow(clippy::excessive_precision)]
     let rptim = 4.37526908801129966e-3;
     let (stepp, stepn, step2) = (720.0, -720.0, 259200.0);
     let theta = fmod(rec.gsto + tc * rptim, TWO_PI);

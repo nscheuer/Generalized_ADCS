@@ -1094,6 +1094,14 @@ impl PyAttitudeController {
     }
 }
 
+/// Desired quaternion, rate, rate derivative and feedforward torque.
+type PassthroughArrays<'py> = (
+    &'py PyArray1<f64>,
+    &'py PyArray1<f64>,
+    &'py PyArray1<f64>,
+    &'py PyArray1<f64>,
+);
+
 /// Return (q_d, w_d, w_d_dot, ff_torque): the goal attitude q_goal and body rate w_goal (rad/s) as
 /// the desired trajectory, with zero desired angular acceleration and zero feedforward torque. A
 /// NaN q_goal is replaced by q_current and a NaN w_goal by zero.
@@ -1103,12 +1111,7 @@ fn passthrough_step<'py>(
     q_goal: &PyAny,
     w_goal: &PyAny,
     q_current: &PyAny,
-) -> PyResult<(
-    &'py PyArray1<f64>,
-    &'py PyArray1<f64>,
-    &'py PyArray1<f64>,
-    &'py PyArray1<f64>,
-)> {
+) -> PyResult<PassthroughArrays<'py>> {
     let qg = extract_vec4(py, q_goal)?;
     let wg = extract_vec3(py, w_goal)?;
     let qc = extract_vec4(py, q_current)?;
@@ -1128,7 +1131,6 @@ fn passthrough_step<'py>(
 /// body axes, wheel_momenta is in N m s, the inertias are in kg m^2 and wheel_axes holds one unit
 /// axis per row.
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 fn mrp_feedback_linearized_step<'py>(
     py: Python<'py>,
     q: &PyAny,
@@ -1191,7 +1193,6 @@ fn mrp_feedback_linearized_step<'py>(
 /// (rad/s), wheel_momenta is in N m s, total_inertia in kg m^2 and wheel_axes holds one unit axis
 /// per row.
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 fn quaternion_pd_step<'py>(
     py: Python<'py>,
     q: &PyAny,

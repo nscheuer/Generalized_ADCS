@@ -74,7 +74,6 @@ fn mrp_b_dot_matrix(sigma: [f64; 3], sigma_dot: [f64; 3]) -> Mat3 {
 // MRP kinematics and attitude feedback control: H. Schaub and J. L. Junkins,
 // "Analytical Mechanics of Space Systems", 4th ed., AIAA, 2018,
 // doi:10.2514/4.105210. See docs/source/contributing/citations.rst.
-#[allow(clippy::too_many_arguments)]
 pub fn mrp_feedback_linearized_step(
     q: [f64; 4],
     omega: [f64; 3],

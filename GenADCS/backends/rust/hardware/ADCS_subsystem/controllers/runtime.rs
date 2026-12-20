@@ -206,7 +206,6 @@ pub struct ControllerRuntime {
     pub desat_targets: Vec<Vec<f64>>,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn prepare_controllers(
     controllers: &[Option<Arc<dyn Controller>>],
     sensor_types: &[&str],
@@ -388,7 +387,6 @@ pub fn sync_actuator_enable(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn step_controller(
     ctrl_idx: usize,
     dt_ctrl: f64,
@@ -422,7 +420,6 @@ pub fn step_controller(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn step_controller_with_goal_axis(
     ctrl_idx: usize,
     dt_ctrl: f64,

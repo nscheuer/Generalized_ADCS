@@ -87,7 +87,7 @@ fn test_wisniewski_pd_reduces_attitude_error_in_inclined_orbit() {
         let b_body_v = uq.transform_vector(&b_inertial);
         if step_i % ctrl_every == 0 {
             let readings = [b_body_v[0], b_body_v[1], b_body_v[2]];
-            step_controller(
+            let _ = step_controller(
                 idx,
                 dt_ctrl,
                 q,

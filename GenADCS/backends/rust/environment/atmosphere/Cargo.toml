@@ -19,3 +19,6 @@ magnetic_native = { package = "genadcs-rust-magnetic-field", path = "../magnetic
 
 [dev-dependencies]
 pyo3 = { version = "0.20", features = ["auto-initialize"] }
+
+[lints]
+workspace = true

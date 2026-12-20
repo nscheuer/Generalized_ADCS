@@ -27,3 +27,6 @@ adcs_subsystem = { package = "genadcs-rust-adcs-subsystem", path = "../../hardwa
 obc_subsystem = { package = "genadcs-rust-obc-subsystem", path = "../../hardware/OBC_subsystem" }
 math_native = { package = "genadcs-rust-math", path = "../../helpers/math" }
 frames_native = { package = "genadcs-rust-frames", path = "../../helpers/math/frames" }
+
+[lints]
+workspace = true

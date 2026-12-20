@@ -18,7 +18,6 @@ pub struct PyOrbitEKF;
 impl PyOrbitEKF {
     #[new]
     #[pyo3(signature=(position, velocity, covariance, process_noise, *, gravity_degree=2, measurement_noise_frame="sensor", record=None))]
-    #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         position: &PyAny,

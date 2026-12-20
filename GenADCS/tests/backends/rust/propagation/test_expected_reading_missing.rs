@@ -1,6 +1,10 @@
 //! The simulation sampler counts consecutive ticks on which a fine Earth
 //! sensor gives no reading although the estimate expected one. Every case is
 //! built so that the answer follows from the geometry alone.
+
+// Tests index several arrays at once, like the reference formulas.
+#![allow(clippy::needless_range_loop)]
+
 use crate::simulation_sampling::{EstimateState, SensorSpec, SimulationSampler};
 use crate::Runtime;
 

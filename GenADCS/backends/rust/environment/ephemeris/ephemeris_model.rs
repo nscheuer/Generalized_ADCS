@@ -96,8 +96,10 @@ impl Kernel {
     }
 
     fn selected(&self, target: i32, et: f64) -> Result<&Segment, String> {
-        self.segments.iter().filter(|s| s.target == target && s.start <= et && et <= s.end)
-            .last().ok_or_else(|| String::from("no SPK segment covers the requested target and epoch"))
+        self.segments
+            .iter()
+            .rfind(|s| s.target == target && s.start <= et && et <= s.end)
+            .ok_or_else(|| String::from("no SPK segment covers the requested target and epoch"))
     }
 
     fn segment_state(&self, segment: &Segment, et: f64) -> Result<State, String> {

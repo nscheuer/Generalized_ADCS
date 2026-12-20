@@ -184,15 +184,8 @@ inline Eigen::VectorXd direction_prediction(const Sensor &sensor,
                                             bool clipped = true,
                                             bool fov_gate = true) {
   const Eigen::Quaterniond attitude(q[0], q[1], q[2], q[3]);
-  const auto mount =
-      (Eigen::Quaterniond(sensor.misalignment[0], sensor.misalignment[1],
-                          sensor.misalignment[2], sensor.misalignment[3]) *
-       Eigen::Quaterniond(sensor.orientation[0], sensor.orientation[1],
-                          sensor.orientation[2], sensor.orientation[3]))
-          .normalized();
-  const Eigen::Vector3d direction = mount.toRotationMatrix() *
-                                    attitude.normalized().toRotationMatrix() *
-                                    sensor.reference;
+  const Eigen::Vector3d direction =
+      sensor.rotation() * attitude.normalized().toRotationMatrix() * sensor.reference;
   if (sensor.code == SENSOR_MAGNETOMETER) {
     if (!clipped)
       return direction + sensor.bias;
@@ -240,13 +233,7 @@ inline Eigen::VectorXd direction_prediction(const Sensor &sensor,
 inline Eigen::MatrixXd direction_attitude_jacobian(const Sensor &sensor, const Eigen::Vector4d &q,
                                                    const Eigen::VectorXd &expected, bool clipped,
                                                    bool full) {
-  const Eigen::Matrix3d mount =
-      (Eigen::Quaterniond(sensor.misalignment[0], sensor.misalignment[1], sensor.misalignment[2],
-                          sensor.misalignment[3]) *
-       Eigen::Quaterniond(sensor.orientation[0], sensor.orientation[1], sensor.orientation[2],
-                          sensor.orientation[3]))
-          .normalized()
-          .toRotationMatrix();
+  const Eigen::Matrix3d mount = sensor.rotation();
   const Eigen::Vector3d body =
       omni::math::quat(q).normalized().toRotationMatrix() * sensor.reference;
   const Eigen::Matrix3d rotated = -mount * omni::math::skew(body);
@@ -429,9 +416,7 @@ inline DirectionCorrection correct_direction(const State &prior, const Sensor &s
   if (sensor.code == SENSOR_FINE_SUN_SENSOR || sensor.code == SENSOR_FINE_EARTH_SENSOR)
     for (Eigen::Index i = 0; i < width; ++i)
       residual[i] = std::remainder(residual[i], 2 * 3.14159265358979323846);
-  Eigen::MatrixXd r =
-      sensor.noise_cholesky.topLeftCorner(width, width) *
-      sensor.noise_cholesky.topLeftCorner(width, width).transpose();
+  Eigen::MatrixXd r = sensor.noise_covariance(width);
   if (sensor.code == SENSOR_COARSE_SUN_SENSOR)
     r(0, 0) = coarse_sun_noise;
   if (saturated) {

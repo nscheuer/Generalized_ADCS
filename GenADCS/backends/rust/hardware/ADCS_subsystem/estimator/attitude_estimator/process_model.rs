@@ -247,7 +247,6 @@ pub struct ProcessInputs {
 }
 
 impl ProcessModel {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         flags: u32,
         inertia: Mat3,
@@ -566,6 +565,9 @@ pub fn rates(
     Ok((wdot, hdot))
 }
 
+/// Quaternion, body rate and wheel momentum `(q, w, h)` after a step.
+pub type ProcessState = ([f64; 4], [f64; 3], Vec<f64>);
+
 /// Normalized component RK4 of `(q, w, h)` over `dt`.
 pub fn rk4_step(
     q: [f64; 4],
@@ -574,12 +576,11 @@ pub fn rk4_step(
     model: &ProcessModel,
     inputs: &ProcessInputs,
     dt: f64,
-) -> Result<([f64; 4], [f64; 3], Vec<f64>), &'static str> {
+) -> Result<ProcessState, &'static str> {
     rk4_span(q, w, h, model, inputs, dt, 0.0, 1.0)
 }
 
 /// One RK4 step over the interval fractions `[f0, f1]` of the inputs.
-#[allow(clippy::too_many_arguments)]
 fn rk4_span(
     q: [f64; 4],
     w: [f64; 3],
@@ -589,7 +590,7 @@ fn rk4_span(
     dt: f64,
     f0: f64,
     f1: f64,
-) -> Result<([f64; 4], [f64; 3], Vec<f64>), &'static str> {
+) -> Result<ProcessState, &'static str> {
     let fm = 0.5 * (f0 + f1);
     let stage = |q: [f64; 4], w: [f64; 3], h: &[f64], s: f64| -> Result<_, &'static str> {
         let (wd, hd) = rates(q, w, h, model, inputs, s)?;
@@ -873,7 +874,8 @@ pub fn quaternion_error_basis(q: [f64; 4]) -> [[f64; 3]; 4] {
 /// `M (-E_k wdot - w x E_k w + k r_b x E_k r_b)`, the last term only with
 /// gravity gradient (`k = 3 mu / r^3`); residual dipole `-M [B_b]x` when the
 /// field is defined; external torque `M`; sensor biases zero.
-#[allow(clippy::too_many_arguments)]
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 pub fn parameter_rate_jacobian(
     q: [f64; 4],
     w: [f64; 3],
@@ -1003,6 +1005,8 @@ impl Tangent {
         }
     }
     /// Replace the quaternion rows by `n * rows`.
+    // Index loops follow the matrix formulas of the other backends.
+    #[allow(clippy::needless_range_loop)]
     fn normalize_rows(&mut self, n: [[f64; 4]; 4]) {
         for c in 0..self.cols {
             let column: [f64; 4] = std::array::from_fn(|r| self.at(r, c));
@@ -1019,7 +1023,8 @@ impl Tangent {
 /// where every stage quaternion moves; `B` holds the explicit derivatives with
 /// respect to the columns `[n_seed directions, commands, parameters]`. The
 /// wheel-momentum rows follow from `hdot_i = -u_i - J_r,i a_i . wdot`.
-#[allow(clippy::too_many_arguments)]
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 fn stage_derivative(
     q: [f64; 4],
     w: [f64; 3],
@@ -1226,7 +1231,6 @@ pub struct Sensitivity {
 /// the stage fractions of the interpolated inputs, the renormalisation of
 /// each stage quaternion and the internal wheel momentum `h`, which is not a
 /// filter state but feeds `wdot`. The mean is bit-for-bit [`propagate_steps`].
-#[allow(clippy::too_many_arguments)]
 pub fn propagate_sensitivity(
     q: [f64; 4],
     w: [f64; 3],

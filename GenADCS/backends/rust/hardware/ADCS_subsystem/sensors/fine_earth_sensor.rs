@@ -297,6 +297,8 @@ fn fine_attitude_jacobian(
     matmul23(direction_jacobian(sensor), matmul(m, jac))
 }
 
+// Index loops follow the matrix formulas of the other backends.
+#[allow(clippy::needless_range_loop)]
 fn fisher(angles: Vec2, lower: Mat2, orientation: [f64; 4], misalignment: [f64; 4]) -> Mat3 {
     let a = angles[0];
     let b = angles[1];

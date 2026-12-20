@@ -11,7 +11,6 @@ import sys
 from pathlib import Path
 
 ROOT = Path.cwd()
-RUST = Path("GenADCS/backends/rust")
 CPP = {".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".h"}
 PYTHON = {".py", ".pyi"}
 
@@ -119,37 +118,6 @@ def lint_sources(changes: dict[Path, set[int]]) -> set[str]:
                     f"Pyright {finding['message']}",
                 )
 
-    if any(path.suffix == ".rs" for path in changes):
-        # Clippy denies some legacy findings by default. Collect them as JSON
-        # warnings, then fail on every warning that starts on an added line.
-        output = run(
-            "cargo",
-            "clippy",
-            "--manifest-path",
-            str(RUST / "Cargo.toml"),
-            "--workspace",
-            "--all-targets",
-            "--locked",
-            "--no-deps",
-            "--message-format=json",
-            "--",
-            "--cap-lints",
-            "warn",
-        )
-        for entry in output.splitlines():
-            event = json.loads(entry)
-            if event["reason"] != "compiler-message":
-                continue
-            diagnostic = event["message"]
-            if diagnostic["level"] != "warning":
-                continue
-            for span in diagnostic["spans"]:
-                if span["is_primary"]:
-                    report(
-                        str(RUST / span["file_name"]),
-                        span["line_start"],
-                        f"Clippy {diagnostic['message']}",
-                    )
     return reports
 
 

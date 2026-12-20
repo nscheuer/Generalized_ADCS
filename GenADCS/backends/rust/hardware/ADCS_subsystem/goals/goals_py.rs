@@ -941,7 +941,6 @@ fn fmc_number(value: &PyAny) -> PyResult<f64> {
 impl PyCoordinateFMCGoal {
     #[new]
     #[pyo3(signature = (lat, lon, alt_km=0.0, fmc_level=1.0, max_off_nadir_deg=45.0, constrain_roll=NativeCoordinateFMCGoal::DEFAULT_CONSTRAIN_ROLL, *, alt=None))]
-    #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         lat: f64,

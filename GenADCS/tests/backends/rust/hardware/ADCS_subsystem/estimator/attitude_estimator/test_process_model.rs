@@ -1,4 +1,8 @@
 //! Process-model propagation of the plain filters against closed forms.
+
+// Tests index several arrays at once, like the reference formulas.
+#![allow(clippy::needless_range_loop)]
+
 use super::attitude_batched_ukf;
 use super::attitude_ekf;
 use super::attitude_mekf::{self, SensorConfig};

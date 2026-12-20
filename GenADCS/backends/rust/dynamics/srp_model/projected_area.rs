@@ -49,7 +49,6 @@ pub fn projected_area_srp_torque(
 }
 
 /// Return inertial force and body torque in one panel pass using a precomputed DCM.
-#[allow(clippy::too_many_arguments)]
 pub fn projected_area_srp_with_rot(
     position: Vector3,
     sun: Vector3,
@@ -135,7 +134,6 @@ pub fn projected_area_srp_with_rot(
 
 /// Return inertial force and body torque in one panel pass. Omitting the
 /// moment arms skips the torque calculation and returns zero torque.
-#[allow(clippy::too_many_arguments)]
 pub fn projected_area_srp(
     position: Vector3,
     sun: Vector3,

@@ -786,7 +786,7 @@ impl<Row: Clone> PerState<Row> {
         let (mut start, mut end) = (Vec::new(), Vec::new());
         let mut cursor = 0;
         for mut rows in self.0 {
-            rows.sort_by(|a, b| b.0.cmp(&a.0));
+            rows.sort_by_key(|row| std::cmp::Reverse(row.0));
             start.push(cursor);
             cursor += rows.len();
             end.push(cursor);
@@ -842,7 +842,6 @@ fn monitor_index(obc: &OBCSubsystem, name: Option<&String>) -> Result<i64, Strin
 /// Sorts the transitions by trigger kind and source state. Timed transitions go
 /// to `conditions.after_timers`: they share one list of clocks with the `After`
 /// triggers inside conditions.
-#[allow(clippy::too_many_arguments)]
 fn collect_transitions(
     obc: &OBCSubsystem,
     sm: &StateMachine,
@@ -1052,7 +1051,6 @@ fn set_timers(timers: &[Timer], hold_sources: &[Vec<usize>], rt: &mut OBCRuntime
 
 /// The Python and C++ versions have the same steps under the same names. Goals
 /// and command codes are numbered in the order of these steps.
-#[allow(clippy::too_many_arguments)]
 pub fn prepare_obc_with_rw_limits(
     obc: Option<&OBCSubsystem>,
     adcs_mode_to_id: &BTreeMap<String, usize>,
@@ -1310,7 +1308,6 @@ pub struct PendingReadings {
     pub rate_error: bool, // Gyro pending, but the reference rate is available.
 }
 
-#[allow(clippy::too_many_arguments)]
 fn eval_cond_rpn(
     op_start: usize,
     op_end: usize,
@@ -1555,13 +1552,11 @@ fn eval_cond_rpn(
     (stack[0], stack[0] == Decision::Unknown && missing[0])
 }
 
-#[allow(clippy::too_many_arguments)]
 /// Evaluate a just-entered state's condition transitions without firing them.
 /// Only the side effect matters: a HoldFor whose condition holds at the entry
 /// tick starts its timer there, as After counts from the entry. Entries through
 /// a telecommand or a timed transition get this from the condition step; FDIR, InFOV and
 /// condition entries return early and call this instead.
-#[allow(clippy::too_many_arguments)]
 fn eval_entry_conditions(
     state: usize,
     y: &[f64],
@@ -1644,7 +1639,6 @@ pub fn step_obc_core(
 
 /// Record which arrivals fired a transition, including multiple commands in
 /// one tick. A fault can return before the command cursor advances at all.
-#[allow(clippy::too_many_arguments)]
 pub fn step_obc_with_matches(
     y: &[f64],
     elapsed_s: f64,
@@ -1683,7 +1677,6 @@ pub fn step_obc_with_matches(
 
 /// Report each actual entry and its optional telecommand transition in
 /// execution order. A poll can accept several commands, including self-loops.
-#[allow(clippy::too_many_arguments)]
 pub fn step_obc_with_entries(
     y: &[f64],
     elapsed_s: f64,

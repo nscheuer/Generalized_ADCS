@@ -1,3 +1,5 @@
+// The module path mirrors the Python package layout.
+#[allow(clippy::module_inception)]
 pub mod allocator;
 pub mod l2allocator;
 pub mod linftyallocator;

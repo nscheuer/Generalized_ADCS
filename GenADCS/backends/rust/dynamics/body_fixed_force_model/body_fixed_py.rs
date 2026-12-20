@@ -6,7 +6,6 @@
 /// optional profile rows (mean, lower bound, upper bound) shift and clip the noise.
 #[pyfunction]
 #[pyo3(signature = (q_b_from_i, force_b, arm_b, noise_factor_b, seed, tick, stream = DISTURBANCE_STREAM, profile = None))]
-#[allow(clippy::too_many_arguments)]
 pub fn body_fixed_force(
     py: Python<'_>,
     q_b_from_i: &PyAny,

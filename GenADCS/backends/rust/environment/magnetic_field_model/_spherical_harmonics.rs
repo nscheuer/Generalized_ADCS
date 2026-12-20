@@ -381,7 +381,6 @@ fn evaluate_with_rows(
 /// `position` moving at `velocity`. `g_dot` and `h_dot` are the coefficient
 /// rates [nT/s]. With `R` the GCRF-to-ECEF matrix and `f` the Earth-fixed
 /// field, `dB/dt = dR^T/dt f + R^T (grad f (dR/dt r + R v) + f(g_dot, h_dot))`.
-#[allow(clippy::too_many_arguments)]
 pub fn evaluate_with_rate(
     position: [f64; 3],
     velocity: [f64; 3],

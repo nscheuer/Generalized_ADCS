@@ -71,7 +71,6 @@ impl<W, M, S, E, SM, C, T, O> ADCSSubsystem<W, M, S, E, SM, C, T, O> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn with_full_components(
         reaction_wheels: Vec<W>,
         magnetorquers: Vec<M>,

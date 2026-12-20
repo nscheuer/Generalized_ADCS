@@ -162,7 +162,6 @@ fn rate_measurement(
 /// orientation, misalignment, normal and sensitivity are as in scalar_sun_measurement. No bias,
 /// noise or clamp is applied.
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 fn earthshine_measurement(
     py: Python<'_>,
     sun_from_earth: &PyAny,

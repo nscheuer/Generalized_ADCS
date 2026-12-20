@@ -36,7 +36,6 @@ pub fn dop853_vec(
 /// Perform one DOP853 trial step in `w` and return its error norm.
 ///
 /// `w.next` holds the candidate and `w.k[12]` its derivative.
-#[allow(clippy::too_many_arguments)]
 pub fn dop853_into(
     y: &[f64],
     f: &[f64],

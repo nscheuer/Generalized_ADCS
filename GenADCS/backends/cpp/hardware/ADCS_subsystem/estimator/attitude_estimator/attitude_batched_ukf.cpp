@@ -301,8 +301,7 @@ inline Eigen::Matrix<double, M, M> sensor_noise_matrix(const Sensor &sensor) {
     r(0, 0) = sensor.noise_std * sensor.noise_std;
     return r;
   } else {
-    return sensor.noise_cholesky.topLeftCorner<M, M>() *
-           sensor.noise_cholesky.topLeftCorner<M, M>().transpose();
+    return sensor.noise_covariance<M>();
   }
 }
 
@@ -350,9 +349,7 @@ bool append_direction_sensor(const Sensor &sensor,
                              const SigmaWeights &w_c, DzBuf &dz_buf,
                              ResBuf &res_buf, RBuf &r_buf,
                              Eigen::Index &m_total) {
-  const Q mount_q =
-      (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
-  const Eigen::Matrix3d mount_rot = mount_q.toRotationMatrix();
+  const Eigen::Matrix3d mount_rot = sensor.rotation();
 
   Eigen::Matrix<double, kSigmaCount, M> z_pts;
   for (int k = 0; k < kSigmaCount; ++k) {
@@ -420,9 +417,7 @@ void fine_sensor_updates(Q &q, Eigen::Vector3d &w, Matrix6 &p,
     SigmaDeviations dx_pts;
     state_deviations(q_pts, w_pts, q, w, dx_pts);
 
-    const Q mount_q =
-        (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
-    const Eigen::Matrix3d mount_rot = mount_q.toRotationMatrix();
+    const Eigen::Matrix3d mount_rot = sensor.rotation();
     Eigen::Matrix<double, kSigmaCount, 2> z_pts;
     bool all_finite = true;
     for (int k = 0; k < kSigmaCount; ++k) {
@@ -584,9 +579,7 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
 
     if (sensor.code == SENSOR_GYROSCOPE) {
       const Eigen::Vector3d observed = observed_seg;
-      const Q mount_q =
-          (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
-      const Eigen::Matrix3d mount = mount_q.toRotationMatrix();
+      const Eigen::Matrix3d mount = sensor.rotation();
 
       // A fixed bias shifts only the mean. Rotate deviations directly.
       const Eigen::Vector3d z_mean = mount * w + sensor.bias;
@@ -597,8 +590,7 @@ void step_impl_capacity(Q &q, Eigen::Vector3d &w, Matrix6 &p,
       m_total += 3;
     } else if (sensor.code == SENSOR_AUTONOMOUS_STAR_TRACKER) {
       const Eigen::Vector4d observed = observed_seg;
-      const Q mount_q =
-          (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
+      const Q mount_q = sensor.mounting();
 
       SigmaQuats z_pts;
       for (int k = 0; k < kSigmaCount; ++k) {
