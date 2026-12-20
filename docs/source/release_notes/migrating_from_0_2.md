@@ -227,6 +227,8 @@ These 0.2.2 capabilities have no 3.0 equivalent today. Where a restore is planne
 | Satellite factory (preset CubeSats and components) | not provided. See the {doc}`satellite factory page <../satellite_factory>`. |
 | `DE441` and `DE442` ephemerides | not provided; `DE421` only |
 | Actuator-bias estimation | not provided |
+| `BiasWithInstability` (random-walk bias plus a Gauss-Markov bias instability) | not provided; the bias models are `Bias` and `FixedBias` |
+| `DensityNoise` (noise given as a density, scaled by the sample time) | not provided; convert the density to per-reading noise yourself: standard deviation $\sqrt{\sigma_n^2 + \eta^2/\Delta t}$ for density $\eta$ and averaging interval $\Delta t$ |
 | `WarmStart` | replaced by estimate and covariance handoff between estimators, and QUEST and TRIAD start-up (#311, #371) |
 | Public `Covariance` class and `MeasurementStack` | not provided |
 | Star-direction `StarTracker` | not provided; use `AutonomousStarTracker`. The catalogues are `StarCatalogue.default()` and `StarCatalogue.bright_star()`. |
