@@ -201,7 +201,7 @@ def test_rk4_step_refreshes_stage_parameters_on_reset() -> None:
     solver = CoupledRK4Propagator(0.5)
     initial = solver.step(state, satellite, environment, dynamics)
     np.testing.assert_array_equal(initial.attitude.rates, np.zeros(3))
-    dynamics.torques.append(ConstantTorqueModel([0.0, 0.0, 2e-5]))
+    dynamics.torques = [*dynamics.torques, ConstantTorqueModel([0.0, 0.0, 2e-5])]
     solver.reset_runtime()
     updated = solver.step(state, satellite, environment, dynamics)
     np.testing.assert_allclose(updated.attitude.rates, [0.0, 0.0, 1e-5], rtol=1e-14)

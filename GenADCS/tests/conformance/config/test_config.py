@@ -25,12 +25,12 @@ def dependencies(wheels: int = 2) -> tuple[Any, object, State, object, object]:
     )
 
 
-def test_dynamics_config_defaults_and_mutable_collections(config_api: Any) -> None:
+def test_dynamics_config_defaults_and_reassignable_collections(config_api: Any) -> None:
     first, second = config_api.DynamicsConfig(), config_api.DynamicsConfig()
-    assert first.forces == first.torques == []
+    assert first.forces == first.torques == ()
     first.forces = ["gravity"]
     first.torques = ["control"]
-    assert first.forces == ["gravity"] and second.forces == []
+    assert first.forces == ("gravity",) and second.forces == ()
 
 
 def test_simulation_config_default_backend_dependencies_and_snapshot(config_api: Any) -> None:

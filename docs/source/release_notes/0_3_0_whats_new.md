@@ -98,6 +98,7 @@ The C++ and Rust orbit EKFs now use the same EGM2008 gravity scaling as Python (
 - **Magnetorquers without a magnetometer.** An `AttitudeController` that commands magnetorquers, through `LPAllocator`, `QPAllocator` or `HoganSchaubManagement` with `mtq_gain` > 0, now raises `ValueError` at setup when the satellite has no `Magnetometer`, on all three backends. Earlier builds ran and silently commanded no dipole (#1055).
 - **Initial wheel momentum above its limit.** `simulate()` and `simulate_constellation()` warn when an initial wheel momentum exceeds that wheel's `max_momentum`. The run still clips it at t = 0 and moves the excess into the body rate (#1055).
 - **Attitude state.** The Python `AttitudeState` checks `orientation` (finite, nonzero, four components) and `rates` (finite 3-vector) on construction and on assignment, as C++ and Rust do. It checked the orientation only when it was read (#1055).
+- **`DynamicsConfig` collections.** `forces` and `torques` return a read-only tuple on all three backends, so `config.torques.append(model)` raises `AttributeError`. On C++ and Rust the getter returned a copy, so an append changed the copy and the model never entered the run; on Python it changed the stored list. Assign a new sequence instead: `config.torques = [*config.torques, model]`. Construction from lists is unchanged, and on Python `None` now means no models, as on Rust (#1068).
 
 ### Estimation (3.0 series)
 

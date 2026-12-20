@@ -1,5 +1,5 @@
 use super::*;
-use pyo3::types::PyList;
+use pyo3::types::{PyList, PyTuple};
 
 #[test]
 fn defaults_are_empty_and_independent() {
@@ -9,13 +9,13 @@ fn defaults_are_empty_and_independent() {
         assert!(first
             .forces(py)
             .as_ref(py)
-            .downcast::<PyList>()
+            .downcast::<PyTuple>()
             .unwrap()
             .is_empty());
         assert!(first
             .torques(py)
             .as_ref(py)
-            .downcast::<PyList>()
+            .downcast::<PyTuple>()
             .unwrap()
             .is_empty());
         first.forces.push("drag".into_py(py));
@@ -23,20 +23,20 @@ fn defaults_are_empty_and_independent() {
         assert!(second
             .forces(py)
             .as_ref(py)
-            .downcast::<PyList>()
+            .downcast::<PyTuple>()
             .unwrap()
             .is_empty());
         assert!(second
             .torques(py)
             .as_ref(py)
-            .downcast::<PyList>()
+            .downcast::<PyTuple>()
             .unwrap()
             .is_empty());
     });
 }
 
 #[test]
-fn constructor_and_property_setters_preserve_elements_and_allow_mutation() {
+fn constructor_and_property_setters_preserve_elements() {
     Python::with_gil(|py| {
         let force = PyList::new(py, ["force-object"]);
         let torque = PyList::new(py, ["torque-object"]);
@@ -49,14 +49,14 @@ fn constructor_and_property_setters_preserve_elements_and_allow_mutation() {
         let torques = config.torques(py);
         assert!(forces
             .as_ref(py)
-            .downcast::<PyList>()
+            .downcast::<PyTuple>()
             .unwrap()
             .get_item(0)
             .unwrap()
             .is(force));
         assert!(torques
             .as_ref(py)
-            .downcast::<PyList>()
+            .downcast::<PyTuple>()
             .unwrap()
             .get_item(0)
             .unwrap()
@@ -67,11 +67,11 @@ fn constructor_and_property_setters_preserve_elements_and_allow_mutation() {
 
         let replacement = PyList::new(py, ["replacement"]);
         let mut config = config;
-        config.set_forces(vec![replacement.to_object(py)]);
+        config.set_forces(py, vec![replacement.to_object(py)]);
         let exposed = config.forces(py);
         assert!(exposed
             .as_ref(py)
-            .downcast::<PyList>()
+            .downcast::<PyTuple>()
             .unwrap()
             .get_item(0)
             .unwrap()
@@ -80,35 +80,16 @@ fn constructor_and_property_setters_preserve_elements_and_allow_mutation() {
 }
 
 #[test]
-fn getters_return_new_lists_while_retaining_the_same_python_items() {
+fn getters_return_read_only_tuples_of_the_same_python_items() {
     Python::with_gil(|py| {
         let item = PyList::empty(py);
         let config = DynamicsConfig::new(py, Some(vec![item.to_object(py)]), None);
         let first = config.forces(py);
-        let second = config.forces(py);
-        assert!(!first.as_ref(py).is(second.as_ref(py)));
-        assert!(first
-            .as_ref(py)
-            .downcast::<PyList>()
-            .unwrap()
-            .get_item(0)
-            .unwrap()
-            .is(item));
-        first
-            .as_ref(py)
-            .downcast::<PyList>()
-            .unwrap()
-            .append("external")
-            .unwrap();
-        assert_eq!(
-            config
-                .forces(py)
-                .as_ref(py)
-                .downcast::<PyList>()
-                .unwrap()
-                .len(),
-            1
-        );
+        let tuple = first.as_ref(py).downcast::<PyTuple>().unwrap();
+        assert!(tuple.get_item(0).unwrap().is(item));
+        // A tuple has no append, so an in-place edit raises instead of being lost.
+        assert!(first.as_ref(py).getattr("append").is_err());
+        assert_eq!(config.forces.len(), 1);
     });
 }
 
@@ -130,7 +111,7 @@ fn missing_collections_default_independently_and_supplied_collections_are_copied
         );
         source.append("later").unwrap();
         let exposed = config.forces(py);
-        let exposed = exposed.as_ref(py).downcast::<PyList>().unwrap();
+        let exposed = exposed.as_ref(py).downcast::<PyTuple>().unwrap();
         assert_eq!(exposed.len(), 2);
         assert_eq!(
             exposed.get_item(0).unwrap().extract::<String>().unwrap(),
@@ -147,13 +128,13 @@ fn setters_replace_collections_without_changing_the_other_collection() {
             Some(vec!["initial-force".into_py(py)]),
             Some(vec!["initial-torque".into_py(py)]),
         );
-        config.set_forces(vec!["replacement-force".into_py(py)]);
+        config.set_forces(py, vec!["replacement-force".into_py(py)]);
         let forces = config.forces(py);
         let torques = config.torques(py);
         assert_eq!(
             forces
                 .as_ref(py)
-                .downcast::<PyList>()
+                .downcast::<PyTuple>()
                 .unwrap()
                 .get_item(0)
                 .unwrap()
@@ -164,7 +145,7 @@ fn setters_replace_collections_without_changing_the_other_collection() {
         assert_eq!(
             torques
                 .as_ref(py)
-                .downcast::<PyList>()
+                .downcast::<PyTuple>()
                 .unwrap()
                 .get_item(0)
                 .unwrap()
@@ -173,11 +154,11 @@ fn setters_replace_collections_without_changing_the_other_collection() {
             "initial-torque"
         );
 
-        config.set_torques(Vec::new());
+        config.set_torques(py, Vec::new());
         assert!(config
             .torques(py)
             .as_ref(py)
-            .downcast::<PyList>()
+            .downcast::<PyTuple>()
             .unwrap()
             .is_empty());
     });

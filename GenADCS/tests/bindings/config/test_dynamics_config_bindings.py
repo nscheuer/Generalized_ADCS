@@ -7,56 +7,42 @@ from typing import Any
 import pytest
 
 
-def test_default_lists_are_empty_and_instance_independent(config_backend: Any) -> None:
+def test_default_collections_are_empty_tuples(config_backend: Any) -> None:
     first = config_backend.DynamicsConfig()
-    second = config_backend.DynamicsConfig()
-    assert first.forces == []
-    assert first.torques == []
-    assert first.forces is not second.forces
-    assert first.torques is not second.torques
+    assert first.forces == ()
+    assert first.torques == ()
 
 
 def test_constructor_accepts_positional_and_keyword_lists(config_backend: Any) -> None:
     positional = config_backend.DynamicsConfig(["force"], ["torque"])
     keyword = config_backend.DynamicsConfig(torques=["torque"], forces=["force"])
-    assert positional.forces == keyword.forces == ["force"]
-    assert positional.torques == keyword.torques == ["torque"]
+    assert positional.forces == keyword.forces == ("force",)
+    assert positional.torques == keyword.torques == ("torque",)
 
 
-def test_list_getter_ownership_and_mutation_quirks(config_backend: Any, config_backend_name: str) -> None:
+def test_tuple_getter_holds_the_same_items_and_rejects_append(config_backend: Any) -> None:
     force = object()
     source = [force]
     config = config_backend.DynamicsConfig(forces=source)
 
-    if config_backend_name == "python":
-        assert config.forces is source
+    forces: tuple[object, ...] = config.forces
+    assert type(forces) is tuple
+    assert forces[0] is force
+    with pytest.raises(AttributeError):
         config.forces.append("appended")
-        assert len(config.forces) == 2
-    else:
-        # Both native bindings store a vector and materialize a fresh Python list per getter.
-        assert config.forces is not source
-        assert config.forces[0] is force
-        exposed = config.forces
-        exposed.append("does not update native storage")
-        assert config.forces == [force]
+    source.append("not seen by the configuration")
+    assert config.forces == (force,)
 
-    replacement = ["replacement"]
-    config.forces = replacement
-    assert config.forces == replacement
-    if config_backend_name == "python":
-        assert config.forces is replacement
-    else:
-        assert config.forces is not replacement
+    config.forces = ["replacement"]
+    assert config.forces == ("replacement",)
 
 
-def test_collection_setter_sequence_conversion(config_backend: Any, config_backend_name: str) -> None:
+def test_collection_setter_sequence_conversion(config_backend: Any) -> None:
     config = config_backend.DynamicsConfig()
     config.forces = ("a", "b")
-    assert (
-        config.forces == ["a", "b"]
-        if config_backend_name != "python"
-        else config.forces == ("a", "b")
-    )
+    assert config.forces == ("a", "b")
+    config.torques = ["c"]
+    assert config.torques == ("c",)
 
 
 def test_none_constructor_argument_is_backend_specific(
@@ -65,10 +51,8 @@ def test_none_constructor_argument_is_backend_specific(
     if config_backend_name == "cpp":
         with pytest.raises(TypeError):
             config_backend.DynamicsConfig(forces=None)
-    elif config_backend_name == "python":
-        assert config_backend.DynamicsConfig(forces=None).forces is None
     else:
-        assert config_backend.DynamicsConfig(forces=None).forces == []
+        assert config_backend.DynamicsConfig(forces=None).forces == ()
 
 
 def test_item_references_survive_collection_and_are_released_on_destruction(
@@ -85,7 +69,7 @@ def test_item_references_survive_collection_and_are_released_on_destruction(
     gc.collect()
     assert item_ref() is not None
 
-    # A list returned by a getter owns its own reference to each contained item,
+    # A tuple returned by a getter owns its own reference to each contained item,
     # even after the native/Python config object has been destroyed.
     exposed = config.forces
     del config

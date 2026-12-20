@@ -6,7 +6,9 @@ $$
 \mathbf{F}_{\text{total}} = \sum_{i} \mathbf{F}_i, \qquad \boldsymbol{\tau}_{\text{total}} = \sum_{j} \boldsymbol{\tau}_j
 $$
 
-Each list takes at most one model of each type and at most one drag model (projected-area or Sentman). The propagators apply a single instance of a type, so `simulate` raises `ValueError` for a second one. `ConstantTorqueModel` and `BodyFixedForceModel` are the exception: any number of them is summed.
+`forces` and `torques` read back as tuples on every backend, so `config.torques.append(model)` raises `AttributeError`. Assign a new sequence to change them, for example `config.torques = [*config.torques, model]`.
+
+Each collection takes at most one model of each type and at most one drag model (projected-area or Sentman). The propagators apply a single instance of a type, so `simulate` raises `ValueError` for a second one. `ConstantTorqueModel` and `BodyFixedForceModel` are the exception: any number of them is summed.
 
 Drag, solar radiation pressure, gravity-gradient and third-body models must be built from the simulated `satellite.geometry`. A model whose panels, inertia or mass differ raises `ValueError` in every backend. Only the built-in model classes are accepted: a subclass raises `TypeError`, because the compiled propagators would not call its `evaluate()`.
 
