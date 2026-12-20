@@ -711,7 +711,8 @@ std::shared_ptr<hardware::obc::FDIR> extract_fdir(const py::object &fdir_obj) {
       }
     }
     native_fdir = std::make_shared<hardware::obc::FDIR>(
-        std::move(mons), fdir_obj.attr("safe_mode").cast<std::string>());
+        std::move(mons), fdir_obj.attr("safe_mode").cast<std::string>(),
+        fdir_obj.attr("inhibit_adcs_timeline").cast<bool>());
   }
   return native_fdir;
 }

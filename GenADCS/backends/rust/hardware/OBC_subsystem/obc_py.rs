@@ -260,7 +260,8 @@ impl PyCovarianceMonitor {
 /// commands a recovery mode when one trips.
 ///
 /// Create the supervisor from monitors with unique names. safe_mode names the mode entered when a
-/// monitor without target_mode trips.
+/// monitor without target_mode trips. Set inhibit_adcs_timeline to discard scheduled ADCS modes
+/// and goals while the fault is latched.
 #[pyclass(name = "FDIR")]
 #[derive(Clone)]
 pub struct PyFDIR {
@@ -271,11 +272,12 @@ pub struct PyFDIR {
 #[pymethods]
 impl PyFDIR {
     #[new]
-    #[pyo3(signature = (monitors=Vec::new(), safe_mode="safe_mode".to_string()))]
+    #[pyo3(signature = (monitors=Vec::new(), safe_mode="safe_mode".to_string(), inhibit_adcs_timeline=false))]
     fn new(
         py: Python<'_>,
         monitors: Vec<Py<PyAny>>,
         safe_mode: String,
+        inhibit_adcs_timeline: bool,
     ) -> PyResult<Self> {
         let mut specs = Vec::with_capacity(monitors.len());
         for m in &monitors {
@@ -291,7 +293,9 @@ impl PyFDIR {
                 return Err(PyTypeError::new_err("unsupported FDIR monitor"));
             }
         }
-        let inner = NativeFDIR::from_specs(specs, Some(safe_mode)).map_err(PyValueError::new_err)?;
+        let mut inner =
+            NativeFDIR::from_specs(specs, Some(safe_mode)).map_err(PyValueError::new_err)?;
+        inner.inhibit_adcs_timeline = inhibit_adcs_timeline;
         Ok(Self {
             inner,
             monitors_py: monitors,
@@ -301,6 +305,11 @@ impl PyFDIR {
     #[getter]
     fn monitors<'py>(&self, py: Python<'py>) -> &'py PyTuple {
         PyTuple::new(py, &self.monitors_py)
+    }
+
+    #[getter]
+    fn inhibit_adcs_timeline(&self) -> bool {
+        self.inner.inhibit_adcs_timeline
     }
 
     #[getter]

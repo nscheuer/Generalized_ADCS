@@ -170,14 +170,16 @@ PYBIND11_MODULE(_obc_subsystem, module) {
       module, "FDIR",
       "Fault detection, isolation and recovery supervisor that evaluates its monitors on the OBC "
       "and commands a recovery mode when one trips.")
-      .def(py::init<std::vector<std::shared_ptr<obc::FDIRMonitor>>, std::string>(),
+      .def(py::init<std::vector<std::shared_ptr<obc::FDIRMonitor>>, std::string, bool>(),
            py::arg("monitors") = std::vector<std::shared_ptr<obc::FDIRMonitor>>{},
-           py::arg("safe_mode") = "safe_mode",
+           py::arg("safe_mode") = "safe_mode", py::arg("inhibit_adcs_timeline").noconvert() = false,
            "Create the supervisor from monitors with unique names. safe_mode names the mode "
-           "entered when a monitor without target_mode trips.")
+           "entered when a monitor without target_mode trips. Set inhibit_adcs_timeline to discard "
+           "scheduled ADCS modes and goals while the fault is latched.")
       .def_property_readonly(
           "monitors", [](const obc::FDIR &self) { return py::tuple(py::cast(self.monitors())); })
-      .def_property_readonly("safe_mode", &obc::FDIR::safe_mode);
+      .def_property_readonly("safe_mode", &obc::FDIR::safe_mode)
+      .def_property_readonly("inhibit_adcs_timeline", &obc::FDIR::inhibit_adcs_timeline);
 
   py::class_<obc::Trigger, std::shared_ptr<obc::Trigger>>(
       module, "Trigger", "Base class of the triggers of OBC state-machine transitions.")

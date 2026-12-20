@@ -869,6 +869,7 @@ void set_fdir(const OBCSubsystem &obc, const ModeTree &tree, int ace_timer_base,
     return;
   }
   rt.fdir_enabled = true;
+  rt.inhibit_adcs_timeline = obc.fdir->inhibit_adcs_timeline();
   rt.fdir_safe_state = tree.target(obc.fdir->safe_mode());
   int n_ace_timers = 0;
   for (const auto &monitor : obc.fdir->monitors()) {

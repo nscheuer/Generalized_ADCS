@@ -96,13 +96,20 @@ class CovarianceMonitor(FDIRMonitor):
 
 @dataclass(frozen=True, slots=True)
 class FDIR:
-    """FDIR supervisor running on the OBC to detect faults and command safe mode."""
+    """Detect faults and command recovery on the OBC.
+
+    Set inhibit_adcs_timeline to discard scheduled ADCS modes and goals while
+    the fault is latched. The OBC can still command the ADCS and exit recovery.
+    """
 
     monitors: Sequence[FDIRMonitor] = ()
     safe_mode: str = "safe_mode"
+    inhibit_adcs_timeline: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "monitors", tuple(self.monitors))
+        if type(self.inhibit_adcs_timeline) is not bool:
+            raise TypeError("inhibit_adcs_timeline must be a bool")
         if not self.safe_mode:
             raise ValueError("safe_mode must be a nonempty mode name")
         seen: set[str] = set()
