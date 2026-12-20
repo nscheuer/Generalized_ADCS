@@ -45,6 +45,7 @@ from GenADCS.backends.shared.validation import (
     warn_if_j_gravity_unused,
     warn_if_initial_wheel_momentum_clipped,
     warn_if_mekf_step_unreliable,
+    warn_if_thruster_wildcard,
     warn_if_tf_off_record_grid,
 )
 
@@ -347,6 +348,7 @@ def _prepare_members(
         if synchronous:
             # Other solvers delegate to simulate(), which issues its own warning.
             warn_if_initial_wheel_momentum_clipped(sat, st)
+            warn_if_thruster_wildcard(sat)
         y = pack_state(st, rt.wheel_commands.size)
         if rt.wheel_commands.size:
             _project_wheel_momentum(y, rt)

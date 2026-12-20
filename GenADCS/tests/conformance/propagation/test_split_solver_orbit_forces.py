@@ -229,6 +229,7 @@ def _offset_thrusters(case: str) -> list[Thruster]:
         orientation=(1.0, 0.0, 0.0),
         thrust=THRUST_N,
         isp=220.0,
+        enabled=True,
     )
     # -x thrust at -y arm: (0, -ARM, 0) x (-F, 0, 0) = (0, 0, -ARM F) as well,
     # and the two forces cancel.
@@ -237,6 +238,7 @@ def _offset_thrusters(case: str) -> list[Thruster]:
         orientation=(-1.0, 0.0, 0.0),
         thrust=THRUST_N,
         isp=220.0,
+        enabled=True,
     )
     return {"single": [plus], "couple": [plus, minus], "none": []}[case]
 

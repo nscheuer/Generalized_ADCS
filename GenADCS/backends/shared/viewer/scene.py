@@ -87,18 +87,20 @@ def build_scene(satellite: Any, model: Optional[str | Path] = None) -> Dict[str,
             "node": None,
         })
     for t_idx, (aid, thr) in enumerate(zip(_ids(thrusters, "thruster"), thrusters)):
-        actuators.append({
-            "id": aid,
-            "index": len(wheels) + len(mtqs) + t_idx,
-            "thruster_index": t_idx,
-            "type": "thruster",
-            "position_body_m": np.asarray(thr.position, dtype=float),
-            "axis_body": _unit(thr.orientation),
-            "thrust_N": float(thr.thrust),
-            "isp_s": float(thr.isp),
-            "enabled": bool(getattr(thr, "enabled", True)),
-            "node": None,
-        })
+        actuators.append(
+            {
+                "id": aid,
+                "index": len(wheels) + len(mtqs) + t_idx,
+                "thruster_index": t_idx,
+                "type": "thruster",
+                "position_body_m": np.asarray(thr.position, dtype=float),
+                "axis_body": _unit(thr.orientation),
+                "thrust_N": float(thr.thrust),
+                "isp_s": float(thr.isp),
+                "enabled": bool(getattr(thr, "enabled", False)),
+                "node": None,
+            }
+        )
 
     raw_sensors = list(getattr(adcs, "sensors", None) or ())
     sensors: List[Dict[str, Any]] = []

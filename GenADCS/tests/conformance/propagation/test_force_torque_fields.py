@@ -161,6 +161,7 @@ def _geometry(panels: bool = True) -> SatelliteGeometry:
 
 def _thruster(**options: Any) -> Thruster:
     position, direction, thrust, bias = THRUSTER
+    options.setdefault("enabled", True)
     return Thruster(tuple(position), tuple(direction), thrust=thrust, isp=220.0, bias=bias, **options)
 
 
@@ -845,3 +846,65 @@ def test_constellation_totals_include_each_satellites_actuators(backend: str) ->
         np.testing.assert_array_equal(out["environmental_force"], 0.0)
         torques.append(out["magnetorquer_torque"])
     assert not np.array_equal(torques[0], torques[1])
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+@pytest.mark.parametrize(
+    ("mask", "warn", "fire"),
+    [
+        ({"*": True}, True, True),
+        ({"main": False, "all": True}, True, True),
+        ({"actuators": True}, True, True),
+        ({"*": True, "thrusters": False}, False, False),
+        ({"*": True, "main": True}, False, True),
+        ({"*": False}, False, False),
+        ({}, False, False),
+    ],
+)
+def test_adcs_wildcard_burn(backend: str, mask: dict[object, bool], warn: bool, fire: bool) -> None:
+    """Warn only for an implicit firing. Preserve mask order and the applied force."""
+    import warnings
+
+    from GenADCS.backends.shared.validation import ThrusterWildcardWarning
+
+    engine = Thruster((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), thrust=0.01, isp=220.0, name="main")
+    machine = ADCSStateMachine(
+        initial="idle", modes=[ADCSMode("idle"), ADCSMode("photo", actuators=mask)]
+    )
+    obc = OBCStateMachine(
+        modes=[
+            Mode("wait"),
+            Mode("imaging", bindings={"adcs": "photo", "actuators": {"main": False}}),
+        ],
+        initial="wait",
+        transitions=[
+            Transition("wait", "imaging", trigger=Telecommand("IMAGE", actuators={"main": False}))
+        ],
+        timeline=[(1.0, "IMAGE")],
+    )
+    satellite = Satellite(
+        _geometry(False),
+        ADCSSubsystem(thrusters=[engine], state_machine=machine, N=1),
+        obc=OBCSubsystem(state_machine=obc, N=1),
+    )
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always", ThrusterWildcardWarning)
+        result = simulate(
+            satellite,
+            Environment(planetary_body=Earth()),
+            DynamicsConfig(),
+            State(AttitudeState(IDENTITY, np.zeros(3)), _orbit()),
+            _solver("coupled_rk4", 0.5, 2.0),
+            backend=backend,
+            resultsformat=ResultsFormat(N=1, thruster_force=True),
+            onboard_inputs=OnboardInputs(attitude="ideal", angular_rate="ideal", orbit="ideal"),
+        )
+    alerts = [str(w.message) for w in seen if w.category is ThrusterWildcardWarning]
+    assert len(alerts) == int(warn)
+    if warn:
+        assert "photo" in alerts[0] and "main" in alerts[0]
+    rows = next(iter(result.satellites.values()))
+    force = np.linalg.norm(rows.fields["thruster_force"], axis=1)
+    np.testing.assert_allclose(
+        force, np.array([0, 0, 1, 1, 1]) * (0.01 if fire else 0.0), atol=1e-14
+    )

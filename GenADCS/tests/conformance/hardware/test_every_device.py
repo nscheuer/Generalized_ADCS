@@ -124,7 +124,7 @@ def _satellite(off_device: str = "", off_mode: str = "") -> Satellite:
         ReactionWheel(origin, axis, 1e-5, max_torque=1e-3, max_momentum=0.02) for axis in axes
     ]
     magnetorquers = [Magnetorquer(origin, axis, 0.2) for axis in axes]
-    thrusters = [Thruster((0.1, 0.0, 0.0), (0.0, 1.0, 0.0), THRUST, 200.0)]
+    thrusters = [Thruster((0.1, 0.0, 0.0), (0.0, 1.0, 0.0), THRUST, 200.0, enabled=True)]
     for device in (*sensors, *wheels, *magnetorquers, *thrusters):
         if type(device).__name__ == off_device:
             device.enabled = False

@@ -3,7 +3,7 @@
 /// Create a thruster at body-frame position (m). orientation is the nominal thrust direction in
 /// body axes. thrust is the magnitude in N and isp the specific impulse in s. misalignment holds
 /// small Euler angles (rx, ry, rz) in rad. bias is a constant thrust offset in N and noise a thrust
-/// noise level in N.
+/// noise level in N. The thruster starts off unless enabled=True.
 #[pyclass(name = "Thruster")]
 pub struct Thruster {
     position: PyObject,
@@ -23,7 +23,7 @@ pub struct Thruster {
 #[pymethods]
 impl Thruster {
     #[new]
-    #[pyo3(signature = (position, orientation, thrust, isp, misalignment=None, noise=0.0, bias=0.0, enabled=true, name=None))]
+    #[pyo3(signature = (position, orientation, thrust, isp, misalignment=None, noise=0.0, bias=0.0, enabled=false, name=None))]
     fn new(
         py: Python<'_>,
         position: PyObject,

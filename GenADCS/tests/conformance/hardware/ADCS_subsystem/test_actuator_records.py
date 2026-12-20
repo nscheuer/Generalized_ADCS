@@ -42,8 +42,10 @@ def _devices(api: ModuleType) -> ADCSSubsystem:
         reaction_wheels=[api.ReactionWheel(O, (0.0, 0.0, 2.0), 0.125, 0.1, 0.5)],
         magnetorquers=[api.Magnetorquer(O, (0.0, 3.0, 4.0), 0.04)],
         thrusters=[
-            api.Thruster(X, X, 0.2, 100.0, misalignment=(0.0, 0.0, np.pi / 2), bias=0.05),
-            api.Thruster(X, Y, 0.2, 100.0, bias=-0.5),
+            api.Thruster(
+                X, X, 0.2, 100.0, misalignment=(0.0, 0.0, np.pi / 2), bias=0.05, enabled=True
+            ),
+            api.Thruster(X, Y, 0.2, 100.0, bias=-0.5, enabled=True),
             api.Thruster(X, Z, 0.2, 100.0, enabled=False),
         ],
     )

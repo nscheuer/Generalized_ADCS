@@ -7,10 +7,9 @@ namespace omni::hardware {
 struct Thruster {
   using V = std::array<double, 3>;
 
-  Thruster(V position_value, V orientation_value, double thrust_value,
-           double isp_value, V misalignment_value = {{0.0, 0.0, 0.0}},
-           double noise_value = 0.0, double bias_value = 0.0,
-           bool enabled_value = true);
+  Thruster(V position_value, V orientation_value, double thrust_value, double isp_value,
+           V misalignment_value = {{0.0, 0.0, 0.0}}, double noise_value = 0.0,
+           double bias_value = 0.0, bool enabled_value = false);
 
   V position;
   V orientation;

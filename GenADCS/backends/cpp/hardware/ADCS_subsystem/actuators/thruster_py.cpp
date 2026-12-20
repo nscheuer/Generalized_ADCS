@@ -40,9 +40,8 @@ std::array<double, N> read_fixed(py::handle value, const char *name) {
 void bind_thruster(py::module_ &module) {
   py::class_<BoundThruster>(module, "Thruster",
                             "Thruster that applies a force along a direction fixed in the body.")
-      .def(py::init([](py::object position, py::object orientation,
-                       double thrust, double isp, py::object misalignment,
-                       double noise, double bias, bool enabled,
+      .def(py::init([](py::object position, py::object orientation, double thrust, double isp,
+                       py::object misalignment, double noise, double bias, bool enabled,
                        std::optional<std::string> name) {
              if (misalignment.is_none()) {
                misalignment = py::make_tuple(0.0, 0.0, 0.0);
@@ -55,13 +54,13 @@ void bind_thruster(py::module_ &module) {
                      enabled),
                  std::move(name));
            }),
-           py::arg("position"), py::arg("orientation"), py::arg("thrust"),
-           py::arg("isp"), py::arg("misalignment") = py::none(),
-           py::arg("noise") = 0.0, py::arg("bias") = 0.0,
-           py::arg("enabled") = true, py::arg("name") = std::nullopt,
+           py::arg("position"), py::arg("orientation"), py::arg("thrust"), py::arg("isp"),
+           py::arg("misalignment") = py::none(), py::arg("noise") = 0.0, py::arg("bias") = 0.0,
+           py::arg("enabled") = false, py::arg("name") = std::nullopt,
            "Create a thruster at body-frame position (m). orientation is the nominal thrust "
            "direction in body axes. thrust is the magnitude in N and isp the specific impulse in "
-           "s. misalignment holds small Euler angles (rx, ry, rz) in rad. bias is a constant "
+           "s. The thruster starts off unless enabled=True. misalignment holds small Euler angles "
+           "(rx, ry, rz) in rad. bias is a constant "
            "thrust offset in N and noise a thrust noise level in N.")
       .def_readwrite("name", &BoundThruster::name)
       .def_property(
@@ -85,8 +84,7 @@ void bind_thruster(py::module_ &module) {
             self.native.orientation = read_fixed<3>(value, "orientation");
           })
       .def_property(
-          "thrust",
-          [](const BoundThruster &self) { return self.native.thrust; },
+          "thrust", [](const BoundThruster &self) { return self.native.thrust; },
           [](BoundThruster &self, double value) {
             if (!std::isfinite(value) || value < 0.0) {
               throw py::value_error("thrust must be finite and nonnegative");
@@ -128,8 +126,7 @@ void bind_thruster(py::module_ &module) {
             self.native.bias = value;
           })
       .def_property(
-          "enabled",
-          [](const BoundThruster &self) { return self.native.enabled; },
+          "enabled", [](const BoundThruster &self) { return self.native.enabled; },
           [](BoundThruster &self, bool value) { self.native.enabled = value; })
       .def("__eq__", [](const BoundThruster &left, const BoundThruster &right) {
         return left.native.position == right.native.position &&

@@ -88,7 +88,7 @@ def _base_env_and_state(n_wheels: int = 0):
 
 
 def test_native_actuator_enabled_flag_api() -> None:
-    """Native C++ and Rust ReactionWheel/Magnetorquer/Thruster expose enabled (default True)."""
+    """Native wheels and rods start enabled. Thrusters start off."""
     for mod_name in BACKEND_MODULE_NAMES:
         actuators = import_module(f"GenADCS.backends.{mod_name}.hardware")
         rw_default = actuators.ReactionWheel((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), 1e-3, 0.05, 0.5)
@@ -110,11 +110,9 @@ def test_native_actuator_enabled_flag_api() -> None:
         assert mtq_disabled.enabled is True
 
         thr_default = actuators.Thruster((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), 0.1, 200.0)
-        assert thr_default.enabled is True
-        thr_disabled = actuators.Thruster(
-            (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), 0.1, 200.0, enabled=False
-        )
-        assert thr_disabled.enabled is False
+        assert thr_default.enabled is False
+        thr_active = actuators.Thruster((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), 0.1, 200.0, enabled=True)
+        assert thr_active.enabled is True
 
 
 def test_disabled_reaction_wheel_without_state_machine_differential() -> None:

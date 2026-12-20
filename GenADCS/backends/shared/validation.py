@@ -18,6 +18,7 @@ from typing import Any
 import numpy as np
 
 from .controller_records import validate_controller
+from .device_masks import wildcard_enabled_thrusters
 from .estimator_records import estimator_kind, orbit_estimator_kind
 from .goal_records import goal_kind
 from .mission import trigger_kind
@@ -396,6 +397,30 @@ def _validate_initial_estimates(adcs: Any) -> None:
         if q.shape != (4,) or not np.isfinite(norm) or norm == 0.0:
             raise ValueError(
                 f"{type(estimator).__name__} initial quaternion must be a finite nonzero Hamilton 4-vector"
+            )
+
+
+class ThrusterWildcardWarning(UserWarning):
+    """An ADCS mode can start a burn through a blanket actuator switch."""
+
+
+def warn_if_thruster_wildcard(satellite: Any) -> None:
+    """Warn before a run that entering an ADCS mode can start a burn."""
+    adcs = getattr(satellite, "adcs", None)
+    thrusters = getattr(adcs, "thrusters", ())
+    if not thrusters:
+        return
+    machine = getattr(adcs, "state_machine", None)
+    for mode in getattr(machine, "modes", ()) or ():
+        indices = wildcard_enabled_thrusters(getattr(mode, "actuators", None), thrusters)
+        if indices:
+            names = [getattr(thrusters[i], "name", None) or f"thruster[{i}]" for i in indices]
+            warnings.warn(
+                f"ADCS mode {mode.name!r} enables {', '.join(names)} through an actuator wildcard. "
+                "Entering this mode can fire a thruster even after the OBC switched it off. "
+                "Select only the actuators this mode controls or specify the thrusters explicitly.",
+                ThrusterWildcardWarning,
+                stacklevel=3,
             )
 
 
