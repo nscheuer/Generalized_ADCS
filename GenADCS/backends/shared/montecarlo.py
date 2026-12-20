@@ -51,15 +51,42 @@ def _sample(value: Any, rng: np.random.Generator) -> Any:
     return value.copy() if isinstance(value, np.ndarray) else value
 
 
-def _sample_goal(value: Any, rng: np.random.Generator) -> Any:
-    """Native goals are callable but do not necessarily expose a signature."""
+def _sample_goal(value: Any, rng: np.random.Generator) -> tuple[Any, Any]:
+    """Keep the original goal's text in the log while isolating the trial's data."""
     from GenADCS.backends.shared.goal_records import goal_kind
 
     try:
         goal_kind(value)
     except NotImplementedError:
-        return _sample(value, rng)
-    return value
+        from GenADCS.backends.python.hardware.ADCS_subsystem.goals import Goal
+
+        goal = _sample(value, rng)
+        # Python goals may retain the sampler's arrays. Native goals already
+        # own their vectors and need not support Python's deepcopy protocol.
+        snapshot = copy.deepcopy(goal) if isinstance(goal, Goal) else goal
+        return snapshot, _json_safe(goal)
+    # A fixed native goal can be callable without exposing a signature.
+    return value, _json_safe(value)
+
+
+def _sample_orbit(value: Any, rng: np.random.Generator) -> Any:
+    """Own the orbital state for this draw without copying its ephemeris."""
+    orbit = _sample(value, rng)
+    elements = getattr(orbit, "_keplerian_elements", None)
+    if elements is not None:
+        return orbit.from_keplerian(*elements, orbit.julian_date, orbit.ephemeris)
+
+    snapshot = orbit.from_cartesian(
+        np.array(orbit.position, copy=True),
+        np.array(orbit.velocity, copy=True),
+        orbit.julian_date,
+        orbit.ephemeris,
+    )
+    # Standalone steps retain the sub-tick remainder of the Julian date.
+    epoch = getattr(orbit, "_sgp4_epoch", None)
+    if epoch is not None:
+        snapshot._sgp4_epoch = epoch
+    return snapshot
 
 
 def _json_safe(value: Any) -> Any:
@@ -85,10 +112,11 @@ def _json_safe(value: Any) -> Any:
 class MonteCarloConfig:
     """Per-run randomization specification for :func:`simulate_mc`.
 
-    Arrays returned by samplers are copied before the next draw. The
-    sampled estimator prior follows the subsystem estimator into every ADCS
-    mode that uses the same object. Independently constructed estimators
-    keep their own priors.
+    Arrays returned by samplers, including those in sampled goals and
+    orbital states, are copied before the next draw. The sampled estimator
+    prior follows the subsystem estimator into every ADCS mode that uses
+    the same object. Independently constructed estimators keep their own
+    priors.
 
     Solver timing overrides accept public and backend solver classes.
     Adaptive tolerances and step limits retain their original values.
@@ -331,7 +359,7 @@ def _apply_mc_config(
 
     orbit = state.orbit
     if config.orbit is not None:
-        orbit = _sample(config.orbit, rng)
+        orbit = _sample_orbit(config.orbit, rng)
         recorded["orbit_position"] = _json_safe(orbit.position)
         recorded["orbit_velocity"] = _json_safe(orbit.velocity)
         recorded["julian_date"] = float(orbit.julian_date)
@@ -410,9 +438,10 @@ def _apply_mc_config(
         if sm is None:
             raise ValueError("MCConfig.goal requires satellite.adcs.state_machine")
         if isinstance(config.goal, dict):
-            drawn_goals = {
-                mode_name: _sample_goal(fn, rng) for mode_name, fn in config.goal.items()
-            }
+            drawn_goals: dict[str, Any] = {}
+            goal_text: dict[str, Any] = {}
+            for mode_name, fn in config.goal.items():
+                drawn_goals[mode_name], goal_text[mode_name] = _sample_goal(fn, rng)
             unknown = set(drawn_goals) - {m.name for m in sm.modes}
             if unknown:
                 raise ValueError(f"unknown ADCS mode(s) in MCConfig.goal: {sorted(unknown)}")
@@ -420,16 +449,15 @@ def _apply_mc_config(
                 replace(m, goal=drawn_goals[m.name]) if m.name in drawn_goals else m
                 for m in sm.modes
             ]
-            recorded["goal"] = {k: _json_safe(v) for k, v in drawn_goals.items()}
+            recorded["goal"] = goal_text
             details = {k: goal_summary(v) for k, v in drawn_goals.items()}
             if any(value is not None for value in details.values()):
                 recorded["goal_details"] = _json_safe(details)
         else:
-            drawn_goal = _sample_goal(config.goal, rng)
+            drawn_goal, recorded["goal"] = _sample_goal(config.goal, rng)
             new_modes = [
                 replace(m, goal=drawn_goal) if m.name == sm.initial else m for m in sm.modes
             ]
-            recorded["goal"] = _json_safe(drawn_goal)
             detail = goal_summary(drawn_goal)
             if detail is not None:
                 recorded["goal_details"] = _json_safe(detail)
