@@ -580,7 +580,9 @@ def _standalone_stage(
     jacobian = _stage_jacobian(q, w, aug_state, aug_meta, factor, k_w, wheel_momentum, mag_field_i)
     d_q = quaternion_derivative_jacobian(w) @ tq + quaternion_rate_matrix(q) @ tw
     # The attitude columns are in the left error: dtheta = 4 G(q)^T dq.
-    d_w = jacobian[:, 0:3] @ (4.0 * quaternion_error_basis(q).T @ tq) + jacobian[:, 3:6] @ tw
+    d_w = np.ascontiguousarray(jacobian[:, 0:3]) @ (
+        4.0 * quaternion_error_basis(q).T @ tq
+    ) + np.ascontiguousarray(jacobian[:, 3:6]) @ tw
     d_w[:, 6:] += jacobian[:, 6:]
     return k_q, k_w, d_q, d_w
 

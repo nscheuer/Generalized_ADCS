@@ -90,7 +90,7 @@ def innovation_nis(s: np.ndarray, residual: np.ndarray) -> float:
     x, ok = innovation_solve(s, rhs)
     if not ok:
         return np.nan
-    return float(np.dot(residual, x[:, 0]))
+    return float(np.dot(residual, np.ascontiguousarray(x[:, 0])))
 
 
 @njit(cache=True, nogil=True)

@@ -188,7 +188,7 @@ def _davenport_quaternion(B, z):
     for k in range(1, 4):
         if A[k, k] > A[best, best]:
             best = k
-    v = V[:, best]
+    v = np.ascontiguousarray(V[:, best])
     norm = np.sqrt(np.dot(v, v))
     if norm == 0.0 or not np.all(np.isfinite(v)):
         raise ValueError("quest found no attitude; observations are degenerate")

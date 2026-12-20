@@ -60,7 +60,7 @@ def vector_measurement(
     if with_noise:
         if noise_draw is None:
             raise ValueError("Magnetometer/Accelerometer requires noise_draw when noise is enabled")
-        result = result + noise_cholesky @ noise_draw
+        result = result + np.ascontiguousarray(noise_cholesky) @ noise_draw
     return saturate_vector(result, saturation)
 
 
@@ -82,7 +82,7 @@ def rate_measurement(
     if with_noise:
         if noise_draw is None:
             raise ValueError("Gyroscope requires noise_draw when noise is enabled")
-        result = result + noise_cholesky @ noise_draw
+        result = result + np.ascontiguousarray(noise_cholesky) @ noise_draw
     return saturate_vector(result, saturation)
 
 
@@ -241,7 +241,7 @@ def fine_direction_measurement(
             raise ValueError(
                 "FineSunSensor/FineEarthSensor requires noise_draw when noise is enabled"
             )
-        result = result + noise_cholesky @ noise_draw
+        result = result + np.ascontiguousarray(noise_cholesky) @ noise_draw
     return result
 
 
@@ -261,7 +261,7 @@ def gnss_measurement(
     if with_noise:
         if noise_draw is None:
             raise ValueError("GNSS requires noise_draw when noise is enabled")
-        result = result + noise_cholesky @ noise_draw
+        result = result + np.ascontiguousarray(noise_cholesky) @ noise_draw
     return result
 
 
@@ -329,7 +329,7 @@ def small_rotation_noise_quaternion_from_cholesky(
         raise ValueError(
             "AutonomousStarTracker rotation noise requires noise_draw when noise is enabled"
         )
-    eta = noise_cholesky @ noise_draw
+    eta = np.ascontiguousarray(noise_cholesky) @ noise_draw
     q = np.empty(4)
     q[0] = 1.0
     q[1:4] = 0.5 * eta
