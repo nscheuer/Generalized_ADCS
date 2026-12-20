@@ -510,7 +510,7 @@ def _constructor_value(value):
     return value
 
 
-def _set(obj, attribute: str, value) -> None:
+def _set(obj: object, attribute: str, value: object) -> None:
     try:
         object.__setattr__(obj, attribute, value)
     except (AttributeError, TypeError):
@@ -521,10 +521,13 @@ def _set(obj, attribute: str, value) -> None:
             name = f"{type(obj).__name__}.{attribute}"
             missing = object()
             actual = getattr(obj, attribute, missing)
-            # C++ exposes the read-only six doubles as a list. Compare them
-            # with the saved array using the same dtype, shape and bit checks.
-            if name == "GNSS.bias" and isinstance(value, np.ndarray) and isinstance(actual, list):
-                actual = np.asarray(actual)
+            # A native read-only vector may be exposed as a sequence. Infer
+            # its dtype so a precision change still fails the exact comparison.
+            if isinstance(value, np.ndarray) and isinstance(actual, (list, tuple)):
+                try:
+                    actual = np.asarray(actual)
+                except (ValueError, TypeError, OverflowError) as error:
+                    raise CodecError(f"cannot restore {name} to its saved value") from error
             if actual is missing or _difference(value, actual, name) is not None:
                 raise CodecError(f"cannot restore {name} to its saved value") from exc
 

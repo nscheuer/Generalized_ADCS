@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 import GenADCS as g
-from GenADCS.backends.shared.simulationresult.configuration import codecs
+from GenADCS.backends.shared.simulationresult.configuration import codecs, satellite_codec
 
 
 def _run(backend: str, bias: np.ndarray) -> g.SimulationResult:
@@ -59,3 +59,18 @@ def test_cpp_replay_still_rejects_different_gnss_bias() -> None:
         config["current_bias"] = bad
         with pytest.raises(codecs.CodecError, match=r"cannot restore GNSS\.bias"):
             run.to_inputs(backend="C")
+
+
+@pytest.mark.parametrize("as_tuple", [False, True])
+def test_read_only_vector_keeps_exact_array_checks(as_tuple: bool) -> None:
+    class Mount:
+        @property
+        def axis(self) -> list[float] | tuple[float, ...]:
+            return (1.0, -0.0, 0.0) if as_tuple else [1.0, -0.0, 0.0]
+
+    mount = Mount()
+    expected = np.array([1.0, -0.0, 0.0])
+    satellite_codec._set(mount, "axis", expected)  # pyright: ignore[reportPrivateUsage]
+    for different in (np.abs(expected), expected.reshape(1, 3), expected.astype(np.float32)):
+        with pytest.raises(codecs.CodecError, match=r"cannot restore Mount\.axis"):
+            satellite_codec._set(mount, "axis", different)  # pyright: ignore[reportPrivateUsage]
