@@ -17,6 +17,7 @@ from typing import Any
 import numpy as np
 
 from .controller_records import validate_controller
+from .estimator_records import estimator_kind, orbit_estimator_kind
 from .goal_records import goal_kind
 from .mission import trigger_kind
 
@@ -428,6 +429,13 @@ def validate_simulation_config(
     if backend in ("C", "Rust"):
         if isinstance(getattr(adcs, "estimator", None), CustomEstimator):
             raise NotImplementedError("CustomEstimator is supported only on the Python backend")
+
+    for estimator in run_estimators(adcs):
+        if not isinstance(estimator, CustomEstimator):
+            estimator_kind(estimator)
+    orbit_estimator = getattr(adcs, "orbit_estimator", None)
+    if orbit_estimator is not None:
+        orbit_estimator_kind(orbit_estimator)
 
     obc = getattr(satellite, "obc", None)
     for goal in _iter_goals_from_adcs(adcs, obc):
