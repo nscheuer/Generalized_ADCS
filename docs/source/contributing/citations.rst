@@ -322,6 +322,14 @@ The estimator classes are described in :doc:`../backends/hardware/estimator`.
      - ``AttitudeEKF``, ``AttitudeMEKF``, ``AttitudeSequentialUKF``, ``AttitudeBatchedUKF``, ``AttitudeSequentialSRUKF``
      - F\. L. Markley and J. L. Crassidis, *Fundamentals of Spacecraft Attitude Determination and Control*, Springer, New York, 2014.
      - `doi:10.1007/978-1-4939-0802-8 <https://doi.org/10.1007/978-1-4939-0802-8>`__
+   * - Covariance reset after folding the attitude correction into the quaternion
+     - ``AttitudeMEKF``, ``AugmentedAttitudeMEKF``
+     - M\. W. Mueller, M. Hehn and R. D'Andrea, "Covariance Correction Step for Kalman Filtering with an Attitude," *Journal of Guidance, Control, and Dynamics*, Vol. 40, No. 9, 2017, pp. 2301-2306. GenADCS uses the first-order form :math:`\mathbf{I} + \tfrac{1}{2}[\delta\boldsymbol{\theta}\times]` on the attitude block.
+     - `doi:10.2514/1.G000848 <https://doi.org/10.2514/1.G000848>`__
+   * - Constant-rate process noise (``propagation="constant_rate"``): continuous white noise angular acceleration of spectral density ``acceleration_psd``
+     - All attitude filters with ``propagation="constant_rate"``
+     - Y\. Bar-Shalom, X. R. Li and T. Kirubarajan, *Estimation with Applications to Tracking and Navigation*, Wiley, 2001, ch. 6 (continuous white noise acceleration model), applied per axis to the attitude error and the body rate.
+     - `doi:10.1002/0471221279 <https://doi.org/10.1002/0471221279>`__
    * - Van Loan discretization of the process noise
      - The plain filters with ``propagation="dynamics"`` (``process_model``, ``van_loan_discretize``); the helper ``zero_order_hold_noise`` for an input held over a step
      - C\. F. Van Loan, "Computing Integrals Involving the Matrix Exponential," *IEEE Transactions on Automatic Control*, Vol. 23, No. 3, 1978, pp. 395-404.
@@ -345,6 +353,12 @@ The estimator classes are described in :doc:`../backends/hardware/estimator`.
 
 ``AttitudeEKF`` is a standard extended Kalman filter on the full quaternion
 and body-rate state, with no single source.
+
+The unscented filters differ from Crassidis and Markley (2003). The body
+rate is part of the state and the gyro is a measurement, instead of the gyro
+driving the propagation. The attitude error is a rotation vector, not the
+generalized Rodrigues parameters of USQUE, and the process noise is
+additive.
 
 Orbit estimation
 ----------------

@@ -125,11 +125,11 @@ orbit the along-track axis follows the transverse part of velocity alone.
 
 .. cpp:function:: Vector3 ecef_to_geodetic(const Vector3 &position_ecef_m)
 
-   Convert ECEF Cartesian coordinates (m) to WGS-84 geodetic (lat, lon, alt).
+   Convert ECEF Cartesian coordinates (m) to WGS-84 geodetic latitude (deg), longitude (deg) and height above the ellipsoid (km).
 
 .. cpp:function:: Vector3 gcrf_position_to_geodetic(const Vector3 &position_gcrf_m, double jd_ut1, double jd_tt, double xp = 0.0, double yp = 0.0)
 
-   Convert GCRF position (m) to WGS-84 geodetic (lat, lon, alt).
+   Convert GCRF position (m) to WGS-84 geodetic latitude (deg), longitude (deg) and height above the ellipsoid (km).
 ```
 
 :::
@@ -164,7 +164,7 @@ orbit the along-track axis follows the transverse part of velocity alone.
 
 .. describe:: ecef_to_geodetic(r_ecef: [f64; 3]) -> [f64; 3]
 
-   Convert ECEF Cartesian coordinates (m) to WGS-84 geodetic (lat, lon, alt).
+   Convert ECEF Cartesian coordinates (m) to WGS-84 geodetic latitude (deg), longitude (deg) and height above the ellipsoid (km).
 ```
 
 :::

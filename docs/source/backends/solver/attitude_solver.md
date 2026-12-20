@@ -13,7 +13,7 @@ $$
 
 $\mathbf{J}_{\text{bus}}$ is $\mathbf{J}$ without the wheel rotors' inertia about their spin axes. See [Attitude propagators](../propagation/attitude_propagators.md) for its definition and the wheel momentum equation.
 
-Writing the attitude state as $\mathbf{x} = [\mathbf{q}^T, \boldsymbol{\omega}^T]^T$ with $\dot{\mathbf{x}} = \mathbf{f}(t, \mathbf{x})$, a fixed-step 4th-order Runge-Kutta (RK4) step of size $\Delta t$ advances $\mathbf{x}_n$ to $\mathbf{x}_{n+1}$ via:
+The attitude state is $\mathbf{x} = [\mathbf{q}^T, \boldsymbol{\omega}^T, h_1, \dots, h_m]^T$, where $h_j$ is the momentum of wheel $j$ (spin axis $\hat{\mathbf{a}}_j$) relative to the body, so $\mathbf{h}_w = \sum_j h_j \hat{\mathbf{a}}_j$. With $\dot{\mathbf{x}} = \mathbf{f}(t, \mathbf{x})$, a fixed-step 4th-order Runge-Kutta (RK4) step of size $\Delta t$ advances $\mathbf{x}_n$ to $\mathbf{x}_{n+1}$ via:
 
 $$
 \begin{aligned}

@@ -86,6 +86,14 @@ $$
 
 ::::
 
+## Assumptions and limitations
+
+- Panels do not shade each other. Every sunlit panel contributes its whole area.
+- Panels are one-sided flat plates. A panel facing away from the Sun feels no pressure. Model a two-sided plate as two panels.
+- Only the central body casts a shadow, as a sphere of radius `reference_radius` with a conical umbra and penumbra. The Moon does not eclipse the Sun, and the atmosphere does not dim sunlight near the limb.
+- Only direct sunlight acts. Earth albedo, Earth infrared radiation and thermal re-emission from the spacecraft are not modelled.
+- The Sun direction is geometric, without aberration or light time. The solar irradiance is fixed at 1361 W/m² at 1 AU.
+
 <!-- Python module pages: generated start -->
 
 ## Python modules
