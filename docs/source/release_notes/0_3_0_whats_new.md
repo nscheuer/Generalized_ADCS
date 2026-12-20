@@ -164,6 +164,7 @@ Body-frame error plots, the vector option, eigenvalue plots and the Close All wi
 ### Examples (3.0 series)
 
 - **Face photodiodes in the flagship examples.** `plotting/sensors/flagship_leo_all_sensors.py` and `plotting/estimators/flagship_leo_all_sensors.py` mounted the ±x and ±y coarse Sun sensors facing the opposite face, so each read the Sun from the face across from it. They now face their own face, which changes the coarse Sun sensor readings and the estimates of those two examples (#1070).
+- **Star tracker in the OBC state-machine example.** `hardware/OBC_subsystem/example_obc_state_machine.py` mounted its star tracker on body +Z, facing the Sun or the ground target in every pointing mode, where it gives no reading. It now looks along −Z. The run uses ideal onboard inputs, so its pointing results do not change (#1084).
 
 ## Not in 3.0
 

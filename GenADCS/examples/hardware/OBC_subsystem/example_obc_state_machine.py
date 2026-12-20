@@ -108,9 +108,12 @@ def build_adcs(img_goal: CoordinateFMCGoal, gs_goal: CoordinateGoal) -> ADCSSubs
         noise=1e-12 * np.eye(3),
         bias=np.zeros(3),
     )
+    # The tracker looks along body -Z. The Sun, imaging and downlink goals point
+    # +Z at their target, and a tracker facing the Sun or the Earth's disc
+    # gives no reading.
     ast = AutonomousStarTracker(
         position=np.zeros(3),
-        orientation=np.array([1.0, 0.0, 0.0, 0.0]),
+        orientation=np.array([0.0, 1.0, 0.0, 0.0]),
         misalignment=np.array([1.0, 0.0, 0.0, 0.0]),
         saturation_value=1.0,
         noise=1e-10 * np.eye(3),
