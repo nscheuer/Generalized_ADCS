@@ -159,6 +159,10 @@ Body-frame error plots, the vector option, eigenvalue plots and the Close All wi
 - **OBC mode labels.** `OBCModePlot` names a cause only when one explanation fits (#1008). A telecommand counts if it was scheduled any time since the previous mode change, so a command that acts at a later OBC poll keeps its `TC:` label. An `FDIRTriggered` transition and the FDIR safe mode for the same monitor give one label, `FDIR: <monitor>`, instead of `Switch` (#1033).
 - **Estimated bias plot without a readable configuration.** `EstimatedBiasPlot` takes the estimated sensors from the filter model of the run. When the full run configuration cannot be read, it now takes them from the saved satellite, but only if the saved configuration records that every filter used the satellite itself as its model. Failing that, it uses the sensor and axis that the run now records for each estimated bias column (`SatelliteResult.estimated_bias_sensors`, saved as attributes of the `estimated_sensor_biases` dataset), so a result with no configuration at all still draws the true bias and names the sensors. A file written before that record, or with a record that does not match the saved satellite, still shows only the estimates, with a warning (#1040).
 
+### Examples (3.0 series)
+
+- **Inertia-estimation examples converge.** `example_augmented_{mekf,ukf,srukf}_inertia.py` held one rate goal, which gave the filters too little excitation, and their inertia estimates stalled 6-16 % off in the principal moments. They now step the rate goal about each body axis and one oblique axis every 20 s, print the principal-moment error and plot it against the true inertia; after the same 180 s the error is below 0.2 % (#1071).
+
 ## Not in 3.0
 
 [Migrating from 0.2.x](migrating_from_0_2.md) lists the 0.2.x features that 3.0 does not provide.
