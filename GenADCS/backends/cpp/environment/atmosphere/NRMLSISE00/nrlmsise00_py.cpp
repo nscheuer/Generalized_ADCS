@@ -33,6 +33,12 @@ std::array<double, 7> history_from_python(const py::object &value) {
     for (py::ssize_t i = 0; i < 7; ++i) {
       result[static_cast<std::size_t>(i)] = py::cast<double>(sequence[i]);
     }
+    // Checked before the mode selection: a NaN first entry would select daily Ap.
+    for (const double entry : result) {
+      if (!std::isfinite(entry)) {
+        throw py::value_error("ap_array must contain finite values");
+      }
+    }
   }
   return result;
 }

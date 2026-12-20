@@ -6,6 +6,7 @@ GCRS coordinates of the geodetic points, both printed by
 ``generate_ap_history_literals.py``. No value comes from a GenADCS backend.
 """
 
+from importlib import import_module
 from types import ModuleType
 
 import numpy as np
@@ -33,6 +34,11 @@ PYMSIS_AP_HISTORY = (
 INERTIAL_TOLERANCE = 5e-3
 
 
+def _standalone(atmosphere_api: ModuleType) -> ModuleType:
+    """The module of the standalone functions, which every backend has."""
+    return import_module(f"{atmosphere_api.__name__}.NRMLSISE00.nrlmsise00")
+
+
 @pytest.mark.parametrize("case", PYMSIS_AP_HISTORY, ids=lambda case: f"jd{case[0]}")
 def test_ap_history_density_matches_pymsis(atmosphere_api: ModuleType, case: tuple) -> None:
     jd, _, _, _, _, _, history, position, storm, quiet = case
@@ -53,3 +59,89 @@ def test_ap_history_keyword_reaches_the_model(atmosphere_api: ModuleType) -> Non
     model = atmosphere_api.NRLMSISE00(f107=F107, f107a=F107A, ap=AP)
     value = model.density(np.array(position), jd, ap_array=list(history))
     assert value == pytest.approx(storm, rel=INERTIAL_TOLERANCE, abs=0.0)
+
+
+# The geodetic entry needs no frame conversion. The NRL Fortran is single
+# precision; the backends agree with it to about 2e-6.
+GEODETIC_TOLERANCE = 1e-5
+# (day of year, seconds, altitude [km], lat [deg], lon [deg]), Ap history,
+# pymsis density with the history and with daily Ap = 4 only [kg/m^3].
+GEODETIC_CASES: tuple[
+    tuple[tuple[int, float, float, float, float], np.ndarray, float, float], ...
+] = tuple(
+    (
+        (int(c[1]), float(c[2]), float(c[5]), float(c[3]), float(c[4])),
+        np.array(c[6]),
+        float(c[8]),
+        float(c[9]),
+    )
+    for c in PYMSIS_AP_HISTORY
+)
+
+
+@pytest.mark.parametrize("index", range(len(GEODETIC_CASES)))
+def test_geodetic_ap_history_matches_pymsis(atmosphere_api: ModuleType, index: int) -> None:
+    point, history, storm, quiet = GEODETIC_CASES[index]
+    density = _standalone(atmosphere_api).nrlmsise00_density_geodetic
+    with_history = density(*point, F107, F107A, AP, True, history)
+    np.testing.assert_allclose(with_history, storm, rtol=GEODETIC_TOLERANCE, atol=0.0)
+    daily = density(*point, F107, F107A, AP, True)
+    np.testing.assert_allclose(daily, quiet, rtol=GEODETIC_TOLERANCE, atol=0.0)
+    assert density(*point, ap_array=np.full(7, -1.0)) == daily
+    assert density(*point, ap_array=None) == daily
+    static = atmosphere_api.NRLMSISE00.density_geodetic(*point, ap_array=history)
+    assert static == with_history
+
+
+def test_geodetic_ap_history_is_the_same_on_every_backend(atmosphere_api: ModuleType) -> None:
+    from GenADCS.backends.python.environment.atmosphere.NRMLSISE00.nrlmsise00 import (
+        nrlmsise00_density_geodetic,
+    )
+
+    density = _standalone(atmosphere_api).nrlmsise00_density_geodetic
+    names = ("day_of_year_utc", "seconds_utc", "altitude_km", "latitude_deg", "longitude_deg")
+    for point, history, _, _ in GEODETIC_CASES:
+        # Every argument by keyword: the names are the same on all backends.
+        arguments = dict(zip(names, point))
+        for ap_array in (None, history):
+            value = density(
+                **arguments,
+                f107=F107,
+                f107a=F107A,
+                ap=AP,
+                effective_density=True,
+                ap_array=ap_array,
+            )
+            expected = nrlmsise00_density_geodetic(
+                point[0],
+                point[1],
+                point[2],
+                point[3],
+                point[4],
+                f107=F107,
+                f107a=F107A,
+                ap=AP,
+                effective_density=True,
+                ap_array=ap_array,
+            )
+            np.testing.assert_allclose(value, expected, rtol=1e-9, atol=0.0)
+
+
+NONFINITE_HISTORIES = {
+    # A NaN first entry must not fall back to daily Ap and drop the history.
+    "leading_nan": np.array([np.nan, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0]),
+    "later_inf": np.array([4.0, 3.0, 3.0, 3.0, np.inf, 3.0, 3.0]),
+}
+
+
+@pytest.mark.parametrize("name", NONFINITE_HISTORIES)
+def test_nonfinite_ap_history_is_rejected(atmosphere_api: ModuleType, name: str) -> None:
+    history = NONFINITE_HISTORIES[name]
+    point, _, _, _ = GEODETIC_CASES[0]
+    jd, position = PYMSIS_AP_HISTORY[0][0], np.array(PYMSIS_AP_HISTORY[0][7])
+    with pytest.raises(ValueError, match="ap_array must contain finite values"):
+        _standalone(atmosphere_api).nrlmsise00_density_geodetic(*point, ap_array=history)
+    with pytest.raises(ValueError, match="ap_array must contain finite values"):
+        atmosphere_api.NRLMSISE00.density_geodetic(*point, ap_array=history)
+    with pytest.raises(ValueError, match="ap_array must contain finite values"):
+        atmosphere_api.NRLMSISE00().density(position, jd, F107, F107A, AP, True, history)

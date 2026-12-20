@@ -136,9 +136,6 @@ exceptions below
   `And` inside an `And` (or an `Or` inside an `Or`) directly into `triggers`.
   For code that runs on every backend, pass one sequence and combine nested
   triggers with `&` and `|`, which flatten in the same way on all three.
-- **`nrlmsise00_density_geodetic`, C++.** The C++ function takes a tenth
-  argument, `ap_array`, the seven-value storm-time Ap history. In Python and
-  Rust only `nrlmsise00_density` takes it.
 - **Base `AtmosphericModel`, C++.** `density` raises `NotImplementedError`
   on every backend. It is a static method in Python and Rust. In C++ it is an
   instance method and the base class has no constructor, so call

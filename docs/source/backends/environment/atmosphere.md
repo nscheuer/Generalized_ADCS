@@ -26,7 +26,7 @@ Each index is the pinned value if you gave one, else the recorded value for the 
 
 The Python-facing density methods raise `ValueError` if NRLMSISE-00 returns a negative or nonfinite density. A negative geodetic height alone does not trigger this check. A finite result outside the model's altitude range does not establish that the extrapolation is accurate. Separately, propagation checks the position magnitude against the configured body's spherical radius at the initial state and after accepted steps.
 
-The compiled integrators use the daily-Ap mode only. The seven-value `ap_array` of the standalone `density` call is not used inside a simulation.
+The compiled integrators use the daily-Ap mode only. The seven-value `ap_array` of the standalone `density` and `density_geodetic` calls is not used inside a simulation.
 
 ## SpaceWeather
 
