@@ -32,12 +32,17 @@ impl<T> MeasurementNoise<T> {
     }
 }
 
-/// Reject an n x n noise covariance whose transpose differs by more than roundoff.
+/// Reject an n x n noise covariance with a non-finite entry or whose
+/// transpose differs by more than roundoff.
 pub fn require_symmetric(n: usize, at: impl Fn(usize, usize) -> f64) -> Result<(), &'static str> {
     let mut scale = 0.0_f64;
     for i in 0..n {
         for j in 0..n {
-            scale = scale.max(at(i, j).abs());
+            let value = at(i, j);
+            if !value.is_finite() {
+                return Err("noise covariance must be finite");
+            }
+            scale = scale.max(value.abs());
         }
     }
     for i in 0..n {

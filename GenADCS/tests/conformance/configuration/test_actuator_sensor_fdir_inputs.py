@@ -187,6 +187,18 @@ def test_sensor_noise_must_be_a_symmetric_positive_definite_covariance(
     missing[1, 1] = np.nan
     with pytest.raises(ValueError, match="noise covariance"):
         _sensor(api, kind, missing)
+    # A non-finite entry fails on the diagonal and in the upper triangle,
+    # which the Cholesky factor does not read.
+    for row, col, value in ((0, 0, np.inf), (0, n - 1, np.nan)):
+        bad = np.eye(n)
+        bad[row, col] = value
+        with pytest.raises(ValueError, match="noise covariance must be finite"):
+            _sensor(api, kind, bad)
+    # An asymmetry within roundoff of the largest entry is accepted everywhere.
+    scaled = np.eye(n)
+    scaled[0, 0] = 1e6
+    scaled[0, 1] = 1e-9
+    _sensor(api, kind, scaled)
 
 
 def test_fdir_rejects_monitors_that_are_not_built_in(api: SimpleNamespace) -> None:

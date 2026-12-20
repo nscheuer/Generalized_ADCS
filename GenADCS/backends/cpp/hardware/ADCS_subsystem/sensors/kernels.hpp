@@ -7,13 +7,17 @@
 #include <cstddef>
 #include <stdexcept>
 namespace omni::hardware::sensors::kernels {
-/// Return a noise covariance after rejecting one whose transpose differs by more than roundoff.
+/// Return a noise covariance after rejecting one with a non-finite entry or
+/// whose transpose differs by more than roundoff.
 template <std::size_t N>
 const std::array<std::array<double, N>, N> &
 checked_symmetric(const std::array<std::array<double, N>, N> &a) {
   double scale = 0.0;
   for (const auto &row : a) {
     for (double value : row) {
+      if (!std::isfinite(value)) {
+        throw std::invalid_argument("noise covariance must be finite");
+      }
       scale = std::max(scale, std::abs(value));
     }
   }

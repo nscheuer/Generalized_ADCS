@@ -9,21 +9,10 @@ namespace omni::hardware::sensors {
 GNSS::GNSS(M6 covariance, V6 b, bool est_bias)
     : noise(covariance), bias(b), estimate_bias(est_bias) {
   kernels::checked_symmetric(noise);
-  for (std::size_t i = 0; i < 6; ++i) {
-    if (std::abs(noise[i][i]) <= 0.0) {
-      throw std::invalid_argument("noise covariance must be positive definite");
-    }
-    for (std::size_t j = 0; j < i; ++j) {
-      if (std::abs(noise[i][j] - noise[j][i]) >
-          1e-12 * (1.0 + std::abs(noise[i][j]))) {
-        throw std::invalid_argument(
-            "noise covariance must be symmetric positive definite");
-      }
-    }
-  }
+  // Factor the lower triangle, as Python and Rust do.
   for (std::size_t i = 0; i < 6; ++i) {
     for (std::size_t j = 0; j <= i; ++j) {
-      double value = 0.5 * (noise[i][j] + noise[j][i]);
+      double value = noise[i][j];
       for (std::size_t k = 0; k < j; ++k) {
         value -= noise_cholesky[i][k] * noise_cholesky[j][k];
       }
