@@ -2,7 +2,7 @@
 
 ADCS actuators convert commanded torques or dipole moments into physical spacecraft control torques:
 
-- **ReactionWheel**: stores angular momentum $h_w = I_w \Omega_w$ along spin axis $\hat{\mathbf{a}}_w$, applying reaction torque $\boldsymbol{\tau}_{\text{rw}} = -\dot{h}_w \hat{\mathbf{a}}_w$ subject to maximum torque $\tau_{\max}$ and momentum saturation $|h_w| \le h_{\max}$.
+- **ReactionWheel**: stores rotor angular momentum relative to the body, $h_w = I_w \Omega_w$, along spin axis $\hat{\mathbf{a}}_w$, and applies the commanded torque $\boldsymbol{\tau}_{\text{rw}} = u_w \hat{\mathbf{a}}_w$ to the body, with $\dot{h}_w = -u_w - I_w \left(\hat{\mathbf{a}}_w \cdot \dot{\boldsymbol{\omega}}_b\right)$, subject to maximum torque $\tau_{\max}$ and momentum saturation $|h_w| \le h_{\max}$ (see the mathematical model below).
 - **Magnetorquer**: generates magnetic dipole moment $\mathbf{m} = m \, \hat{\mathbf{a}}_m$ ($|m| \le m_{\max}$), producing magnetic torque $\boldsymbol{\tau}_{\text{mtq}} = \mathbf{m} \times \mathbf{B}_{\text{body}}$.
 - **Thruster**: produces thrust force $\mathbf{F}_t = F_t \hat{\mathbf{d}}_t$ and moment-arm torque $\boldsymbol{\tau}_t = \mathbf{r}_t \times \mathbf{F}_t$ about the center of mass.
 

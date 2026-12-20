@@ -581,7 +581,9 @@ def determination_observations(
     """Body directions, reference directions and angular sigmas of one tick.
 
     * each magnetometer gives its field direction, with sigma
-      ``sqrt(0.5 tr(T C T)) / |m|`` from its noise covariance ``C``;
+      ``sqrt(0.5 tr(T C T)) / |m|`` from its noise covariance ``C``; a
+      reading with any axis at or beyond the sensor's saturation limit is
+      skipped, since a clipped reading is not parallel to the field;
     * each fine Sun or fine Earth sensor gives ``unit([tan a0, tan a1, 1])``
       of its two angles, with the angle noise mapped through that function;
     * the lit coarse Sun sensors give one fused direction
@@ -601,7 +603,7 @@ def determination_observations(
         chol,
         _normal,
         _fov,
-        _scalars,
+        scalars,
         enabled,
         offsets,
         _counts,
@@ -626,7 +628,13 @@ def determination_observations(
             continue
         back = conjugate(normalize_quaternion(multiply(mis[i], ori[i])))
         if kind_i == SENSOR_MAGNETOMETER:
-            value = readings[offsets[i] : offsets[i] + 3] - bias[i, :3]
+            raw = readings[offsets[i] : offsets[i] + 3]
+            # A clipped axis is no longer parallel to the field; like the
+            # gyro, test the raw reading before removing the bias.
+            limit = scalars[i, 0]
+            if limit > 0 and np.max(np.abs(raw)) >= limit:
+                continue
+            value = raw - bias[i, :3]
             if not np.all(np.isfinite(value)):
                 continue
             length = np.sqrt(np.dot(value, value))

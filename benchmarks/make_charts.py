@@ -225,8 +225,8 @@ def speed_chart(res, t, out):
         acc,
         lambda r: max(r["errors"]["position_m"], 1e-12),
         t,
-        "Final position accuracy",
-        "Final position error vs. high-precision reference · lower is better",
+        "Final position error",
+        "vs. 40-digit reference · near the float64 rounding floor, not a ranking",
         fmt=fmt_err,
         lower_better=True,
         unsupported=("orekit",),
@@ -396,7 +396,7 @@ def tables(res, outdir):
         "Tool",
         "Attitude + orbit [steps/s]",
         "Orbit benchmark [steps/s]",
-        "Final position error [m]",
+        "Final position error (float64 floor) [m]",
         "Final attitude error [deg]",
     ]
     md = ["| " + " | ".join(head) + " |", "|" + "|".join([":--"] + [":-:"] * 4) + "|"]

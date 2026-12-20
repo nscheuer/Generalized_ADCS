@@ -326,7 +326,13 @@ determination_observations(const Eigen::VectorXd &readings,
       if (s.offset + 3 > readings.size()) {
         continue;
       }
-      const Eigen::Vector3d value = readings.segment<3>(s.offset) - s.bias;
+      const auto raw = readings.segment<3>(s.offset);
+      // A clipped axis is no longer parallel to the field; like the gyro,
+      // test the raw reading before removing the bias.
+      if (s.saturation > 0.0 && raw.cwiseAbs().maxCoeff() >= s.saturation) {
+        continue;
+      }
+      const Eigen::Vector3d value = raw - s.bias;
       if (!value.allFinite()) {
         continue;
       }

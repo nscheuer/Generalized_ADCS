@@ -152,6 +152,123 @@ fn step_determination_resolves_and_holds_in_eclipse() {
     assert_eq!(q, [1.0, 0.0, 0.0, 0.0]);
 }
 
+/// Sensors gyro, magnetometers with the given limits, then one coarse Sun
+/// sensor along +Z, packed in that order.
+fn gyro_mags_css(limits: &[f64]) -> SensorConfig {
+    let n = limits.len() + 2;
+    let mut code = vec![0];
+    code.extend(limits.iter().map(|_| 1));
+    code.push(3);
+    let mut scalars = vec![[0.0; 3]];
+    scalars.extend(limits.iter().map(|&l| [l, 0.0, 0.0]));
+    scalars.push([0.0, 1.0, 0.0]);
+    let mut normal = vec![[0.0; 3]; n];
+    normal[n - 1] = [0.0, 0.0, 1.0];
+    SensorConfig {
+        code,
+        orientation: vec![[1.0, 0.0, 0.0, 0.0]; n],
+        misalignment: vec![[1.0, 0.0, 0.0, 0.0]; n],
+        bias: vec![[0.0; 6]; n],
+        noise_cholesky: vec![[[0.0; 6]; 6]; n],
+        normal,
+        fov: vec![[0.0; 2]; n],
+        scalars,
+        enabled: vec![true; n],
+        offsets: (0..n).map(|k| 3 * k).collect(),
+        reference: vec![[0.0; 3]; n],
+        ..SensorConfig::default()
+    }
+}
+
+fn clip(v: [f64; 3], limit: f64) -> [f64; 3] {
+    v.map(|x| {
+        if limit > 0.0 {
+            x.clamp(-limit, limit)
+        } else {
+            x
+        }
+    })
+}
+
+/// Issue #1038: a magnetometer reading with an axis at its limit is not a
+/// direction. The raw reading is tested, before the bias is removed.
+#[test]
+fn step_determination_skips_a_clipped_magnetometer() {
+    let q_true = norm4([0.85, -0.25, 0.35, 0.3]);
+    let a_true = quat_to_dcm(q_true);
+    let mag_ref = [0.3, -0.5, 0.8];
+    let sun_ref = [a_true[2][0], a_true[2][1], a_true[2][2]];
+    let raw = mat_vec(a_true, mag_ref);
+    let length = (raw[0] * raw[0] + raw[1] * raw[1] + raw[2] * raw[2]).sqrt();
+    let mag_body = raw.map(|x| x / length);
+    let largest = mag_body.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    let weights = [1.0; 8];
+    for use_quest in [true, false] {
+        // One magnetometer and the Sun: at its limit only the Sun is left, so
+        // there is no fix; just below it, and with no limit, it is used.
+        for limit in [0.0, largest * (1.0 + 1e-9), largest, 0.5 * largest] {
+            let cfg = gyro_mags_css(&[limit]);
+            let m = clip(mag_body, limit);
+            let readings = [0.01, -0.02, 0.03, m[0], m[1], m[2], 1.0];
+            let mut q = [1.0, 0.0, 0.0, 0.0];
+            let mut w = [0.0; 3];
+            let mut covariance = [[0.0; 6]; 6];
+            step_determination(
+                use_quest,
+                &mut q,
+                &mut w,
+                &mut covariance,
+                &readings,
+                &cfg,
+                mag_ref,
+                sun_ref,
+                [0.0; 3],
+                &weights,
+            );
+            let block = (0..3).flat_map(|i| (0..3).map(move |j| (i, j)));
+            if limit == 0.0 || limit > largest {
+                assert!(error_rad(q, q_true) < 1e-7, "limit {limit}");
+                assert!(block.clone().all(|(i, j)| covariance[i][j].is_finite()));
+            } else {
+                assert_eq!(q, [1.0, 0.0, 0.0, 0.0], "limit {limit}");
+                assert!(block.clone().all(|(i, j)| covariance[i][j].is_nan()));
+            }
+        }
+        // A second, clipped magnetometer is skipped: the attitude comes from
+        // the unlimited one and the Sun alone, so it is exact.
+        let cfg = gyro_mags_css(&[0.0, 0.5 * largest]);
+        let m = clip(mag_body, 0.5 * largest);
+        let readings = [
+            0.01,
+            -0.02,
+            0.03,
+            mag_body[0],
+            mag_body[1],
+            mag_body[2],
+            m[0],
+            m[1],
+            m[2],
+            1.0,
+        ];
+        let mut q = [1.0, 0.0, 0.0, 0.0];
+        let mut w = [0.0; 3];
+        let mut covariance = [[0.0; 6]; 6];
+        step_determination(
+            use_quest,
+            &mut q,
+            &mut w,
+            &mut covariance,
+            &readings,
+            &cfg,
+            mag_ref,
+            sun_ref,
+            [0.0; 3],
+            &weights,
+        );
+        assert!(error_rad(q, q_true) < 1e-7);
+    }
+}
+
 fn rodrigues(v: [f64; 3]) -> [[f64; 3]; 3] {
     let angle = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     if angle == 0.0 {

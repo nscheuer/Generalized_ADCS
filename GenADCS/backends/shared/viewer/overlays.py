@@ -13,7 +13,7 @@ them with the classes below or take :func:`default_overlays`.
    GenADCS.backends.shared.viewer.results_to_vizlog(results, "run.vizlog", overlays=[
        ov.Arrow("tau_act_body", label="control torque", color="#ff8c1a"),
        ov.Arrow("@sun", label="Sun", scale="fixed_px", px=90, color="#ffe066"),
-       ov.SensorCone("startracker0"),
+       ov.SensorCone("autonomousstartracker0"),  # lower-case class name + index
        ov.OrbitTrack(past_s=5400, future_s=1800),
    ])
 

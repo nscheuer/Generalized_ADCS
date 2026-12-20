@@ -69,7 +69,7 @@ Once an attitude estimator has run, losing input history instead leaves
 the estimate unavailable until a reset with a usable prior or fresh
 attitude determination. The first-fix rule cannot clear a numerical fault.
 
-When a predictor requests drag or solar radiation pressure, `simulate()` and `simulate_constellation()` check its environment even if the plant omits the torque. Supply a built-in `NRLMSISE00` or `SMADAtmosphere` for drag and `DE421` for `"srp"`. Compiled predictors cannot call overridden methods on subclasses.
+When a predictor requests drag or solar radiation pressure, `simulate()` and `simulate_constellation()` check its environment even if the plant omits the torque. Supply a built-in `NRLMSISE00` or `SMADAtmosphere` for drag and `DE421` for `"srp"`. Compiled estimators cannot call overridden methods, so `simulate()` rejects a subclass of a built-in estimator; use `CustomEstimator` on the Python backend instead.
 
 The `"drag"` predictor uses the projected area of the satellite panels and the configured atmospheric density. It honors custom SMAD tables and the pinned or recorded indices of NRLMSISE-00. When only the estimator models drag and the simulation has no atmosphere, the predictor uses NRLMSISE-00 with F10.7 and F10.7A at 150 sfu and Ap at 4. The `"residual_dipole"` predictor uses the selected magnetic field (IGRF-14, CHAOS-8 or WMM2025) even without a magnetometer.
 
@@ -167,6 +167,28 @@ The process model belongs to the estimator, not to the run: every estimator, inc
 
 The magnetic field, Sun and Earth reference models use the {doc}`selected orbit <orbit_estimator>`. With `OnboardInputs(orbit="estimated")` the models require an onboard navigation solution. The physical sensors still sample the simulated environment.
 
+## Overconfidence from wide priors
+
+Every filter here reports too small a covariance while it acquires from a
+wide prior, and the EKF and MEKF most. In a review run on all three
+backends (gyroscope, magnetometer and six fine Sun sensors; initial
+attitude standard deviations of 90° or more; 20 seeds for each of three
+priors; 300 s), the median six-state NEES over the first 10 s was
+$5 \times 10^4$ to $7 \times 10^4$ for the MEKF and EKF and about
+$1.2 \times 10^3$ for the unscented filters, where a consistent filter
+averages 6. Runs that started 178–179° from the truth could lock up:
+2 of 180 MEKF runs and 3 of 180 EKF runs never converged in 300 s, ending
+21–90° off while reporting standard deviations of millidegrees (NEES about
+$10^6$). From about 179° the UKF often ended a few degrees off with a
+standard deviation near 0.01°. With a star tracker, the MEKF and UKF
+converged at the first update from any prior up to 180°. These numbers come
+from the 3.0 review code of December 2026 and that sensor set.
+
+A small reported covariance after acquisition from a wide prior is therefore
+not evidence of a correct attitude. Start the filter from QUEST or TRIAD
+(see the non-recursive determination section below), and check
+NEES against truth in simulation for the initial errors you expect.
+
 ## Unscented filters
 
 `AttitudeSequentialUKF`, `AttitudeBatchedUKF`, `AttitudeSequentialSRUKF` and the augmented UKFs use the same left-multiplicative rotation-vector error as the MEKF. They use the exact derivative of the reset map for corrections of any size. The attitude block is transported with the left Jacobian of SO(3),
@@ -224,6 +246,14 @@ The defaults are $\alpha=1$ and $\beta=2$. Six-state sequential, square-root
 and batched filters default to $\kappa=0$. The augmented UKF and SRUKF use
 $3-n$ when given `kappa=None`, including when no extra blocks are enabled.
 An explicit value overrides the default.
+Keeping $\kappa=0$ for the six-state filters is deliberate, and it costs
+consistency during acquisition. In a review run that acquired from a 45°
+error with a gyroscope and a magnetometer, the default was the least
+consistent of eight tunings: mean NEES 30.5, against 6.9 with $\kappa=-3$
+and 7.2 with $\alpha=0.5$, and 11.2% of the time above the $\chi^2$ bound
+instead of 1.9%. The steady-state accuracy was the same. For wide priors,
+try `kappa=-3.0` or `alpha=0.5`; both make the central weight negative, so
+check that the covariance stays positive definite.
 
 With $\alpha=1$ and $\kappa=3-n$, $\gamma=\sqrt{3}$ and every off-centre
 weight is $1/6$. In standardized coordinates the two points on each axis
@@ -560,7 +590,7 @@ References: S. J. Julier and J. K. Uhlmann, "Unscented Filtering and Nonlinear E
 
 ## Non-recursive determination
 
-`AttitudeQUEST` and `AttitudeTRIAD` resolve attitude from a single frame of vector observations instead of propagating a filter state. They do not propagate between measurements and cost a fraction of one filter step, which makes them cheap enough for compute-constrained operation such as a safe mode. Attached to an `ADCSSubsystem` — or selected per mode with `ADCSMode(estimator=...)` — they run at every subsystem tick: each enabled magnetometer, fine Sun and fine Earth sensor gives one (body, reference) direction pair, the lit coarse Sun sensors are fused by weighted least squares into one Sun direction, and a mounted gyroscope sets the rate directly. A coarse Sun sensor counts as lit when its reading minus bias exceeds three noise standard deviations (any positive reading when it is noise-free). Every direction carries an angular standard deviation $\sigma_i$ from its sensor's noise model (at least $10^{-6}$ rad). Two directions closer than $\sin\theta = 10^{-3}$ in either frame count as parallel; without a non-parallel pair the attitude is held and the attitude block of the recorded covariance is NaN, so covariance conditions cannot fire on it.
+`AttitudeQUEST` and `AttitudeTRIAD` resolve attitude from a single frame of vector observations instead of propagating a filter state. They do not propagate between measurements and cost a fraction of one filter step, which makes them cheap enough for compute-constrained operation such as a safe mode. Attached to an `ADCSSubsystem` — or selected per mode with `ADCSMode(estimator=...)` — they run at every subsystem tick: each enabled magnetometer, fine Sun and fine Earth sensor gives one (body, reference) direction pair (a magnetometer with any raw component at or beyond its saturation limit gives none: a clipped reading is not parallel to the field), the lit coarse Sun sensors are fused by weighted least squares into one Sun direction, and a mounted gyroscope sets the rate directly. A coarse Sun sensor counts as lit when its reading minus bias exceeds three noise standard deviations (any positive reading when it is noise-free). Every direction carries an angular standard deviation $\sigma_i$ from its sensor's noise model (at least $10^{-6}$ rad). Two directions closer than $\sin\theta = 10^{-3}$ in either frame count as parallel; without a non-parallel pair the attitude is held and the attitude block of the recorded covariance is NaN, so covariance conditions cannot fire on it.
 
 For QUEST, TRIAD and REQUEST, a diode reading its upper limit tells us the
 unclipped reading was at least that large. The array fit checks the limit

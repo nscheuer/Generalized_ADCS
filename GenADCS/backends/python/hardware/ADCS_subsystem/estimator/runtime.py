@@ -156,6 +156,21 @@ _PROCESS_ESTIMATORS = (
 )
 
 
+_ESTIMATOR_KINDS: dict[type, int] = {
+    AttitudeMEKF: EST_MEKF,
+    AttitudeEKF: EST_EKF,
+    AttitudeSequentialUKF: EST_UKF,
+    AttitudeSequentialSRUKF: EST_SRUKF,
+    AttitudeBatchedUKF: EST_BATCHED_UKF,
+    AugmentedAttitudeMEKF: EST_AUGMENTED_MEKF,
+    AugmentedAttitudeUKF: EST_AUGMENTED_UKF,
+    AugmentedAttitudeSRUKF: EST_AUGMENTED_SRUKF,
+    AttitudeQUEST: EST_QUEST,
+    AttitudeTRIAD: EST_TRIAD,
+    AttitudeREQUEST: EST_REQUEST,
+}
+
+
 def prepare_estimator(
     estimator: AttitudeEstimator | None,
 ) -> tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -169,28 +184,10 @@ def prepare_estimator(
         )
     if isinstance(estimator, CustomEstimator):
         return (CUSTOM_ESTIMATOR, *estimator.prepare())
-    if isinstance(estimator, AttitudeMEKF):
-        return (EST_MEKF, *estimator.prepare())
-    if isinstance(estimator, AttitudeEKF):
-        return (EST_EKF, *estimator.prepare())
-    if isinstance(estimator, AttitudeSequentialUKF):
-        return (EST_UKF, *estimator.prepare())
-    if isinstance(estimator, AttitudeSequentialSRUKF):
-        return (EST_SRUKF, *estimator.prepare())
-    if isinstance(estimator, AttitudeBatchedUKF):
-        return (EST_BATCHED_UKF, *estimator.prepare())
-    if isinstance(estimator, AugmentedAttitudeMEKF):
-        return (EST_AUGMENTED_MEKF, *estimator.prepare())
-    if isinstance(estimator, AugmentedAttitudeUKF):
-        return (EST_AUGMENTED_UKF, *estimator.prepare())
-    if isinstance(estimator, AugmentedAttitudeSRUKF):
-        return (EST_AUGMENTED_SRUKF, *estimator.prepare())
-    if isinstance(estimator, AttitudeQUEST):
-        return (EST_QUEST, *estimator.prepare())
-    if isinstance(estimator, AttitudeTRIAD):
-        return (EST_TRIAD, *estimator.prepare())
-    if isinstance(estimator, AttitudeREQUEST):
-        return (EST_REQUEST, *estimator.prepare())
+    # Exact classes only: a subclass would run the built-in kernel without its overrides.
+    kind = _ESTIMATOR_KINDS.get(type(estimator))
+    if kind is not None:
+        return (kind, *estimator.prepare())
     raise TypeError(f"unsupported estimator: {type(estimator).__name__}")
 
 
