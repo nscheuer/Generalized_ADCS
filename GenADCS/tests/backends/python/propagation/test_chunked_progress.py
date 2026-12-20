@@ -48,6 +48,10 @@ from GenADCS.backends.python.solver import (
 )
 from GenADCS.backends.python.state import AttitudeState, OrbitalState, State, WheelMomentumState
 
+# Some runs here end between recorded rows. The tf-grid warning itself is
+# tested in tests/conformance/propagation/test_tf_record_grid_warning.py.
+pytestmark = pytest.mark.filterwarnings("ignore:Solver tf = .* recording interval:UserWarning")
+
 
 def _make_setup(*, with_adcs: bool = True, with_j2: bool = False):
     env = Environment()

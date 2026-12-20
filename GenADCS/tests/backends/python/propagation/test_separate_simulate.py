@@ -39,6 +39,10 @@ from GenADCS.backends.python.state import (
     WheelMomentumState,
 )
 
+# Some runs here end between recorded rows. The tf-grid warning itself is
+# tested in tests/conformance/propagation/test_tf_record_grid_warning.py.
+pytestmark = pytest.mark.filterwarnings("ignore:Solver tf = .* recording interval:UserWarning")
+
 
 def test_simulate_uses_one_compiled_loop_for_separate_propagators() -> None:
     environment = Environment()
