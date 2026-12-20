@@ -185,3 +185,99 @@ def test_shared_estimator_receives_the_draw_once_alongside_goal_override() -> No
     assert b.estimator is independent
     np.testing.assert_array_equal(a.estimator.rate, cfg.estimator_rate)
     np.testing.assert_array_equal(original.rate, np.zeros(3))
+
+
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
+@pytest.mark.parametrize("workers", [1, 2])
+def test_goal_and_orbit_draws_own_their_buffers(backend: str, workers: int, tmp_path: Path) -> None:
+    from GenADCS.backends.python.hardware import AttitudeController, QuaternionPD, ReactionWheel
+
+    rate = np.zeros(3)
+    position, velocity = POSITION.copy(), VELOCITY.copy()
+
+    def draw_goal(_rng: np.random.Generator) -> g.AngularRateGoal:
+        rate[2] += 0.01
+        return g.AngularRateGoal(rate)
+
+    def draw_orbit(_rng: np.random.Generator) -> g.OrbitalState:
+        position[0] += 1000.0
+        velocity[1] += 1.0
+        return g.OrbitalState.from_cartesian(position, velocity, JD)
+
+    mode = ADCSMode("track", controller=AttitudeController(feedback=QuaternionPD(kp=0.1, kd=0.025)))
+    sat, env, dyn, state = _inputs()
+    adcs = g.ADCSSubsystem(
+        N=1,
+        reaction_wheels=[ReactionWheel((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 0.001, 0.004, 0.01)],
+        state_machine=ADCSStateMachine("track", [mode]),
+    )
+    result = g.simulate_mc(
+        replace(sat, adcs=adcs),
+        env,
+        dyn,
+        replace(state, internal=g.WheelMomentumState(wheel_momentum=np.zeros(1))),
+        g.CoupledSolver(g.CoupledRK4Propagator(0.1), tf=0.1, progress=False),
+        g.MCConfig(goal=draw_goal, orbit=draw_orbit),
+        n_runs=4,
+        max_workers=workers,
+        backend=backend,
+        seed=4,
+        resultsformat=g.ResultsFormat(
+            goal_rate=True,
+            satellite_position=True,
+            satellite_velocity=True,
+            commanded_wheel_torque=True,
+        ),
+        onboard_inputs=g.OnboardInputs(angular_rate="ideal", wheel_momentum="ideal"),
+    )
+    assert not result.failures
+    path = result.save(tmp_path / "draws.h5")
+    for batch in (result, g.MonteCarloResult.load(path).rerun()):
+        assert not batch.failures and len(batch.runs) == 4
+        for i, run in enumerate(batch, start=1):
+            fields = run.satellites["sat_000"].fields
+            np.testing.assert_allclose(fields["goal_rate"][0, 2], 0.01 * i)
+            assert fields["satellite_position"][0, 0] == POSITION[0] + 1000 * i
+            assert fields["satellite_velocity"][0, 1] == VELOCITY[1] + i
+            # At rest, with one aligned wheel, the first command is kd * target rate.
+            np.testing.assert_allclose(fields["commanded_wheel_torque"][0, 0], 0.00025 * i)
+
+
+def test_each_mode_owns_its_goal_before_the_next_sampler_call() -> None:
+    sat, env, dyn, state = _inputs()
+    machine = ADCSStateMachine("a", [ADCSMode("a"), ADCSMode("b")])
+    sat = replace(sat, adcs=replace(sat.adcs, state_machine=machine))
+    rate = np.zeros(3)
+
+    def draw(_rng: np.random.Generator) -> g.QuaternionGoal:
+        rate[0] += 1.0
+        return g.QuaternionGoal(Q, rate=rate)
+
+    plant, _, _, _ = _apply_mc_config(
+        np.random.default_rng(1),
+        sat,
+        dyn,
+        state,
+        _config(goal={"a": draw, "b": draw}),
+        environment=env,
+    )
+    rate.fill(10.0)
+    a, b = plant.adcs.state_machine.modes
+    np.testing.assert_array_equal(a.goal.rate, [1.0, 0.0, 0.0])
+    np.testing.assert_array_equal(b.goal.rate, [2.0, 0.0, 0.0])
+
+
+@pytest.mark.parametrize("package", ["python", "cpp", "rust"])
+def test_sampled_orbit_preserves_elements_and_epoch_remainder(package: str) -> None:
+    orbital = import_module(f"GenADCS.backends.{package}.state").OrbitalState
+    sat, env, dyn, initial = _inputs()
+    elements = (7e6, 0.01, 0.2, 0.3, 0.4, 0.5)
+    cartesian = orbital.from_cartesian(POSITION, VELOCITY, JD)
+    cartesian._sgp4_epoch = (JD, 1e-6)
+    for orbit in (cartesian, orbital.from_keplerian(*elements, JD)):
+        _, _, state, _ = _apply_mc_config(
+            np.random.default_rng(2), sat, dyn, initial, _config(orbit=orbit), environment=env
+        )
+        assert type(state.orbit) is orbital
+        assert state.orbit._sgp4_epoch == orbit._sgp4_epoch
+        np.testing.assert_array_equal(state.orbit._keplerian_elements, orbit._keplerian_elements)
