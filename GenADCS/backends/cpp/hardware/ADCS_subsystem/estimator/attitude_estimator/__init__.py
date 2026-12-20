@@ -276,7 +276,7 @@ def _restore_augmented_ukf(
     noise=None,
     policy="as_reported",
     inflation=None,
-    underweighting=True,
+    underweighting=False,
 ):
     return cls(
         q, w, p, a,

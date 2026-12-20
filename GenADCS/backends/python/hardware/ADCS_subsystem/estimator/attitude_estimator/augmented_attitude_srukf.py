@@ -513,11 +513,7 @@ def _step_augmented_srukf(
                         q, i, sensor_config, references, dx_pts, w_m, centre
                     )
                     if not np.all(np.isfinite(extra)):
-                        if skipped is not None:
-                            skipped[i] += 1.0
-                        else:
-                            report_skipped_update(i)
-                        continue
+                        continue  # as the sequential filters: skipped, not counted
                 if extra[0, 0] > 0.0 or extra[1, 1] > 0.0:
                     s_r = _noise_sqrt_plus(s_r, extra)
             else:

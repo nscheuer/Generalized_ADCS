@@ -572,9 +572,7 @@ step_impl(const Eigen::Vector4d &q_in, const Eigen::Vector3d &w_in, const Eigen:
         if (underweighting) {
           Eigen::Matrix2d second;
           if (!detail::second_order_noise_aug(local_sensor, q_pts[0], dx_pts, w_m, second)) {
-            report_skipped(sensor, "augmented SRUKF sensor " + std::to_string(i),
-                           "predicted measurement is not finite");
-            continue;
+            continue; // As the sequential filters: skipped, not counted.
           }
           extra += second;
         }

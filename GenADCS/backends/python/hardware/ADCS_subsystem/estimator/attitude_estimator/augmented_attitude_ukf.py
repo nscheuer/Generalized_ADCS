@@ -148,6 +148,9 @@ class _AugmentedUKFBase(AttitudeFilter):
     """
 
     COVARIANCE_SIZE = None
+    # Read only by objects pickled before the option existed: they keep the
+    # update they were made with. ``__init__`` sets the default (on).
+    fine_sensor_underweighting: bool = False
     DIAGNOSTIC_FIELDS = AttitudeFilter.DIAGNOSTIC_FIELDS | frozenset(
         (
             "estimated_sensor_biases",
@@ -393,7 +396,8 @@ class AugmentedAttitudeUKF(_AugmentedUKFBase):
     noise ``R`` gains the covariance of the angle curvature that the sigma
     points cannot see. The term is built from the attitude rows of the
     augmented sigma points. A fine-sensor bias adds to the angles, so the
-    other blocks add no curvature.
+    other blocks add no curvature. If the term is not finite, that update is
+    skipped without being counted, as in the sequential filters.
 
     Args:
         alpha: Spread of the sigma points in the scaled unscented
@@ -945,11 +949,7 @@ def _step_augmented_ukf(
                         q, i, sensor_config, references, dx_pts, w_m, centre
                     )
                     if not np.all(np.isfinite(extra)):
-                        if skipped is not None:
-                            skipped[i] += 1.0
-                        else:
-                            report_skipped_update(i)
-                        continue
+                        continue  # as the sequential filters: skipped, not counted
                     r = r + extra
             else:
                 z_mean = w_m @ z_pts

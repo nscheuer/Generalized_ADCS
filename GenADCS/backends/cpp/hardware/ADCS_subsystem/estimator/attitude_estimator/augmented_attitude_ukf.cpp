@@ -393,9 +393,7 @@ step_impl(const Eigen::Vector4d &q_in, const Eigen::Vector3d &w_in, const Eigen:
         if (underweighting) {
           Eigen::Matrix2d extra;
           if (!detail::second_order_noise_aug(local_sensor, q_pts[0], dx_pts, w_m, extra)) {
-            report_skipped(sensor, "augmented UKF sensor " + std::to_string(i),
-                           "predicted measurement is not finite");
-            continue;
+            continue; // As the sequential filters: skipped, not counted.
           }
           r.topLeftCorner<2, 2>() += extra;
         }

@@ -19,6 +19,8 @@ Earth sensor, 1 rad prior, targets 35 to 58 deg off boresight:
 
 from __future__ import annotations
 
+import copyreg
+import pickle
 from importlib import import_module
 from typing import Any, cast
 
@@ -188,6 +190,31 @@ def test_option_is_on_by_default(backend: str, kind: str) -> None:
     args = (reference.IDENTITY, np.zeros(3), np.eye(6) * 0.1, 1e-5)
     assert cls(*args).fine_sensor_underweighting is True
     assert cls(*args, fine_sensor_underweighting=False).fine_sensor_underweighting is False
+
+
+@pytest.mark.parametrize("kind", FILTERS)
+@pytest.mark.parametrize("backend", ("python", "cpp"))
+def test_pickles_keep_the_option_and_old_pickles_load_with_it_off(backend: str, kind: str) -> None:
+    """A pickle from before the option existed keeps its old (plain) update.
+
+    Rust estimators do not pickle. An old Python pickle has no attribute; an
+    old C++ pickle has one restore argument less.
+    """
+    api = import_module(f"GenADCS.backends.{backend}.hardware.ADCS_subsystem")
+    cls = api.AugmentedAttitudeUKF if kind == "ukf" else api.AugmentedAttitudeSRUKF
+    args = (reference.IDENTITY, np.zeros(3), np.eye(6) * 0.1, 1e-5)
+    for value in (True, False):
+        estimator = cls(*args, fine_sensor_underweighting=value)
+        assert pickle.loads(pickle.dumps(estimator)).fine_sensor_underweighting is value
+    estimator = cls(*args)
+    old: Any
+    if backend == "python":
+        del estimator.__dict__["fine_sensor_underweighting"]
+        old = pickle.loads(pickle.dumps(estimator))
+    else:
+        reduced: Any = copyreg.dispatch_table[cls](estimator)
+        old = reduced[0](*reduced[1][:-1])
+    assert old.fine_sensor_underweighting is False
 
 
 @pytest.mark.parametrize("kind", FILTERS)

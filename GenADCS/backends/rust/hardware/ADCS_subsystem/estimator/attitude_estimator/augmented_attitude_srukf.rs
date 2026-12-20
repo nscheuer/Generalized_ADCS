@@ -740,11 +740,7 @@ fn step_impl(
             let Some(second) =
                 second_order_noise_augmented(sensor_config, i, q, &dx_pts, n_total, &pts.w_m)?
             else {
-                sensor_config.report_skipped(
-                    i,
-                    format_args!("augmented SRUKF sensor {i}"),
-                    "predicted measurement is not finite",
-                );
+                // As the sequential filters: skipped, not counted.
                 continue;
             };
             for j in 0..2 {
