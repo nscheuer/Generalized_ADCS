@@ -18,7 +18,7 @@ pub fn density_geodetic(
     ap: f64,
     effective_density: bool,
 ) -> f64 {
-    evaluate_geodetic(
+    density_geodetic_with_history(
         day_of_year_utc,
         seconds_utc,
         altitude_km,
@@ -28,6 +28,34 @@ pub fn density_geodetic(
         f107a,
         ap,
         [-1.0; 7],
+        effective_density,
+    )
+}
+
+/// [`density_geodetic`] with a seven-element Ap history; a negative first entry uses the daily Ap.
+#[allow(clippy::too_many_arguments)]
+pub fn density_geodetic_with_history(
+    day_of_year_utc: i32,
+    seconds_utc: f64,
+    altitude_km: f64,
+    latitude_deg: f64,
+    longitude_deg: f64,
+    f107: f64,
+    f107a: f64,
+    ap: f64,
+    ap_history: [f64; 7],
+    effective_density: bool,
+) -> f64 {
+    evaluate_geodetic(
+        day_of_year_utc,
+        seconds_utc,
+        altitude_km,
+        latitude_deg,
+        longitude_deg,
+        f107,
+        f107a,
+        ap,
+        ap_history,
         effective_density,
     )
 }

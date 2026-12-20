@@ -2,9 +2,9 @@
 /// counts from 1 and seconds_utc is the second of that day. altitude_km is the geodetic altitude in
 /// km; latitude_deg and longitude_deg are in degrees. f107 is the F10.7 flux of the previous day
 /// and f107a its centered 81-day mean (sfu); ap is the daily Ap index. effective_density includes
-/// anomalous oxygen (the drag density).
+/// anomalous oxygen (the drag density). A seven-value ap_array selects the storm-time Ap history.
 #[pyfunction]
-#[pyo3(signature = (day_of_year_utc, seconds_utc, altitude_km, latitude_deg, longitude_deg, f107=150.0, f107a=150.0, ap=4.0, effective_density=true))]
+#[pyo3(signature = (day_of_year_utc, seconds_utc, altitude_km, latitude_deg, longitude_deg, f107=150.0, f107a=150.0, ap=4.0, effective_density=true, ap_array=None))]
 fn nrlmsise00_density_geodetic(
     day_of_year_utc: i32,
     seconds_utc: f64,
@@ -15,8 +15,13 @@ fn nrlmsise00_density_geodetic(
     f107a: f64,
     ap: f64,
     effective_density: bool,
+    ap_array: Option<[f64; 7]>,
 ) -> PyResult<f64> {
-    checked_nrlmsise_density(density_geodetic(
+    let ap_history = ap_array.unwrap_or([-1.0; 7]);
+    if ap_history.iter().any(|value| !value.is_finite()) {
+        return Err(PyValueError::new_err("ap_array must contain finite values"));
+    }
+    checked_nrlmsise_density(density_geodetic_with_history(
         day_of_year_utc,
         seconds_utc,
         altitude_km,
@@ -25,6 +30,7 @@ fn nrlmsise00_density_geodetic(
         f107,
         f107a,
         ap,
+        ap_history,
         effective_density,
     ))
     .map_err(PyValueError::new_err)
@@ -223,7 +229,7 @@ impl NRLMSISE00 {
     /// Density at a geodetic point with explicit indices (default 150/150/4);
     /// ignores the model's settings.
     #[staticmethod]
-    #[pyo3(signature = (day_of_year_utc, seconds_utc, altitude_km, latitude_deg, longitude_deg, f107=150.0, f107a=150.0, ap=4.0, effective_density=true))]
+    #[pyo3(signature = (day_of_year_utc, seconds_utc, altitude_km, latitude_deg, longitude_deg, f107=150.0, f107a=150.0, ap=4.0, effective_density=true, ap_array=None))]
     fn density_geodetic(
         day_of_year_utc: i32,
         seconds_utc: f64,
@@ -234,6 +240,7 @@ impl NRLMSISE00 {
         f107a: f64,
         ap: f64,
         effective_density: bool,
+        ap_array: Option<[f64; 7]>,
     ) -> PyResult<f64> {
         nrlmsise00_density_geodetic(
             day_of_year_utc,
@@ -245,6 +252,7 @@ impl NRLMSISE00 {
             f107a,
             ap,
             effective_density,
+            ap_array,
         )
     }
 

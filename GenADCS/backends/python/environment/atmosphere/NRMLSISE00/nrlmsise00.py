@@ -42,8 +42,11 @@ def nrlmsise00_density_geodetic(
     f107a: float = 150.0,
     ap: float = 4.0,
     effective_density: bool = True,
+    ap_array: NDArray[np.float64] | None = None,
 ) -> float:
     r"""NRLMSISE-00 atmospheric mass density at a geodetic location and UTC time.
+
+    A seven-value ``ap_array`` enables the reference storm-time mode.
 
     :param day_of_year_utc: UTC day of year (1-366).
     :type day_of_year_utc: int
@@ -63,13 +66,20 @@ def nrlmsise00_density_geodetic(
     :type ap: float
     :param effective_density: Include anomalous oxygen in drag density (``gtd7d``) if True.
     :type effective_density: bool
+    :param ap_array: Optional 7-element geomagnetic Ap history array.
+    :type ap_array: NDArray[np.float64] | None
 
     :return: Atmospheric mass density [kg/m³].
     :rtype: float
 
     """
     local_solar_time = (seconds_utc / 3600.0 + longitude_deg / 15.0) % 24.0
-    ap_history = np.full(7, -1.0)
+    if ap_array is None:
+        ap_history = np.full(7, -1.0)
+    else:
+        if len(ap_array) != 7:
+            raise ValueError("ap_array must contain seven Ap values")
+        ap_history = ap_array
     density = msis_gtd7(
         day_of_year_utc,
         seconds_utc,
