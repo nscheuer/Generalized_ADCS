@@ -21,11 +21,20 @@ import GenADCS
 def _check_no_numba_warnings() -> None:
     from numba.core.errors import NumbaWarning
 
+    from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.allocator.linftyallocator import (
+        allocate_linfinity,
+    )
     from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.attitude_determination import (
         quest,  # pyright: ignore[reportUnknownVariableType]  (untyped njit kernel)
     )
     from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.innovation import (
         innovation_nis,
+    )
+    from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.saturated_updates import (
+        sigma_observation,
+    )
+    from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.saturation import (
+        CENSORED,
     )
     from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.kernels import (
         gnss_measurement,
@@ -43,6 +52,9 @@ def _check_no_numba_warnings() -> None:
     identity_q = np.array([1.0, 0.0, 0.0, 0.0])
     f = rng.normal(size=(4, 4))
     s = np.eye(3) + 0.1 * np.ones((3, 3))
+    axes = rng.normal(size=(3, 5))  # five wheels: a two-dimensional null space
+    null_full = np.linalg.svd(axes)[2].T  # its last two columns span the null space
+    deviations = rng.normal(size=(7, 4))
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         rate = rate_measurement(
@@ -64,6 +76,22 @@ def _check_no_numba_warnings() -> None:
         transition, discrete = van_loan_discretize(f, np.eye(4), 0.5)
         nis = innovation_nis(s, np.array([1.0, 2.0, 3.0]))
         q = quest(np.eye(3), np.eye(3), np.ones(3))
+        wheel_torque = allocate_linfinity(
+            np.array([1e-3, -2e-3, 5e-4]),
+            np.linalg.pinv(axes),
+            null_full[:, 3:],
+            np.eye(5) - np.linalg.pinv(axes) @ axes,
+            np.zeros(5),
+            np.full(5, 1.0),
+        )
+        sigma_observation(
+            np.ones(3),
+            np.array([10.0, float(CENSORED), 0.0]),
+            np.zeros(3),
+            np.eye(3),
+            deviations[:, :3],
+            np.full(7, 1.0 / 7.0),
+        )
     found = [str(w.message) for w in caught if issubclass(w.category, NumbaWarning)]
     assert not found, found
     np.testing.assert_allclose(rate, np.array([0.1, -0.2, 0.3]) + chol[:3, :3] @ draw, atol=1e-12)
@@ -72,6 +100,7 @@ def _check_no_numba_warnings() -> None:
     np.testing.assert_allclose(transition, matrix_exponential(0.5 * f), rtol=1e-9, atol=1e-12)
     np.testing.assert_allclose(nis, np.array([1.0, 2.0, 3.0]) @ np.linalg.solve(s, [1.0, 2.0, 3.0]))
     np.testing.assert_allclose(abs(q[0]), 1.0, atol=1e-12)
+    np.testing.assert_allclose(axes @ wheel_torque, [1e-3, -2e-3, 5e-4], atol=1e-12)
 
 
 def test_compiled_matrix_products_raise_no_numba_warning(tmp_path: Path) -> None:
