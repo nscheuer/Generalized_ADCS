@@ -37,6 +37,7 @@ from .direction_updates import (
     latent_field,
     ungated_latent_measurement as latent_measurement,
     ungated_measurement as direction_measurement,
+    fine_pole_weights,
     non_detection_sigma_terms,
 )
 from .process_model import discrete_noise, propagate
@@ -471,21 +472,23 @@ def _wrap_angles(values: np.ndarray) -> np.ndarray:
 
 
 @njit(cache=True, nogil=True)
-def _circular_mean(angles: np.ndarray, weights: np.ndarray) -> np.ndarray:
+def _circular_mean(angles: np.ndarray, weights: np.ndarray, poles: np.ndarray) -> np.ndarray:
     """Local circular prediction for each fine Sun or Earth sensor angle.
 
     Work relative to the centre so identical predictions stay exact. A
     signed sum can point backwards even on the boresight. Limit the local
     shift by the forward projection of the sum and by each opposing pair's
-    distance from a right angle. At a pole the other angle can be undefined.
+    distance from a right angle. ``poles`` holds each point's weight away
+    from a projection pole: a point at a pole takes the centre's angle.
     See the estimator guide for the bounds and limitations.
     """
     mean = np.empty(angles.shape[1])
     for j in range(angles.shape[1]):
         first = angles[0, j]
         relative = angles[:, j] - first
-        sine = weights @ np.sin(relative)
-        projections = np.cos(relative)
+        rho = poles[:, j]
+        sine = weights @ (rho * np.sin(relative))
+        projections = rho * np.cos(relative) + (1.0 - rho)
         cosine = weights @ projections
         if cosine > 1e-12:
             shift = np.arctan2(sine, cosine)
@@ -507,31 +510,55 @@ def _circular_mean(angles: np.ndarray, weights: np.ndarray) -> np.ndarray:
 
 @njit(cache=True, nogil=True)
 def _fine_deviations(
-    z_pts: np.ndarray, w_m: np.ndarray, observed: np.ndarray
+    z_pts: np.ndarray,
+    w_m: np.ndarray,
+    observed: np.ndarray,
+    q_pts: np.ndarray,
+    i: int,
+    sensor_config: tuple[np.ndarray, ...],
+    references: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Average the two possible deviations near the antipode of the prediction.
 
     Their squared lengths differ by 4*pi*gap. Blend only when that difference
     is below the off-centre second moment. Off-centre weights are positive
     and identical for the mean and covariance. The central point stays within
-    a radian of the mean by construction. See the estimator guide.
+    a radian of the mean by construction.
+
+    An angle is undefined at a projection pole. With weight ``rho`` from
+    ``fine_pole_weights`` a sigma point's angle is its own with probability
+    ``rho`` and the central point's otherwise: the mean, deviation and
+    variance below are those of that mixture. See the estimator guide.
     """
-    mean = _circular_mean(z_pts, w_m)
+    count = len(w_m)
+    poles = np.ones((count, 2))
+    for k in range(1, count):
+        poles[k] = fine_pole_weights(q_pts[k], i, sensor_config, references)
+    mean = _circular_mean(z_pts, w_m, poles)
     dz = _wrap_angles(z_pts - mean)
     extra = np.zeros((2, 2))
     for a in range(2):
+        centre = dz[0, a]
         spread = 0.0
-        for k in range(1, len(w_m)):
-            spread += w_m[k] * dz[k, a] ** 2
+        for k in range(1, count):
+            rho = poles[k, a]
+            spread += w_m[k] * (rho * dz[k, a] ** 2 + (1.0 - rho) * centre**2)
         width = min(0.5 * np.pi, spread / (4.0 * np.pi))
-        for k in range(1, len(w_m)):
+        for k in range(1, count):
             angle = dz[k, a]
             gap = np.pi - abs(angle)
+            variance = 0.0
             if gap < width:
                 x = gap / width
                 sign_mean = 0.5 * x * (3.0 - x * x)
-                dz[k, a] = np.copysign(np.pi * sign_mean - gap, angle)
-                extra[a, a] += w_m[k] * np.pi**2 * (1.0 - sign_mean**2)
+                angle = np.copysign(np.pi * sign_mean - gap, angle)
+                variance = np.pi**2 * (1.0 - sign_mean**2)
+            rho = poles[k, a]
+            if rho < 1.0:
+                variance = rho * variance + rho * (1.0 - rho) * (angle - centre) ** 2
+                angle = rho * angle + (1.0 - rho) * centre
+            dz[k, a] = angle
+            extra[a, a] += w_m[k] * variance
     return dz, _wrap_angles(observed - mean), extra
 
 
@@ -829,7 +856,9 @@ def step(
                 continue
             effective = observed
             if kind == SENSOR_FINE_SUN_SENSOR or kind == SENSOR_FINE_EARTH_SENSOR:
-                dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
+                dz_pts, residual, extra = _fine_deviations(
+                z_pts, w_m, observed, q_pts, i, sensor_config, references
+            )
                 r += extra
                 if fine_sensor_underweighting:
                     extra = _second_order_noise(

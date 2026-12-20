@@ -596,11 +596,15 @@ void process_direction_sensor(
   Eigen::Matrix<double, M, 1> z_mean;
   Eigen::Matrix<double, kSigmaCount, M> dz_pts;
   Eigen::Matrix<double, M, 1> residual;
+  Eigen::Matrix<double, kSigmaCount, 2> poles = Eigen::Matrix<double, kSigmaCount, 2>::Ones();
   if (sensor.code == SENSOR_FINE_SUN_SENSOR || sensor.code == SENSOR_FINE_EARTH_SENSOR) {
+    for (int k = 0; k < kSigmaCount; ++k) {
+      poles.row(k) = fine_pole_weights(sensor, q_pts[k]).transpose();
+    }
     for (int j = 0; j < M; ++j) {
       z_mean[j] = circular_mean(
           kSigmaCount, [&](int k) { return z_pts(k, j); },
-          [&](int k) { return w_m[k]; }, z_pts(0, j));
+          [&](int k) { return w_m[k]; }, [&](int k) { return poles(k, j); }, z_pts(0, j));
       residual[j] = wrap_angle(observed[j] - z_mean[j]);
     }
     for (int k = 0; k < kSigmaCount; ++k) {
@@ -625,7 +629,7 @@ void process_direction_sensor(
     s_r(0, 0) = std::sqrt(terms.noise);
   }
   if constexpr (M == 2) {
-    Eigen::Matrix2d extra = smooth_fine_deviations(dz_pts, w_m);
+    Eigen::Matrix2d extra = smooth_fine_deviations(dz_pts, w_m, poles);
     if (fine_sensor_underweighting) {
       Eigen::Matrix2d curvature;
       if (!second_order_noise(sensor, mount_rot, q, dx_pts, w_m,

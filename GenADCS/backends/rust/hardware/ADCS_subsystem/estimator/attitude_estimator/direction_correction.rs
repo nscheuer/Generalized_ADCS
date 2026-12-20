@@ -229,6 +229,32 @@ pub fn outside_fov_angle(config: &SensorConfig, index: usize, q: [f64; 4]) -> f6
     side_x.max(side_y).clamp(-1.0, 1.0).asin()
 }
 
+/// Radius, on the unit sphere, of the disc around each projection pole of a
+/// fine Sun or Earth angle inside which a sigma point's angle is treated as
+/// undefined. See `fine_pole_weights` and the estimator guide.
+pub(crate) const FINE_POLE_RADIUS: f64 = 0.1;
+
+/// Weight of each fine-sensor angle of a sigma point near a projection pole.
+///
+/// `atan2(x, z)` is undefined where x and z both vanish, and `atan2(y, z)`
+/// where y and z do. With `r = hypot(x, z)` or `hypot(y, z)` of the unit
+/// target direction in sensor axes the weight is the smoothstep
+/// `t^2 (3 - 2 t)` of `t = min(1, r / FINE_POLE_RADIUS)`: zero at the pole
+/// and one outside the disc.
+pub(crate) fn fine_pole_weights(config: &SensorConfig, index: usize, q: [f64; 4]) -> [f64; 2] {
+    let mount_q = normalize(mul(config.misalignment[index], config.orientation[index]));
+    let reference = config.reference.get(index).copied().unwrap_or([0.0; 3]);
+    let s = mul3v(dcm(mount_q), mul3v(dcm(normalize(q)), reference));
+    let norm = dot3(s, s).sqrt();
+    if !(norm > 0.0) {
+        return [1.0, 1.0];
+    }
+    std::array::from_fn(|a| {
+        let t = ((s[a] / norm).hypot(s[2] / norm) / FINE_POLE_RADIUS).min(1.0);
+        t * t * (3.0 - 2.0 * t)
+    })
+}
+
 /// Whether a missing reading from sensor `index` can only mean "target out of
 /// view": an enabled fine Sun or fine Earth sensor with a finite, non-zero
 /// target reference and both half-angles in (0, 90) degrees. The Sun sensor

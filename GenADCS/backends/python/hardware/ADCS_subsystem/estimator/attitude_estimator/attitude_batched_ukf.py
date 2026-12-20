@@ -479,7 +479,9 @@ def step(
                 else:
                     report_skipped_update(i)
                 continue
-            dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
+            dz_pts, residual, extra = _fine_deviations(
+                z_pts, w_m, observed, q_pts, i, sensor_config, references
+            )
             # A known attitude gives a constant bearing even when the rate varies.
             if np.all(p[:3, :3] == 0.0):
                 dz_pts[:] = 0.0

@@ -16,7 +16,7 @@ use super::augmented_attitude_mekf::{
     AugmentedConfig, AugmentedEstimate, AugmentedMeta, AugmentedRuntimeState, PsdSpec,
 };
 use super::base::Mat3;
-use super::direction_correction::direction_prediction_ungated_with_bias;
+use super::direction_correction::{direction_prediction_ungated_with_bias, fine_pole_weights};
 use super::innovation::innovation_solve;
 use math_native::{
     dot3, qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector,
@@ -950,11 +950,15 @@ pub(crate) fn compute_measurement_sigma_points(
             let mut res = vec![0.0; meas_width];
             let mut extra = [0.0; 2];
             let mut angles = vec![0.0; count];
+            let mut pole = vec![0.0; count];
+            let poles: Vec<[f64; 2]> =
+                (0..count).map(|k| fine_pole_weights(sensor_config, i, pts.q_pts[k])).collect();
             for a in 0..meas_width {
                 for k in 0..count {
                     angles[k] = dz[k * meas_width + a];
+                    pole[k] = poles[k][a];
                 }
-                let (mean, variance) = fine_deviations(&mut angles, &pts.w_m);
+                let (mean, variance) = fine_deviations(&mut angles, &pts.w_m, &pole);
                 for k in 0..count {
                     dz[k * meas_width + a] = angles[k];
                 }

@@ -436,17 +436,21 @@ void fine_sensor_updates(Q &q, Eigen::Vector3d &w, Matrix6 &p,
 
     Eigen::Vector2d z_mean, residual;
     Eigen::Matrix<double, kSigmaCount, 2> dz_pts;
+    Eigen::Matrix<double, kSigmaCount, 2> poles;
+    for (int k = 0; k < kSigmaCount; ++k) {
+      poles.row(k) = fine_pole_weights(sensor, q_pts[k]).transpose();
+    }
     for (int j = 0; j < 2; ++j) {
       z_mean[j] = circular_mean(
           kSigmaCount, [&](int k) { return z_pts(k, j); },
-          [&](int k) { return w_m[k]; }, z_pts(0, j));
+          [&](int k) { return w_m[k]; }, [&](int k) { return poles(k, j); }, z_pts(0, j));
       residual[j] = wrap_angle(observed[j] - z_mean[j]);
       for (int k = 0; k < kSigmaCount; ++k) {
         dz_pts(k, j) = wrap_angle(z_pts(k, j) - z_mean[j]);
       }
     }
 
-    const Eigen::Matrix2d extra = smooth_fine_deviations(dz_pts, w_m);
+    const Eigen::Matrix2d extra = smooth_fine_deviations(dz_pts, w_m, poles);
     // A known attitude gives a constant bearing even when the rate varies.
     if (p.topLeftCorner<3, 3>().isZero(0.0)) {
       dz_pts.setZero();

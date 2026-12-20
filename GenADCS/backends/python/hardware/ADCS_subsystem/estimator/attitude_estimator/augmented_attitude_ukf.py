@@ -909,7 +909,9 @@ def _step_augmented_ukf(
                     report_skipped_update(i)
                 continue
             if kind == SENSOR_FINE_SUN_SENSOR or kind == SENSOR_FINE_EARTH_SENSOR:
-                dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
+                dz_pts, residual, extra = _fine_deviations(
+                z_pts, w_m, observed, q_pts, i, sensor_config, references
+            )
                 r += extra
             else:
                 z_mean = w_m @ z_pts

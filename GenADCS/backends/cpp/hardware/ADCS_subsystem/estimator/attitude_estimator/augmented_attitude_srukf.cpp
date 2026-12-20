@@ -558,10 +558,15 @@ step_impl(const Eigen::Vector4d &q_in, const Eigen::Vector3d &w_in, const Eigen:
       }
       if (kind == SENSOR_FINE_SUN_SENSOR || kind == SENSOR_FINE_EARTH_SENSOR) {
         Eigen::VectorXd z_mean(meas_width);
+        Eigen::MatrixX2d poles(count, 2);
+        for (Eigen::Index k = 0; k < count; ++k) {
+          poles.row(k) =
+              fine_pole_weights(local_sensor, q_pts[static_cast<std::size_t>(k)]).transpose();
+        }
         for (int c = 0; c < meas_width; ++c) {
           z_mean[c] = circular_mean(
               static_cast<int>(count), [&](int k) { return z_pts(k, c); },
-              [&](int k) { return w_m[k]; }, z_pts(0, c));
+              [&](int k) { return w_m[k]; }, [&](int k) { return poles(k, c); }, z_pts(0, c));
         }
         for (Eigen::Index k = 0; k < count; ++k) {
           for (int c = 0; c < meas_width; ++c) {
@@ -571,7 +576,7 @@ step_impl(const Eigen::Vector4d &q_in, const Eigen::Vector3d &w_in, const Eigen:
         for (int c = 0; c < meas_width; ++c) {
           residual[c] = detail::wrap_angle(observed[c] - z_mean[c]);
         }
-        const Eigen::Matrix2d extra = smooth_fine_deviations(dz_pts, w_m);
+        const Eigen::Matrix2d extra = smooth_fine_deviations(dz_pts, w_m, poles);
         if (extra(0, 0) > 0.0 || extra(1, 1) > 0.0) {
           add_fine_noise(s_r, extra);
         }

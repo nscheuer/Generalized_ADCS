@@ -491,7 +491,9 @@ def _step_augmented_srukf(
                     report_skipped_update(i)
                 continue
             if kind == SENSOR_FINE_SUN_SENSOR or kind == SENSOR_FINE_EARTH_SENSOR:
-                dz_pts, residual, extra = _fine_deviations(z_pts, w_m, observed)
+                dz_pts, residual, extra = _fine_deviations(
+                z_pts, w_m, observed, q_pts, i, sensor_config, references
+            )
                 if extra[0, 0] > 0.0 or extra[1, 1] > 0.0:
                     s_r = _noise_sqrt_plus(s_r, extra)
             else:

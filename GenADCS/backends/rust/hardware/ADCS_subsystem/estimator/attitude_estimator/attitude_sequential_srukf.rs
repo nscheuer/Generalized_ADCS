@@ -12,8 +12,8 @@ use super::attitude_sequential_ukf::{
 };
 use super::base::{AttitudeEstimator, Mat3, Mat6};
 use super::direction_correction::{
-    coarse_sun_censoring, direction_prediction_ungated, innovation_nis, latent_prediction_ungated,
-    non_detection_sigma_terms, non_detection_valid, outside_fov_angle,
+    coarse_sun_censoring, direction_prediction_ungated, fine_pole_weights, innovation_nis,
+    latent_prediction_ungated, non_detection_sigma_terms, non_detection_valid, outside_fov_angle,
 };
 use super::innovation::{innovation_solve, sqrt_factor_singular, srukf_correction};
 use super::process_model::{self, Process, ProcessInputs, ProcessModel};
@@ -1222,9 +1222,12 @@ fn step_impl(
                 } else {
                     [[0.0; 2]; 2]
                 };
+                let poles: [[f64; 2]; SIGMA_COUNT] =
+                    std::array::from_fn(|k| fine_pole_weights(config, i, q_pts[k]));
                 for a in 0..meas_width {
                     let mut angles: [f64; SIGMA_COUNT] = std::array::from_fn(|k| z_pts[k][a]);
-                    let (mean, variance) = fine_deviations(&mut angles, &w_m);
+                    let pole: [f64; SIGMA_COUNT] = std::array::from_fn(|k| poles[k][a]);
+                    let (mean, variance) = fine_deviations(&mut angles, &w_m, &pole);
                     for k in 0..SIGMA_COUNT {
                         dz_pts[k][a] = angles[k];
                     }
