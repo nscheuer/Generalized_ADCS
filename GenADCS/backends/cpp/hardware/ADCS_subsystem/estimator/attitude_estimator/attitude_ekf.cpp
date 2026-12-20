@@ -271,18 +271,16 @@ State AttitudeEKF::step(const State &state,
         current = correct_direction(current, sensor, value).state;
         continue;
       }
-      const Q mount = (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
-      Eigen::Matrix3d noise = sensor.noise_cholesky * sensor.noise_cholesky.transpose();
+      Eigen::Matrix3d noise = sensor.noise_covariance();
       if (sensor.code == SENSOR_GYROSCOPE) {
-        Eigen::Matrix3d gyro_mount = mount.toRotationMatrix();
+        Eigen::Matrix3d gyro_mount = sensor.rotation();
         Eigen::Vector3d reading = value.head<3>() - sensor.bias;
         if (!condition_gyro(current, sensor, value, gyro_mount, reading, noise).any())
           continue;
         current = correct_gyro(current, reading, gyro_mount, noise).state;
       } else {
         current =
-            correct_star_tracker(current, value.head<4>(), vec(mount), noise)
-                .state;
+            correct_star_tracker(current, value.head<4>(), vec(sensor.mounting()), noise).state;
       }
     } catch (const EstimatorFailure &) {
       throw;
@@ -432,10 +430,9 @@ void AttitudeEKF::update_sample(State &current,
         current = correction.state;
         continue;
       }
-      const Q mount = (quat(sensor.misalignment) * quat(sensor.orientation)).normalized();
-      Eigen::Matrix3d noise = sensor.noise_cholesky * sensor.noise_cholesky.transpose();
+      Eigen::Matrix3d noise = sensor.noise_covariance();
       SaturationAdjustment adjustment;
-      Eigen::Matrix3d gyro_mount = mount.toRotationMatrix();
+      Eigen::Matrix3d gyro_mount = sensor.rotation();
       Eigen::Vector3d reading = value.head<3>() - sensor.bias;
       if (sensor.code == SENSOR_GYROSCOPE) {
         adjustment = condition_gyro(current, sensor, value, gyro_mount, reading, noise);
@@ -445,7 +442,7 @@ void AttitudeEKF::update_sample(State &current,
       const EKFCorrection correction =
           sensor.code == SENSOR_GYROSCOPE
               ? correct_gyro(current, reading, gyro_mount, noise)
-              : correct_star_tracker(current, value.head<4>(), vec(mount), noise);
+              : correct_star_tracker(current, value.head<4>(), vec(sensor.mounting()), noise);
       store("measurement_innovation", correction.innovation);
       store("measurement_innovation_covariance",
             correction.innovation_covariance);

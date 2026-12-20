@@ -466,7 +466,8 @@ def update(
             residual, r, keep = linear_observation(observed, config[7][i], residual, r, h, p)
             if not np.any(keep):
                 continue
-        innovation = h @ p @ h.T + r
+        hp = h @ p
+        innovation = hp @ h.T + r
         projection = None
         if kind == SENSOR_MAGNETOMETER and not on_rail:
             projection = magnetic_projection(
@@ -474,14 +475,15 @@ def update(
             )
         nis = np.nan
         if projection is None:
-            solved, ok = innovation_solve(innovation, h @ p)
+            solved, ok = innovation_solve(innovation, hp)
             if diagnostics is not None and flags & log_fields.LOG_NIS:
                 nis = innovation_nis(innovation, residual)
         else:
             basis, transform, noise, u, variance = projection
             h2 = basis @ h
-            s2 = h2 @ p @ h2.T + noise
-            x2, ok = innovation_solve(s2, h2 @ p)
+            h2p = h2 @ p
+            s2 = h2p @ h2.T + noise
+            x2, ok = innovation_solve(s2, h2p)
             # Return the gain in sensor coordinates for diagnostics and Joseph.
             solved = transform.T @ x2
             if diagnostics is not None and flags & log_fields.LOG_NIS and variance > 0.0:
