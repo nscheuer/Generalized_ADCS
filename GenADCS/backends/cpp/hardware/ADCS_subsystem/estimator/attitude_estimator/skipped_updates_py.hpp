@@ -27,8 +27,8 @@ public:
       }
     }
   }
-  CountedSensors(const CountedSensors &) = delete;
-  CountedSensors &operator=(const CountedSensors &) = delete;
+  CountedSensors(const CountedSensors &other) = delete;
+  CountedSensors &operator=(const CountedSensors &other) = delete;
 
   const std::vector<Sensor> &sensors() const { return sensors_; }
 
@@ -43,13 +43,15 @@ private:
   std::vector<double> counts_;
 };
 
-/// Bind a `sample` function whose fifth argument is the sensor list: run it
-/// without the GIL, then warn about the readings it skipped.
 template <class Result, class Estimator, class... Rest>
-std::function<Result(const Estimator &, const Eigen::VectorXd &, const Eigen::MatrixXd &,
-                     const Eigen::MatrixXd &, const std::vector<Sensor> &, Rest...)>
-counted_sample(Result (*sample)(const Estimator &, const Eigen::VectorXd &, const Eigen::MatrixXd &,
-                                const Eigen::MatrixXd &, const std::vector<Sensor> &, Rest...)) {
+using SampleFunction = Result(const Estimator &estimator, const Eigen::VectorXd &times,
+                              const Eigen::MatrixXd &truth, const Eigen::MatrixXd &readings,
+                              const std::vector<Sensor> &sensors, Rest... rest);
+
+/// Bind a sample function without the GIL, then warn about skipped readings.
+template <class Result, class Estimator, class... Rest>
+std::function<SampleFunction<Result, Estimator, Rest...>>
+counted_sample(SampleFunction<Result, Estimator, Rest...> *sample) {
   return [sample](const Estimator &estimator, const Eigen::VectorXd &times,
                   const Eigen::MatrixXd &truth, const Eigen::MatrixXd &readings,
                   const std::vector<Sensor> &sensors, Rest... rest) {

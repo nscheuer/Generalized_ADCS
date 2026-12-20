@@ -224,12 +224,12 @@ private:
   struct DiagnosticsCache {
     std::optional<omni::hardware::estimator::detail::BatchedUKFDiagnostics> view;
     DiagnosticsCache() = default;
-    DiagnosticsCache(const DiagnosticsCache &) noexcept {}
+    DiagnosticsCache([[maybe_unused]] const DiagnosticsCache &other) noexcept {}
     DiagnosticsCache(DiagnosticsCache &&other) noexcept {
       other.view.reset();
     }
     // Assignment by value also clears the source view on a move.
-    DiagnosticsCache &operator=(DiagnosticsCache) noexcept {
+    DiagnosticsCache &operator=([[maybe_unused]] DiagnosticsCache other) noexcept {
       view.reset();
       return *this;
     }

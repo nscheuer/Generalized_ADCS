@@ -16,7 +16,7 @@ namespace omni::propagation {
 /// Trajectory pair of elapsed times (s) and state matrix (rows x state_dim).
 using SeparateTrajectory = std::pair<std::vector<double>, Eigen::MatrixXd>;
 /// Progress callback invoked with completed step count.
-using SeparateProgress = std::function<void(std::size_t)>;
+using SeparateProgress = std::function<void(std::size_t steps_advanced)>;
 
 /// Function that writes progress text.
 using ProgressWriter = void (*)(const std::string &);

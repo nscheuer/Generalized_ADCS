@@ -174,6 +174,26 @@ impl<'py> RunInputs<'py> {
     }
 }
 
+/// Options shared by the two solver families. The native loop parses progress
+/// settings, including callback objects, when it prepares its arguments.
+#[derive(FromPyObject)]
+struct SolverSettings<'py> {
+    tf: f64,
+    progress: &'py PyAny,
+    progress_chunk_steps: &'py PyAny,
+}
+
+/// DOP853 only. RK4 propagators need none of these attributes.
+#[derive(FromPyObject)]
+struct AdaptiveSettings<'py> {
+    #[pyo3(attribute("_scalar_atol"))]
+    scalar_atol: bool,
+    atol: &'py PyAny,
+    rtol: f64,
+    max_step: f64,
+    min_step: f64,
+}
+
 /// Run the coupled loop. Returns the step size and the native result.
 fn run_coupled<'py>(py: Python<'py>, inputs: &RunInputs<'py>) -> PyResult<(f64, &'py PyAny)> {
     let propagator = inputs.solver.getattr("propagator")?;
@@ -189,17 +209,13 @@ fn run_coupled<'py>(py: Python<'py>, inputs: &RunInputs<'py>) -> PyResult<(f64, 
     let array = |value: f64| py.import("numpy")?.getattr("array")?.call1(([value],));
     // RK4 ignores the tolerances and step limits.
     let (rtol, atol, max_step, min_step): (f64, &PyAny, f64, f64) = if adaptive {
-        let scalar_atol: bool = propagator.getattr("_scalar_atol")?.extract()?;
-        let mut atol = propagator.getattr("atol")?;
-        if scalar_atol {
-            atol = array(atol.get_item(0)?.extract()?)?;
-        }
-        (
-            propagator.getattr("rtol")?.extract()?,
-            atol,
-            propagator.getattr("max_step")?.extract()?,
-            propagator.getattr("min_step")?.extract()?,
-        )
+        let settings: AdaptiveSettings<'_> = propagator.extract()?;
+        let atol = if settings.scalar_atol {
+            array(settings.atol.get_item(0)?.extract()?)?
+        } else {
+            settings.atol
+        };
+        (settings.rtol, atol, settings.max_step, settings.min_step)
     } else {
         (1e-9, array(1e-12)?, dt, 1e-6)
     };
@@ -405,7 +421,11 @@ pub fn simulate(
     let state = to_rust_state(py, state.as_ref(py))?;
     let (satellite, environment) = (satellite.as_ref(py), environment.as_ref(py));
     let dynamics = dynamics.as_ref(py);
-    let tf: f64 = solver.getattr("tf")?.extract()?;
+    let SolverSettings {
+        tf,
+        progress,
+        progress_chunk_steps,
+    } = solver.extract()?;
     let mut format = match &resultsformat {
         Some(value) => value.as_ref(py),
         None => py
@@ -433,8 +453,6 @@ pub fn simulate(
     let sampled = takes_samples(adcs, estimator, obc)?;
     let orbit = state.getattr("orbit")?;
     let epoch_jd: f64 = orbit.getattr("julian_date")?.extract()?;
-    let progress = solver.getattr("progress")?;
-    let progress_chunk_steps = solver.getattr("progress_chunk_steps")?;
     let nees = format.getattr("normalized_estimation_error_squared")?;
     let prepared = py
         .import("GenADCS.backends.rust.propagation.coupled_propagators._coupled_dynamics")?

@@ -625,6 +625,33 @@ fn extract_obc_timeline(obj: &PyAny, eph: &mut GoalEphemeris<'_>) -> PyResult<Ve
     Ok(out)
 }
 
+#[derive(FromPyObject)]
+struct VisibilityInput<'py> {
+    lat: f64,
+    lon: f64,
+    alt_km: f64,
+    max_off_nadir_deg: f64,
+    negate: bool,
+    goal: Option<&'py PyAny>,
+}
+
+#[derive(FromPyObject)]
+struct StationInput {
+    lat: f64,
+    lon: f64,
+    alt_km: f64,
+    min_el_deg: f64,
+    negate: bool,
+}
+
+#[derive(FromPyObject)]
+struct TransitionInput<'py> {
+    source: String,
+    target: String,
+    priority: i32,
+    trigger: &'py PyAny,
+}
+
 fn extract_obc_trigger(trig_obj: &PyAny, masks: &PyAny, eph: &mut GoalEphemeris<'_>) -> PyResult<Trigger> {
     let kind = trig_obj.py().import("GenADCS.backends.shared.mission")?
         .call_method1("trigger_kind", (trig_obj,))?;
@@ -649,20 +676,21 @@ fn extract_obc_trigger(trig_obj: &PyAny, masks: &PyAny, eph: &mut GoalEphemeris<
             ))
         }
         "InFOV" => {
-            let lat: f64 = trig_obj.getattr("lat")?.extract()?;
-            let lon: f64 = trig_obj.getattr("lon")?.extract()?;
-            let alt_km: f64 = trig_obj.getattr("alt_km")?.extract()?;
-            let max_off: f64 = trig_obj.getattr("max_off_nadir_deg")?.extract()?;
-            let negate: bool = trig_obj.getattr("negate")?.extract()?;
-            let g_obj = trig_obj.getattr("goal")?;
-            let goal = if g_obj.is_none() {
-                None
-            } else {
-                Some(extract_goal(g_obj, eph)?.0)
+            let input: VisibilityInput<'_> = trig_obj.extract()?;
+            let goal = match input.goal {
+                Some(obj) => Some(extract_goal(obj, eph)?.0),
+                None => None,
             };
             Ok(Trigger::InFOV(
-                InFOV::new(lat, lon, alt_km, max_off, negate, goal)
-                    .map_err(PyValueError::new_err)?,
+                InFOV::new(
+                    input.lat,
+                    input.lon,
+                    input.alt_km,
+                    input.max_off_nadir_deg,
+                    input.negate,
+                    goal,
+                )
+                .map_err(PyValueError::new_err)?,
             ))
         }
         "Completion" => Ok(Trigger::Completion(Completion)),
@@ -748,14 +776,16 @@ fn extract_obc_trigger(trig_obj: &PyAny, masks: &PyAny, eph: &mut GoalEphemeris<
             ))
         }
         "GroundStationElevationAbove" => {
-            let lat: f64 = trig_obj.getattr("lat")?.extract()?;
-            let lon: f64 = trig_obj.getattr("lon")?.extract()?;
-            let alt_km: f64 = trig_obj.getattr("alt_km")?.extract()?;
-            let min_el_deg: f64 = trig_obj.getattr("min_el_deg")?.extract()?;
-            let negate: bool = trig_obj.getattr("negate")?.extract()?;
+            let input: StationInput = trig_obj.extract()?;
             Ok(Trigger::GroundStationElevationAbove(
-                GroundStationElevationAbove::new(lat, lon, alt_km, min_el_deg, negate)
-                    .map_err(PyValueError::new_err)?,
+                GroundStationElevationAbove::new(
+                    input.lat,
+                    input.lon,
+                    input.alt_km,
+                    input.min_el_deg,
+                    input.negate,
+                )
+                .map_err(PyValueError::new_err)?,
             ))
         }
         "SunAngleBelow" => {
@@ -828,13 +858,12 @@ fn extract_obc_subsystem(obj: &PyAny, masks: &PyAny, eph: &mut GoalEphemeris<'_>
         }
         let mut transitions = Vec::new();
         for item in sm_obj.getattr("transitions")?.iter()? {
-            let tr = item?;
-            let source: String = tr.getattr("source")?.extract()?;
-            let target: String = tr.getattr("target")?.extract()?;
-            let priority: i32 = tr.getattr("priority")?.extract()?;
-            let trig_obj = tr.getattr("trigger")?;
-            let trig = extract_obc_trigger(trig_obj, masks, eph)?;
-            transitions.push(Transition::new(source, target, trig, priority).map_err(PyValueError::new_err)?);
+            let tr: TransitionInput<'_> = item?.extract()?;
+            let trigger = extract_obc_trigger(tr.trigger, masks, eph)?;
+            transitions.push(
+                Transition::new(tr.source, tr.target, trigger, tr.priority)
+                    .map_err(PyValueError::new_err)?,
+            );
         }
         let tl = extract_obc_timeline(sm_obj.getattr("timeline")?, eph)?;
         Some(StateMachine::new(initial, modes, transitions, tl).map_err(PyValueError::new_err)?)
@@ -946,6 +975,15 @@ impl CommandSession for PythonSession {
     }
 }
 
+/// Device order is defined once by the shared Python mask resolver.
+#[derive(FromPyObject)]
+struct DeviceNames {
+    sensor_names: Vec<String>,
+    reaction_wheel_names: Vec<String>,
+    magnetorquer_names: Vec<String>,
+    thruster_names: Vec<String>,
+}
+
 pub(super) fn build_control_loop_context(
     _py: Python<'_>,
     sampler: &mut SimulationSampler,
@@ -1044,10 +1082,12 @@ pub(super) fn build_control_loop_context(
         .import("GenADCS.backends.shared.device_masks")?
         .getattr("DeviceMaskResolver")?
         .call1((adcs,))?;
-    let sensor_names: Vec<String> = masks.getattr("sensor_names")?.extract()?;
-    let rw_names: Vec<String> = masks.getattr("reaction_wheel_names")?.extract()?;
-    let mtq_names: Vec<String> = masks.getattr("magnetorquer_names")?.extract()?;
-    let thruster_names: Vec<String> = masks.getattr("thruster_names")?.extract()?;
+    let DeviceNames {
+        sensor_names,
+        reaction_wheel_names: rw_names,
+        magnetorquer_names: mtq_names,
+        thruster_names,
+    } = masks.extract()?;
     let sensor_name_refs: Vec<&str> = sensor_names.iter().map(String::as_str).collect();
     let rw_name_refs: Vec<&str> = rw_names.iter().map(String::as_str).collect();
     let mtq_name_refs: Vec<&str> = mtq_names.iter().map(String::as_str).collect();

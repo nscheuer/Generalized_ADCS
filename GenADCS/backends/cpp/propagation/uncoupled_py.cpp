@@ -1135,16 +1135,16 @@ void bind_uncoupled(py::module_ &module) {
   module.def("set_interrupted", &omni::propagation::set_interrupted,
              py::arg("value"),
              "Set the stop flag checked by the native integration loops.");
-  module.def("simulate_uncoupled",
-      [check_interrupted](const Eigen::VectorXd &initial, double mu, double initial_julian_date,
-         double dt, double tf, int record_every, py::object runtime,
-         py::object adcs, std::uint64_t seed, std::set<std::string> fields,
-         const std::string &attitude_mode,
-         bool progress, std::size_t chunk_steps, py::object obc,
-         bool ignore_thruster_force, py::object sgp4_tle, double sgp4_residual_s,
-         py::object model_runtime, py::object model_adcs,
-         py::object estimator_models) {
-        if (chunk_steps == 0)
+  module.def(
+      "simulate_uncoupled",
+      [check_interrupted](
+          const Eigen::VectorXd &initial, double mu, double initial_julian_date, double dt,
+          double tf, int record_every, py::object runtime, py::object adcs, std::uint64_t seed,
+          std::set<std::string> fields, const std::string &attitude_mode, bool progress,
+          std::size_t progress_chunk_steps, py::object obc, bool ignore_thruster_force,
+          py::object sgp4_tle, double sgp4_residual_s, py::object model_runtime,
+          py::object model_adcs, py::object estimator_models) {
+        if (progress_chunk_steps == 0)
           throw py::value_error("progress_chunk_steps must be positive");
         std::optional<omni::propagation::Sgp4Record> sgp4;
         if (!sgp4_tle.is_none()) {
@@ -1172,7 +1172,7 @@ void bind_uncoupled(py::module_ &module) {
         return omni::propagation::simulate_uncoupled(initial, mu, initial_julian_date,
             dt, tf, record_every, native_runtime, std::move(sensors), estimator,
             sensor_every, seed, std::move(fields), attitude_mode,
-            progress, chunk_steps, &ctrl_ctx, ignore_thruster_force,
+            progress, progress_chunk_steps, &ctrl_ctx, ignore_thruster_force,
             sgp4 ? &*sgp4 : nullptr, orbit_estimator, use_estimated_orbit,
             check_interrupted, sgp4_residual_s);
       }, py::arg("initial"), py::arg("mu"), py::arg("initial_julian_date"),
@@ -1185,15 +1185,16 @@ void bind_uncoupled(py::module_ &module) {
       py::arg("model_runtime") = py::none(), py::arg("model_adcs") = py::none(),
       py::arg("estimator_models") = py::none(),
       "Run separate orbit and attitude propagation from UTC Julian date for tf seconds.");
-  module.def("simulate_coupled",
-      [check_interrupted](const Eigen::VectorXd &initial, double initial_julian_date,
-         double dt, double tf, int record_every, py::object runtime,
-         py::object adcs, std::uint64_t seed, std::set<std::string> fields,
-         bool adaptive, double rtol, Eigen::VectorXd atol, double max_step, double min_step,
-         bool progress, std::size_t chunk_steps, py::object obc,
-         py::object model_runtime, py::object model_adcs,
-         py::object estimator_models) {
-        if (chunk_steps == 0)
+  module.def(
+      "simulate_coupled",
+      [check_interrupted](const Eigen::VectorXd &initial, double initial_julian_date, double dt,
+                          double tf, int record_every, py::object runtime, py::object adcs,
+                          std::uint64_t seed, std::set<std::string> fields, bool adaptive,
+                          double rtol, Eigen::VectorXd atol, double max_step, double min_step,
+                          bool progress, std::size_t progress_chunk_steps, py::object obc,
+                          py::object model_runtime, py::object model_adcs,
+                          py::object estimator_models) {
+        if (progress_chunk_steps == 0)
           throw py::value_error("progress_chunk_steps must be positive");
         auto native_runtime = omni::propagation::runtime_from_python(runtime);
         set_wheel_sensors(runtime, native_runtime);
@@ -1215,28 +1216,28 @@ void bind_uncoupled(py::module_ &module) {
                                      : adcs.attr("N").cast<int>();
         const auto [orbit_estimator, use_estimated_orbit] = orbit_option(adcs);
         py::gil_scoped_release release;
-        return omni::propagation::simulate_coupled(initial, initial_julian_date,
-            dt, tf, record_every, native_runtime, std::move(sensors), estimator,
-            sensor_every, seed, std::move(fields), adaptive, rtol, atol, max_step, min_step, progress, chunk_steps, &ctrl_ctx,
-            orbit_estimator, use_estimated_orbit, check_interrupted);
-      }, py::arg("initial"), py::arg("initial_julian_date"),
-      py::arg("dt"), py::arg("tf"), py::arg("record_every"), py::arg("runtime"),
-      py::arg("adcs"), py::arg("seed"), py::arg("fields"),
-      py::arg("adaptive"), py::arg("rtol"), py::arg("atol"),
-      py::arg("max_step"), py::arg("min_step"),
-      py::arg("progress") = false, py::arg("progress_chunk_steps") = 500,
+        return omni::propagation::simulate_coupled(
+            initial, initial_julian_date, dt, tf, record_every, native_runtime, std::move(sensors),
+            estimator, sensor_every, seed, std::move(fields), adaptive, rtol, atol, max_step,
+            min_step, progress, progress_chunk_steps, &ctrl_ctx, orbit_estimator,
+            use_estimated_orbit, check_interrupted);
+      },
+      py::arg("initial"), py::arg("initial_julian_date"), py::arg("dt"), py::arg("tf"),
+      py::arg("record_every"), py::arg("runtime"), py::arg("adcs"), py::arg("seed"),
+      py::arg("fields"), py::arg("adaptive"), py::arg("rtol"), py::arg("atol"), py::arg("max_step"),
+      py::arg("min_step"), py::arg("progress") = false, py::arg("progress_chunk_steps") = 500,
       py::arg("obc") = py::none(), py::arg("model_runtime") = py::none(),
       py::arg("model_adcs") = py::none(),
       py::arg("estimator_models") = py::none(),
       "Run coupled orbit and attitude propagation from UTC Julian date for tf seconds.");
-  module.def("simulate_constellation_coupled",
-      // The native constellation loop calls initial_julian_date its UTC epoch.
-      [check_interrupted](std::vector<Eigen::VectorXd> initials, double epoch, double dt, double tf,
-                          int record_every, py::list runtimes, py::list adcss,
+  module.def(
+      "simulate_constellation_coupled",
+      [check_interrupted](std::vector<Eigen::VectorXd> initials, double initial_julian_date,
+                          double dt, double tf, int record_every, py::list runtimes, py::list adcss,
                           std::vector<std::uint64_t> seeds, std::set<std::string> fields,
-                          bool progress, std::size_t chunk_steps, py::list obcs,
+                          bool progress, std::size_t progress_chunk_steps, py::list obcs,
                           py::list model_runtimes, py::list model_adcss, std::size_t threads) {
-        if (chunk_steps == 0)
+        if (progress_chunk_steps == 0)
           throw py::value_error("progress_chunk_steps must be positive");
         const std::size_t n_sats = initials.size();
         if ((model_runtimes.size() != 0 && model_runtimes.size() != n_sats) ||
@@ -1291,21 +1292,21 @@ void bind_uncoupled(py::module_ &module) {
         }
         py::gil_scoped_release release;
         return omni::propagation::simulate_constellation_coupled(
-            members, epoch, dt, tf, record_every, std::move(fields), progress, chunk_steps,
-            check_interrupted, threads);
+            members, initial_julian_date, dt, tf, record_every, std::move(fields), progress,
+            progress_chunk_steps, check_interrupted, threads);
       },
       py::arg("initials"), py::arg("initial_julian_date"), py::arg("dt"), py::arg("tf"),
       py::arg("record_every"), py::arg("runtimes"), py::arg("adcss"), py::arg("seeds"),
-      py::arg("fields"), "Propagate multiple coupled states from the UTC epoch for tf seconds.",
-      py::arg("progress") = false, py::arg("progress_chunk_steps") = 500,
+      py::arg("fields"), py::arg("progress") = false, py::arg("progress_chunk_steps") = 500,
       py::arg("obcs") = py::list(), py::arg("model_runtimes") = py::list(),
-      py::arg("model_adcss") = py::list(), py::arg("threads") = 1);
+      py::arg("model_adcss") = py::list(), py::arg("threads") = 1,
+      "Propagate coupled states from initial_julian_date (UTC) for tf seconds at dt-second steps.");
   module.def(
       "integrate_separate_reference",
       [check_interrupted](const Eigen::VectorXd &initial, double mu, double initial_julian_date,
                           double dt, double tf, int record_every, const std::string &mode,
-                          bool progress, std::size_t chunk_steps) {
-        if (chunk_steps == 0)
+                          bool progress, std::size_t progress_chunk_steps) {
+        if (progress_chunk_steps == 0)
           throw py::value_error("progress_chunk_steps must be positive");
         std::size_t completed = 0;
         const auto started = std::chrono::steady_clock::now();
@@ -1313,7 +1314,7 @@ void bind_uncoupled(py::module_ &module) {
         if (progress)
           update = [&](std::size_t count) {
             completed += count;
-            if (completed % chunk_steps == 0 ||
+            if (completed % progress_chunk_steps == 0 ||
                 omni::propagation::time_reached(completed * dt, tf)) {
               const double seconds =
                   std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
@@ -1334,27 +1335,26 @@ void bind_uncoupled(py::module_ &module) {
       py::arg("tf"), py::arg("record_every"), py::arg("mode"), py::arg("progress") = false,
       py::arg("progress_chunk_steps") = 500,
       "Propagate orbit with a prescribed attitude for tf seconds from UTC Julian date.");
-  module.def("integrate_separate_rk4",
-             [check_interrupted](const Eigen::VectorXd &initial, double mu,
-                double initial_julian_date, double dt, double tf,
-                int record_every, py::object runtime, bool progress,
-                py::object progress_callback, std::size_t chunk_steps) {
-               if (chunk_steps == 0) throw py::value_error("progress_chunk_steps must be positive");
-               auto rt = omni::propagation::runtime_from_python(runtime);
-               auto result = omni::propagation::integrate_separate_rk4(
-                   initial, mu, initial_julian_date, dt, tf, record_every, rt,
-                   {}, nullptr, 1, nullptr, check_interrupted);
-               // Notify Python only after the native integration has completed.
-               if (progress && !progress_callback.is_none())
-                 progress_callback(omni::propagation::step_count(tf, dt));
-               return result;
-             }, py::arg("initial"), py::arg("mu"),
-             py::arg("initial_julian_date"), py::arg("dt"), py::arg("tf"),
-             py::arg("record_every"), py::arg("runtime"),
-             py::arg("progress") = false,
-             py::arg("progress_callback") = py::none(),
-             py::arg("progress_chunk_steps") = 500,
-             "Propagate orbit and RK4 attitude separately over tf seconds from UTC Julian date.");
+  module.def(
+      "integrate_separate_rk4",
+      [check_interrupted](const Eigen::VectorXd &initial, double mu, double initial_julian_date,
+                          double dt, double tf, int record_every, py::object runtime, bool progress,
+                          py::object progress_callback, std::size_t progress_chunk_steps) {
+        if (progress_chunk_steps == 0)
+          throw py::value_error("progress_chunk_steps must be positive");
+        auto rt = omni::propagation::runtime_from_python(runtime);
+        auto result = omni::propagation::integrate_separate_rk4(
+            initial, mu, initial_julian_date, dt, tf, record_every, rt, {}, nullptr, 1, nullptr,
+            check_interrupted);
+        // Notify Python only after the native integration has completed.
+        if (progress && !progress_callback.is_none())
+          progress_callback(omni::propagation::step_count(tf, dt));
+        return result;
+      },
+      py::arg("initial"), py::arg("mu"), py::arg("initial_julian_date"), py::arg("dt"),
+      py::arg("tf"), py::arg("record_every"), py::arg("runtime"), py::arg("progress") = false,
+      py::arg("progress_callback") = py::none(), py::arg("progress_chunk_steps") = 500,
+      "Propagate orbit and RK4 attitude separately over tf seconds from UTC Julian date.");
   module.def(
       "recorded_rows",
       [](const Eigen::VectorXd &times, double dt, int every) {
