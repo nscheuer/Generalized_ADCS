@@ -85,9 +85,10 @@ def matrix_exponential(matrix: np.ndarray) -> np.ndarray:
         + b[2] * a2
         + b[0] * identity
     )
-    # Numba types the solve result with layout 'A'. Make it contiguous so the
-    # squarings below multiply contiguous arrays (the same copy '@' would make).
-    result = np.ascontiguousarray(np.linalg.solve(v - u, v + u))
+    # Numba types the solve result with layout 'A'. Copy it into a C array so
+    # the squarings below multiply contiguous arrays (the copy '@' would make).
+    result = np.empty((n, n))
+    result[:, :] = np.linalg.solve(v - u, v + u)
     for _ in range(squarings):
         result = result @ result
     return result
