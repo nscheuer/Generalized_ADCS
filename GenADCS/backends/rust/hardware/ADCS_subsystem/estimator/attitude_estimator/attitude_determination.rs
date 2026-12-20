@@ -427,6 +427,12 @@ fn determination_observations(
             if off + 3 > readings.len() {
                 continue;
             }
+            // A clipped axis is no longer parallel to the field; like the
+            // gyro, test the raw reading before removing the bias.
+            let limit = config.scalars[i][0];
+            if limit > 0.0 && readings[off..off + 3].iter().any(|raw| raw.abs() >= limit) {
+                continue;
+            }
             let v = [
                 readings[off] - b[0],
                 readings[off + 1] - b[1],

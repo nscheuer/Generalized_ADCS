@@ -1,5 +1,6 @@
 #include "../../check.hpp"
 #include "hardware/ADCS_subsystem/estimator/attitude_estimator/attitude_determination.hpp"
+#include "hardware/ADCS_subsystem/runtime_codes.hpp"
 #include <Eigen/Geometry>
 #include <cmath>
 #include <limits>
@@ -165,6 +166,72 @@ int main() {
     step_determination(9, q, w, covariance, readings, {gyro, mag, css}, mag_ref,
                        sun_ref, Eigen::Vector3d::Zero(), weights);
     CHECK((q - q_prev).norm() < 1e-12);
+  }
+
+  // 6b. A magnetometer reading with an axis at its limit is not a direction
+  // (issue #1038). The raw reading is tested, before the bias is removed.
+  {
+    const Eigen::Vector4d q_true = Eigen::Vector4d(0.85, -0.25, 0.35, 0.3).normalized();
+    const Eigen::Matrix3d A_true = quat_to_dcm(q_true);
+    const Eigen::Vector3d mag_ref(0.3, -0.5, 0.8);
+    const Eigen::Vector3d sun_ref = (A_true.transpose() * Eigen::Vector3d(0, 0, 1)).normalized();
+    const Eigen::Vector3d mag_body = (A_true * mag_ref).normalized();
+    const double largest = mag_body.cwiseAbs().maxCoeff();
+    const Eigen::VectorXd weights = Eigen::VectorXd::Ones(8);
+    Sensor gyro;
+    gyro.code = 0;
+    gyro.offset = 0;
+    Sensor css;
+    css.code = 3;
+    css.normal = Eigen::Vector3d(0, 0, 1);
+    css.sensitivity = 1.0;
+    for (int kind : {omni::hardware::EST_QUEST, omni::hardware::EST_TRIAD}) {
+      // One magnetometer and the Sun: at its limit only the Sun is left, so
+      // there is no fix; just below it, and with no limit, the reading is used.
+      for (double limit : {0.0, largest * (1.0 + 1e-9), largest, 0.5 * largest}) {
+        Sensor mag;
+        mag.code = 1;
+        mag.offset = 3;
+        mag.saturation = limit;
+        css.offset = 6;
+        Eigen::VectorXd readings(7);
+        readings << 0.01, -0.02, 0.03, mag_body, 1.0;
+        if (limit > 0.0) {
+          readings.segment<3>(3) = mag_body.cwiseMax(-limit).cwiseMin(limit);
+        }
+        Eigen::Vector4d q(1, 0, 0, 0);
+        Eigen::Vector3d w = Eigen::Vector3d::Zero();
+        Eigen::MatrixXd covariance = Eigen::MatrixXd::Zero(6, 6);
+        step_determination(kind, q, w, covariance, readings, {gyro, mag, css}, mag_ref, sun_ref,
+                           Eigen::Vector3d::Zero(), weights);
+        const Eigen::Matrix3d p_att = covariance.topLeftCorner<3, 3>();
+        if (limit == 0.0 || limit > largest) {
+          CHECK(quat_error_rad(q, q_true) < 1e-7);
+          CHECK(p_att.allFinite());
+        } else {
+          CHECK((q - Eigen::Vector4d(1, 0, 0, 0)).norm() == 0.0);
+          CHECK(p_att.array().isNaN().all());
+        }
+      }
+      // A second, clipped magnetometer is skipped: the attitude comes from
+      // the unlimited one and the Sun alone, so it is exact.
+      Sensor mag;
+      mag.code = 1;
+      mag.offset = 3;
+      Sensor clipped = mag;
+      clipped.offset = 6;
+      clipped.saturation = 0.5 * largest;
+      css.offset = 9;
+      Eigen::VectorXd readings(10);
+      readings << 0.01, -0.02, 0.03, mag_body,
+          mag_body.cwiseMax(-clipped.saturation).cwiseMin(clipped.saturation), 1.0;
+      Eigen::Vector4d q(1, 0, 0, 0);
+      Eigen::Vector3d w = Eigen::Vector3d::Zero();
+      Eigen::MatrixXd covariance = Eigen::MatrixXd::Zero(6, 6);
+      step_determination(kind, q, w, covariance, readings, {gyro, mag, clipped, css}, mag_ref,
+                         sun_ref, Eigen::Vector3d::Zero(), weights);
+      CHECK(quat_error_rad(q, q_true) < 1e-7);
+    }
   }
 
   // 7. REQUEST: a magnetometer alone resolves the attitude once its inertial
