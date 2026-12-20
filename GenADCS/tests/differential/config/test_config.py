@@ -19,7 +19,7 @@ def test_dynamics_values_match_across_backends(config_backends: Any) -> None:
         for name, api in config_backends.items()
     }
     for name, config in configs.items():
-        assert (config.forces, config.torques) == (["drag"], ["magnetic"]), name
+        assert (config.forces, config.torques) == (("drag",), ("magnetic",)), name
 
 
 def test_simulation_derived_values_and_dependencies_match(config_backends: Any) -> None:

@@ -147,7 +147,7 @@ result = simulate(satellite, environment, dynamics, state, solver, backend="Pyth
 | --- | --- | --- |
 | Hardware | a `Satellite` plus a separate controller, estimator and orbit estimator passed to `simulate` | `Satellite(geometry=..., adcs=ADCSSubsystem(...), obc=...)`. Sensors, estimator, orbit estimator, controller and ADCS state machine live in `satellite.adcs`. |
 | Goals | one `Goal` or a `GoalList` | goals are bound to modes of an ADCS state machine, which an OBC state machine can command. See [Subsystems and state machines](../learning_genadcs/state_machines.md). |
-| Disturbances | `*_Disturbance` objects on the satellite | `DynamicsConfig(forces=[...], torques=[...])` of force and torque models. See [Forces and torques](../backends/dynamics/index.md). |
+| Disturbances | `*_Disturbance` objects on the satellite | `DynamicsConfig(forces=[...], torques=[...])` of force and torque models. `forces` and `torques` read back as tuples: assign a new list to add a model, since `append` raises. See [Forces and torques](../backends/dynamics/index.md). |
 | Time step and end time | `dt`, `tf` arguments | a `Solver` or `CoupledSolver` with a propagator that carries `dt`, and `tf`. See [Solvers](../backends/solver/index.md). |
 | State | `State` and `Orbital_State` (`os0`) | `State(attitude=AttitudeState(...), orbit=OrbitalState(...))` |
 | Backend | Python with SciPy `solve_ivp` | `backend="Python"`, `"C"` or `"Rust"`; the C++ and Rust backends need the local build. |

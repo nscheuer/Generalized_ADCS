@@ -42,23 +42,28 @@ impl DynamicsConfig {
         Self { inner, forces, torques }
     }
 
+    /// Force models as a read-only tuple; assign a new sequence to change them.
     #[getter]
     fn forces(&self, py: Python<'_>) -> PyObject {
-        self.forces.clone().into_py(py)
+        // A tuple, so an in-place append raises instead of changing a copy.
+        pyo3::types::PyTuple::new(py, &self.forces).into_py(py)
     }
 
     #[setter]
-    fn set_forces(&mut self, forces: Vec<PyObject>) {
+    fn set_forces(&mut self, py: Python<'_>, forces: Vec<PyObject>) {
+        self.inner.force_model_kinds = model_kinds(py, &forces).unwrap_or_default();
         self.forces = forces;
     }
 
+    /// Torque models as a read-only tuple; assign a new sequence to change them.
     #[getter]
     fn torques(&self, py: Python<'_>) -> PyObject {
-        self.torques.clone().into_py(py)
+        pyo3::types::PyTuple::new(py, &self.torques).into_py(py)
     }
 
     #[setter]
-    fn set_torques(&mut self, torques: Vec<PyObject>) {
+    fn set_torques(&mut self, py: Python<'_>, torques: Vec<PyObject>) {
+        self.inner.torque_model_kinds = model_kinds(py, &torques).unwrap_or_default();
         self.torques = torques;
     }
 }
