@@ -28,19 +28,25 @@ fn rejects_nonfinite_and_nonvector_values() {
 }
 
 #[test]
-fn getter_copies_and_setter_validates() {
+fn getter_is_read_only_and_setter_validates() {
     Python::with_gil(|py| {
         let source = vec![1.0].into_py(py);
         let mut state = InternalState::new(py, Some(source.as_ref(py))).unwrap();
-        state
+        let error = state
             .wheel_momentum(py)
             .unwrap()
             .as_ref(py)
             .set_item(0, 9.0)
-            .unwrap();
+            .unwrap_err();
+        assert!(error.is_instance_of::<pyo3::exceptions::PyValueError>(py));
         assert_eq!(state.wheel_momentum[0], 1.0);
         let bad = vec![f64::INFINITY].into_py(py);
         assert!(state.set_wheel_momentum(py, bad.as_ref(py)).is_err());
         assert_eq!(state.wheel_momentum[0], 1.0);
+        let replacement = vec![9.0].into_py(py);
+        state
+            .set_wheel_momentum(py, replacement.as_ref(py))
+            .unwrap();
+        assert_eq!(state.wheel_momentum, vec![9.0]);
     });
 }
