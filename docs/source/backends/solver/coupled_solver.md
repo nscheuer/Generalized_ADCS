@@ -22,6 +22,8 @@ $$
 
 where $\mu$ is the gravitational parameter, $\mathbf{a}_{\text{pert}}$ is the total perturbing acceleration, $\mathbf{J}$ is the spacecraft inertia tensor including the wheels, $\boldsymbol{\tau}_{\text{ext}}$ is the external disturbance torque, and $\mathbf{u}_{\text{other}}$ represents any non-wheel control torques (e.g., magnetorquers or thrusters). Wheel $w$ has spin axis $\hat{\mathbf{a}}_w$ and rotor inertia $I_w$, applies the torque $u_w$ to the body, and has momentum $h_w$ relative to the body. $\mathbf{J}_{\text{bus}} = \mathbf{J} - \sum_w I_w \hat{\mathbf{a}}_w \hat{\mathbf{a}}_w^T$ leaves out the rotors' inertia about their spin axes.
 
+With `CoupledRK4Propagator` the solver takes fixed RK4 steps of `dt` with no error control. See {ref}`RK4 step size <rk4-step-size>` for choosing `dt`.
+
 ## API Reference
 
 ::::{tab-set}

@@ -75,6 +75,9 @@ A body yawed by $+90^\circ$ about $+z$ therefore has $\mathbf{q} = [\cos 45^\cir
 .. cpp:function:: Eigen::Matrix<double, 3, 4> rotated_vector_quaternion_jacobian(const Eigen::Vector4d &q, const Eigen::Vector3d &vector)
 
    Compute the 3x4 Jacobian of a rotated vector with respect to the quaternion.
+   Exact only for a unit quaternion and a perturbation tangent to the unit
+   sphere (``dq . q = 0``). Project a general perturbation with
+   ``(I - q q^T)`` first.
 
 .. cpp:function:: Eigen::Vector3d quaternion_to_euler321(const Eigen::Vector4d &q)
 
@@ -106,6 +109,9 @@ A body yawed by $+90^\circ$ about $+z$ therefore has $\mathbf{q} = [\cos 45^\cir
 .. describe:: rotated_vector_quaternion_jacobian_native(q: [f64; 4], v: [f64; 3]) -> [[f64; 4]; 3]
 
    Compute the 3x4 Jacobian of a rotated vector with respect to the quaternion.
+   Exact only for a unit quaternion and a perturbation tangent to the unit
+   sphere (``dq . q = 0``). Project a general perturbation with
+   ``(I - q q^T)`` first.
 
 .. describe:: quaternion_to_euler321_native(q: [f64; 4]) -> [f64; 3]
 

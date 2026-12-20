@@ -93,6 +93,10 @@ def rotated_vector_quaternion_jacobian(
 ) -> np.ndarray:
     r"""Compute the 3x4 Jacobian of a rotated vector with respect to the quaternion.
 
+    Exact only for a unit quaternion and a perturbation tangent to the unit
+    sphere (``dq . q = 0``). Project a general perturbation with
+    ``(I - q q^T)`` first.
+
     :param q_b_from_i: Attitude quaternion ``[w, x, y, z]``.
     :type q_b_from_i: np.ndarray
     :param vector_i: 3D vector in the inertial frame.

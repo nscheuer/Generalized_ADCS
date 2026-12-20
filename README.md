@@ -79,6 +79,8 @@ the tools: they are the rounding of float64 arithmetic accumulated over
 22,708 steps, which all tools share. The RK4 truncation error of the scenario
 after one orbit is about 6 nm. The GenADCS 2.x position error in this run is about
 0.25 µm. The archived 0.22 mm figure used a different comparison epoch.
+GenADCS 2.x integrates attitude with SciPy's adaptive RK45 instead of
+fixed-step RK4, so its attitude error is not comparable with the other rows.
 
 ## What you can do with Generalized ADCS
 

@@ -1,6 +1,6 @@
 # Attitude State
 
-`AttitudeState` represents the rotational state of the spacecraft using a Hamilton unit quaternion and body-frame angular velocity:
+`AttitudeState` represents the rotational state of the spacecraft using a Hamilton unit quaternion and body-frame angular velocity. The quaternion is $\mathbf{q}_{\mathcal{B}\leftarrow\mathcal{I}}$, scalar first: it rotates inertial components into body axes. $\boldsymbol{\omega}$ is the body angular velocity relative to inertial space, in body axes:
 
 $$\mathbf{q} = \begin{bmatrix} q_w & q_x & q_y & q_z \end{bmatrix}^T, \quad \|\mathbf{q}\|_2 = 1$$
 
@@ -35,7 +35,7 @@ When queried as a normalized array, any nonzero finite quaternion is normalized 
 
    .. cpp:member:: Quaternion orientation
 
-      Attitude orientation as a Hamilton quaternion ``[w, x, y, z]``.
+      Attitude orientation as a Hamilton quaternion ``[w, x, y, z]`` rotating inertial components into body axes.
 
    .. cpp:member:: Vector3 rates
 
@@ -59,7 +59,7 @@ When queried as a normalized array, any nonzero finite quaternion is normalized 
 
    Spacecraft attitude state consisting of orientation quaternion and angular rates.
 
-   :field orientation: ``Quaternion`` — Attitude orientation as a Hamilton quaternion ``[w, x, y, z]``.
+   :field orientation: ``Quaternion`` — Attitude orientation as a Hamilton quaternion ``[w, x, y, z]`` rotating inertial components into body axes.
    :field rates: ``Vector3`` — Body angular velocity vector in rad/s.
 
 .. describe:: fn AttitudeState::new(orientation: Quaternion, rates: Vector3) -> Result<Self, &'static str>

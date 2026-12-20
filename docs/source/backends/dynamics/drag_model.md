@@ -207,6 +207,13 @@ dynamics = DynamicsConfig(forces=[SentmanDragForceModel(geometry, gas_temperatur
                           torques=[SentmanDragTorqueModel(geometry, gas_temperature=1000.0)])
 ```
 
+## Assumptions and limitations
+
+- Panels do not shade each other. Every panel facing the flow contributes its whole area, even if another part of the spacecraft blocks it.
+- Panels are one-sided flat plates. In the projected-area model a panel facing away from the flow ($c_k \le 0$) feels no force. Model a two-sided plate as two panels.
+- The projected-area force is along the relative flow only, with no lift or shear. The Sentman model below adds both.
+- The atmosphere co-rotates with the Earth. There are no winds.
+
 <!-- Python module pages: generated start -->
 
 ## Python modules

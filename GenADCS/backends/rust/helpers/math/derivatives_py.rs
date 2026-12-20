@@ -49,7 +49,9 @@ fn quaternion_normalization_jacobian(py: Python<'_>, quaternion: &PyAny) -> PyRe
     pyvec(py, result)
 }
 /// Return the 3 x 4 Jacobian of the rotated vector R(q) v with respect to the four components of
-/// the scalar-first quaternion q, for a 3-vector v in inertial coordinates.
+/// the scalar-first quaternion q, for a 3-vector v in inertial coordinates. Exact only for a unit
+/// q and a perturbation tangent to the unit sphere (dq . q = 0); project a general perturbation
+/// with (I - q q^T) first.
 #[pyfunction]
 fn rotated_vector_quaternion_jacobian(
     py: Python<'_>,

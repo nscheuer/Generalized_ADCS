@@ -45,6 +45,8 @@ pub fn quaternion_normalization_jacobian_native(
 }
 
 /// Compute the 3x4 Jacobian of a rotated vector with respect to the quaternion.
+/// Exact only for a unit quaternion and a perturbation tangent to the unit
+/// sphere (dq . q = 0). Project a general perturbation with (I - q q^T) first.
 pub fn rotated_vector_quaternion_jacobian_native(q: [f64; 4], v: [f64; 3]) -> [[f64; 4]; 3] {
     let u = [q[1], q[2], q[3]];
     let c = cross3(u, v);
