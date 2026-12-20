@@ -340,20 +340,27 @@ def test_replaced_noise_drives_plant_recording_and_replay(backend: str, tmp_path
     dt, inertia, seed = 0.5, 0.2, 7
     result = simulate(
         Satellite(SatelliteGeometry(10.0, inertia * np.eye(3), []), ADCSSubsystem(sensors=[], N=1)),
-        Environment(), dynamics,
-        State(AttitudeState(IDENTITY, np.zeros(3)),
-              OrbitalState.from_cartesian([R0, 0., 0.], [0., 7600., 0.], 2461000.5)),
-        _solver("coupled_rk4", dt, 1.0), backend=backend,
-        resultsformat=ResultsFormat(**FIELDS), seed=seed,
+        Environment(),
+        dynamics,
+        State(
+            AttitudeState(IDENTITY, np.zeros(3)),
+            OrbitalState.from_cartesian([R0, 0.0, 0.0], [0.0, 7600.0, 0.0], 2461000.5),
+        ),
+        _solver("coupled_rk4", dt, 1.0),
+        backend=backend,
+        resultsformat=ResultsFormat(**FIELDS),
+        seed=seed,
     )
     fields = result.satellites["sat_000"].fields
     # The leak acts through the centre of mass. Only the torque changes angular momentum.
     expected = _held_draws(seed, 4e-5, 2, STREAM + 1)
-    np.testing.assert_allclose(inertia * np.diff(fields["satellite_rate"], axis=0),
-                               dt * expected, rtol=0, atol=1e-18)
+    np.testing.assert_allclose(
+        inertia * np.diff(fields["satellite_rate"], axis=0), dt * expected, rtol=0, atol=1e-18
+    )
     np.testing.assert_allclose(fields["disturbance_torque"][:2], expected, rtol=0, atol=1e-18)
-    np.testing.assert_allclose(fields["body_fixed_force"][0], _held_draws(seed, 2e-5, 1)[0],
-                               rtol=0, atol=1e-18)
+    np.testing.assert_allclose(
+        fields["body_fixed_force"][0], _held_draws(seed, 2e-5, 1)[0], rtol=0, atol=1e-18
+    )
     path = tmp_path / "reassigned.h5"
     result.save(path)
     replay = SimulationResult.load(path).rerun().satellites["sat_000"].fields
