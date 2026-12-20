@@ -69,7 +69,7 @@ Once an attitude estimator has run, losing input history instead leaves
 the estimate unavailable until a reset with a usable prior or fresh
 attitude determination. The first-fix rule cannot clear a numerical fault.
 
-When a predictor requests drag or solar radiation pressure, `simulate()` and `simulate_constellation()` check its environment even if the plant omits the torque. Supply a built-in `NRLMSISE00` or `SMADAtmosphere` for drag and `DE421` for `"srp"`. Compiled predictors cannot call overridden methods on subclasses.
+When a predictor requests drag or solar radiation pressure, `simulate()` and `simulate_constellation()` check its environment even if the plant omits the torque. Supply a built-in `NRLMSISE00` or `SMADAtmosphere` for drag and `DE421` for `"srp"`. Compiled estimators cannot call overridden methods, so `simulate()` rejects a subclass of a built-in estimator; use `CustomEstimator` on the Python backend instead.
 
 The `"drag"` predictor uses the projected area of the satellite panels and the configured atmospheric density. It honors custom SMAD tables and the pinned or recorded indices of NRLMSISE-00. When only the estimator models drag and the simulation has no atmosphere, the predictor uses NRLMSISE-00 with F10.7 and F10.7A at 150 sfu and Ap at 4. The `"residual_dipole"` predictor uses the selected magnetic field (IGRF-14, CHAOS-8 or WMM2025) even without a magnetometer.
 
