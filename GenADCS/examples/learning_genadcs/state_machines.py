@@ -149,7 +149,7 @@ dt = 0.5
 solver = Solver(
     orbital=OrbitalSolver(KeplerianOrbitalPropagator(dt=dt)),
     attitude=AttitudeSolver(RK4AttitudePropagator(dt=dt)),
-    tf=3 * 5_677.0,
+    tf=17_040.0,  # about three 5677 s orbits, on the 10 s recording grid
 )
 result = simulate(
     satellite, environment, dynamics, initial, solver, backend=backend,

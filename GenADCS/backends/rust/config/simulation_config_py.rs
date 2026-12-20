@@ -1,10 +1,10 @@
 
 use crate::simulation_config::SimulationConfig as SimulationConfigCore;
 
-/// Top-level configuration of one simulation, holding the satellite, environment, initial state,
-/// propagator and solver.
+/// Stored configuration of one simulation, holding the satellite, environment, initial state,
+/// propagator and solver. simulate() does not take it.
 ///
-/// Create the configuration. backend is a stored label (Python, C, Rust or JAX); any other value
+/// Create the configuration. backend is a stored label (Python, C or Rust); any other value
 /// raises ValueError. The state is packed with state.to_record for the reaction wheel count of
 /// satellite.adcs, and state.orbit.julian_date is read as the initial Julian date (UTC).
 #[pyclass]

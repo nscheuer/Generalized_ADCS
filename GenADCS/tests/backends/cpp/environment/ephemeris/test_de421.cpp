@@ -46,7 +46,7 @@ int main() {
   bool out_of_range = false;
   try {
     (void)model.position_eci("sun", 1'000'000.0);
-  } catch (const std::out_of_range &) {
+  } catch (const std::invalid_argument &) {
     out_of_range = true;
   }
   CHECK(out_of_range);

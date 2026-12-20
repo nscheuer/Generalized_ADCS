@@ -4,11 +4,11 @@
 
 namespace omni::config {
 
-/// @brief Top-level simulation configuration specifying the execution backend.
+/// @brief Stored simulation configuration holding a backend label.
 class SimulationConfig {
 public:
   /// @brief Construct a SimulationConfig with the given backend name.
-  /// @param backend Stored label ("Python", "C", "Rust", or "JAX"). Only the first three run in simulate().
+  /// @param backend Stored label: "Python", "C" or "Rust".
   explicit SimulationConfig(std::string backend = "Python");
 
   /// @brief Get the configured backend name.

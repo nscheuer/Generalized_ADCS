@@ -91,11 +91,11 @@ fn defaults_preserve_dependencies_and_build_record_with_wheel_count() {
 #[test]
 fn all_supported_backends_are_accepted_and_invalid_backend_rejected_before_state_use() {
     Python::with_gil(|py| {
-        for backend in ["Python", "C", "Rust", "JAX"] {
+        for backend in ["Python", "C", "Rust"] {
             let values = dependencies(py, 0, 2451545.0);
             assert_eq!(construct(py, &values, backend).unwrap().backend(), backend);
         }
-        for backend in ["", "python", "CUDA"] {
+        for backend in ["", "python", "CUDA", "JAX"] {
             let values = dependencies(py, 0, 2451545.0);
             let error = match construct(py, &values, backend) {
                 Ok(_) => panic!("unsupported backend unexpectedly accepted"),

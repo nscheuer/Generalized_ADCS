@@ -10,6 +10,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+# Some runs here end between recorded rows. The tf-grid warning itself is
+# tested in tests/conformance/propagation/test_tf_record_grid_warning.py.
+pytestmark = pytest.mark.filterwarnings("ignore:Solver tf = .* recording interval:UserWarning")
+
 _ROW_SELECTION = {
     "python": "GenADCS.backends.python.simulate",
     "cpp": "GenADCS.backends.cpp.propagation._separate",

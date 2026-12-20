@@ -17,7 +17,7 @@ int main() {
   bool out_of_range = false;
   try {
     (void)core.field(p, 2378496.5);
-  } catch (const std::out_of_range &) {
+  } catch (const std::invalid_argument &) {
     out_of_range = true;
   }
   CHECK(out_of_range);
