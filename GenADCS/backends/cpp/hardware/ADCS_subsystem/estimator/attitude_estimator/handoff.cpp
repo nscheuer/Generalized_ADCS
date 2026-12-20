@@ -195,14 +195,12 @@ T rebuild_augmented(const T &src, const AugmentedState &s,
              src.options.control_noise);
   } else {
     return T(s.quaternion, s.rate, s.covariance, src.acceleration_psd,
-             src.sensor_bias_psd_is_scalar, src.sensor_bias_psd_scalar,
-             src.sensor_bias_psd_vec, bias, src.estimate_inertia, inertia0,
-             src.inertia_psd, src.estimate_residual_dipole, dipole0,
-             src.residual_dipole_psd, src.estimate_external_torque, torque0,
-             src.external_torque_psd, src.inertia, src.alpha, src.beta,
-             src.kappa, src.record,
+             src.sensor_bias_psd_is_scalar, src.sensor_bias_psd_scalar, src.sensor_bias_psd_vec,
+             bias, src.estimate_inertia, inertia0, src.inertia_psd, src.estimate_residual_dipole,
+             dipole0, src.residual_dipole_psd, src.estimate_external_torque, torque0,
+             src.external_torque_psd, src.inertia, src.alpha, src.beta, src.kappa, src.record,
              src.options.propagation_name(), src.options.disturbance_torques,
-             src.options.control_noise);
+             src.options.control_noise, src.fine_sensor_underweighting);
   }
 }
 

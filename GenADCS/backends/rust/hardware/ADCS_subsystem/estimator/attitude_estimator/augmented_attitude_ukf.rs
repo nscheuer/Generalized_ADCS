@@ -16,7 +16,9 @@ use super::augmented_attitude_mekf::{
     AugmentedConfig, AugmentedEstimate, AugmentedMeta, AugmentedRuntimeState, PsdSpec,
 };
 use super::base::Mat3;
-use super::direction_correction::{direction_prediction_ungated_with_bias, fine_pole_weights};
+use super::direction_correction::{
+    direction_prediction_ungated, direction_prediction_ungated_with_bias, fine_pole_weights,
+};
 use super::innovation::innovation_solve;
 use math_native::{
     dot3, qconj as conjugate, quat_to_mat3 as dcm, quat_to_rotvec as quaternion_to_rotation_vector,
@@ -32,6 +34,9 @@ pub struct AugmentedAttitudeUKF {
     pub alpha: f64,
     pub beta: f64,
     pub kappa: f64,
+    /// Add the second-order covariance of the fine Sun/Earth angles, from the
+    /// attitude rows of the sigma points, to their noise. On by default.
+    pub fine_sensor_underweighting: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -40,6 +45,7 @@ pub struct AugmentedUkfRuntimeState {
     pub alpha: f64,
     pub beta: f64,
     pub kappa: f64,
+    pub fine_sensor_underweighting: bool,
 }
 
 impl AugmentedAttitudeUKF {
@@ -91,7 +97,14 @@ impl AugmentedAttitudeUKF {
             alpha,
             beta,
             kappa,
+            fine_sensor_underweighting: true,
         })
+    }
+
+    /// Same estimator with the fine-sensor underweighting switched on or off.
+    pub fn with_fine_sensor_underweighting(mut self, enabled: bool) -> Self {
+        self.fine_sensor_underweighting = enabled;
+        self
     }
 
     pub fn ukf_params(&self) -> [f64; 3] {
@@ -119,6 +132,7 @@ impl AugmentedAttitudeUKF {
             alpha: self.alpha,
             beta: self.beta,
             kappa: self.kappa,
+            fine_sensor_underweighting: self.fine_sensor_underweighting,
         })
     }
 }
@@ -989,6 +1003,73 @@ pub(crate) fn compute_measurement_sigma_points(
     }
 }
 
+/// Covariance of the fine-sensor angle curvature the sigma points miss: the
+/// `second_order_noise` term of the sequential UKF (see there), built from the
+/// attitude rows of the augmented sigma points. A fine-sensor bias adds to the
+/// angles, so the other rows add no curvature. `2 w_m[1]` is `1 / gamma^2`.
+/// Returns `None` if an angle is not finite.
+pub(crate) fn second_order_noise_augmented(
+    config: &SensorConfig,
+    index: usize,
+    q: [f64; 4],
+    dx_pts: &[f64],
+    n_total: usize,
+    w_m: &[f64],
+) -> Result<Option<[[f64; 2]; 2]>, &'static str> {
+    let (_, centre) = direction_prediction_ungated(config, index, q)?;
+    let n = (dx_pts.len() / n_total - 1) / 2;
+    let row = |k: usize| {
+        let start = (1 + k) * n_total;
+        [dx_pts[start], dx_pts[start + 1], dx_pts[start + 2]]
+    };
+    let mut extra = [[0.0; 2]; 2];
+    for a in 0..n {
+        let u = row(a);
+        if u == [0.0; 3] {
+            continue;
+        }
+        for b in (a + 1)..n {
+            let v = row(b);
+            if v == [0.0; 3] {
+                continue;
+            }
+            let mut diff = [0.0; 2];
+            for corner in 0..4 {
+                let su = if corner < 2 { 0.5 } else { -0.5 };
+                let sv = if corner % 2 == 0 { 0.5 } else { -0.5 };
+                let offset = [
+                    su * u[0] + sv * v[0],
+                    su * u[1] + sv * v[1],
+                    su * u[2] + sv * v[2],
+                ];
+                let (_, z) = direction_prediction_ungated(
+                    config,
+                    index,
+                    normalize(mul(rotation_to_q(offset), q)),
+                )?;
+                for j in 0..2 {
+                    diff[j] += 4.0 * su * sv * wrap_angle(z[j] - centre[j]);
+                }
+            }
+            for value in &mut diff {
+                *value *= 2.0 * w_m[1];
+            }
+            for j in 0..2 {
+                for k in 0..2 {
+                    extra[j][k] += diff[j] * diff[k];
+                }
+            }
+        }
+    }
+    Ok(extra
+        .iter()
+        .flatten()
+        .all(|x| x.is_finite())
+        .then_some(extra))
+}
+
+/// One step of the augmented UKF with the fine-sensor underweighting off.
+/// [`step_augmented_ukf_with_underweighting`] takes the switch.
 pub fn step_augmented_ukf(
     q: [f64; 4],
     w: [f64; 3],
@@ -1011,9 +1092,75 @@ pub fn step_augmented_ukf(
     kappa: f64,
 ) -> Result<AugmentedEstimate, &'static str> {
     step_impl(
-        q, w, aug_state, p, n_total, acceleration_psd, aug_psd, aug_meta, sensor_bias_map,
-        nominal_inertia, applied_torque, wheel_momentum, mag_field_i, dt, readings, sensor_config,
-        alpha, beta, kappa, None,
+        q,
+        w,
+        aug_state,
+        p,
+        n_total,
+        acceleration_psd,
+        aug_psd,
+        aug_meta,
+        sensor_bias_map,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+        dt,
+        readings,
+        sensor_config,
+        alpha,
+        beta,
+        kappa,
+        false,
+        None,
+    )
+}
+
+/// [`step_augmented_ukf`] with the fine-sensor underweighting switched on or off.
+pub fn step_augmented_ukf_with_underweighting(
+    q: [f64; 4],
+    w: [f64; 3],
+    aug_state: &[f64],
+    p: &[f64],
+    n_total: usize,
+    acceleration_psd: Mat3,
+    aug_psd: &[f64],
+    aug_meta: &AugmentedMeta,
+    sensor_bias_map: &[[isize; 2]],
+    nominal_inertia: Mat3,
+    applied_torque: [f64; 3],
+    wheel_momentum: [f64; 3],
+    mag_field_i: [f64; 3],
+    dt: f64,
+    readings: &[f64],
+    sensor_config: &SensorConfig,
+    alpha: f64,
+    beta: f64,
+    kappa: f64,
+    fine_sensor_underweighting: bool,
+) -> Result<AugmentedEstimate, &'static str> {
+    step_impl(
+        q,
+        w,
+        aug_state,
+        p,
+        n_total,
+        acceleration_psd,
+        aug_psd,
+        aug_meta,
+        sensor_bias_map,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+        dt,
+        readings,
+        sensor_config,
+        alpha,
+        beta,
+        kappa,
+        fine_sensor_underweighting,
+        None,
     )
 }
 
@@ -1039,6 +1186,7 @@ fn step_impl(
     alpha: f64,
     beta: f64,
     kappa: f64,
+    underweighting: bool,
     mut diagnostics: Option<&mut [f64]>,
 ) -> Result<AugmentedEstimate, &'static str> {
     let (mut q, mut w, mut aug_state, mut p) = predict_augmented_ukf(
@@ -1144,6 +1292,19 @@ fn step_impl(
         if meas_width == 2 {
             r_cov[0] += extra[0];
             r_cov[3] += extra[1];
+            if underweighting {
+                let Some(second) =
+                    second_order_noise_augmented(sensor_config, i, q, &dx_pts, n_total, &pts.w_m)?
+                else {
+                    // As the sequential filters: skipped, not counted.
+                    continue;
+                };
+                for j in 0..2 {
+                    for k in 0..2 {
+                        r_cov[j * 2 + k] += second[j][k];
+                    }
+                }
+            }
         }
 
         if let Ok(corr) = correct_unscented_augmented(
@@ -1217,6 +1378,7 @@ pub fn step_diagnostics(
         state.alpha,
         state.beta,
         state.kappa,
+        state.fine_sensor_underweighting,
         Some(&mut out),
     )?;
     state.base.quaternion = qn;

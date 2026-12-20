@@ -426,188 +426,188 @@ pub(super) fn estimate_state_from_py(
     inertia_py: &PyAny,
 ) -> PyResult<Option<EstimateState>> {
     Ok(match e.get_type().name()? {
-            "AttitudeQUEST" | "AttitudeTRIAD" => {
-                let name = e.get_type().name()?;
-                if name == "AttitudeQUEST" {
-                    let weights = optional_f64_vec(py, e, "weights")?;
-                    if let Some(ref w) = weights {
-                        if w.len() != sensor_count {
-                            return Err(PyValueError::new_err(format!(
-                                "AttitudeQUEST weights in a simulation need one weight per ADCS sensor ({}), got {}",
-                                sensor_count,
-                                w.len()
-                            )));
-                        }
-                    }
-                    Some(EstimateState::Quest(
-                        super::attitude_determination::AttitudeQUEST::new(weights, Vec::new())
-                            .map_err(PyValueError::new_err)?,
-                    ))
-                } else {
-                    Some(EstimateState::Triad(
-                        super::base::AttitudeEstimator::new(
-                            [1.0, 0.0, 0.0, 0.0],
-                            [0.0; 3],
-                            [[0.0; 6]; 6],
-                            [[0.0; 3]; 3],
-                            Vec::new(),
-                        )
-                        .map_err(PyValueError::new_err)?,
-                    ))
-                }
-            }
-            "AttitudeREQUEST" => {
+        "AttitudeQUEST" | "AttitudeTRIAD" => {
+            let name = e.get_type().name()?;
+            if name == "AttitudeQUEST" {
                 let weights = optional_f64_vec(py, e, "weights")?;
                 if let Some(ref w) = weights {
                     if w.len() != sensor_count {
                         return Err(PyValueError::new_err(format!(
+                                "AttitudeQUEST weights in a simulation need one weight per ADCS sensor ({}), got {}",
+                                sensor_count,
+                                w.len()
+                            )));
+                    }
+                }
+                Some(EstimateState::Quest(
+                    super::attitude_determination::AttitudeQUEST::new(weights, Vec::new())
+                        .map_err(PyValueError::new_err)?,
+                ))
+            } else {
+                Some(EstimateState::Triad(
+                    super::base::AttitudeEstimator::new(
+                        [1.0, 0.0, 0.0, 0.0],
+                        [0.0; 3],
+                        [[0.0; 6]; 6],
+                        [[0.0; 3]; 3],
+                        Vec::new(),
+                    )
+                    .map_err(PyValueError::new_err)?,
+                ))
+            }
+        }
+        "AttitudeREQUEST" => {
+            let weights = optional_f64_vec(py, e, "weights")?;
+            if let Some(ref w) = weights {
+                if w.len() != sensor_count {
+                    return Err(PyValueError::new_err(format!(
                             "AttitudeREQUEST weights in a simulation need one weight per ADCS sensor ({}), got {}",
                             sensor_count,
                             w.len()
                         )));
-                    }
                 }
-                let rho: f64 = e.getattr("rho")?.extract()?;
-                Some(EstimateState::Request(
-                    super::attitude_determination::AttitudeREQUEST::new(rho, weights, Vec::new())
-                        .map_err(PyValueError::new_err)?,
-                ))
             }
-            "AttitudeMEKF" => {
-                let p = array::<36>(py, e, "covariance")?;
-                let a = array::<9>(py, e, "acceleration_psd")?;
-                Some(EstimateState::Mekf(
-                    super::base::AttitudeEstimator::new(
-                        array(py, e, "quaternion")?,
-                        array(py, e, "rate")?,
-                        std::array::from_fn(|i| std::array::from_fn(|j| p[6 * i + j])),
-                        std::array::from_fn(|i| std::array::from_fn(|j| a[3 * i + j])),
-                        Vec::new(),
-                    )
+            let rho: f64 = e.getattr("rho")?.extract()?;
+            Some(EstimateState::Request(
+                super::attitude_determination::AttitudeREQUEST::new(rho, weights, Vec::new())
                     .map_err(PyValueError::new_err)?,
-                ))
-            }
-            "AttitudeEKF" => {
-                let p = array::<49>(py, e, "covariance")?;
-                let a = array::<9>(py, e, "acceleration_psd")?;
-                Some(EstimateState::Ekf(
-                    super::attitude_ekf::AttitudeEKF::new(
-                        array(py, e, "quaternion")?,
-                        array(py, e, "rate")?,
-                        std::array::from_fn(|i| std::array::from_fn(|j| p[7 * i + j])),
-                        std::array::from_fn(|i| std::array::from_fn(|j| a[3 * i + j])),
-                        Vec::new(),
-                    )
-                    .map_err(PyValueError::new_err)?,
-                ))
-            }
-            "AttitudeSequentialUKF" => {
-                let p = array::<36>(py, e, "covariance")?;
-                let a = array::<9>(py, e, "acceleration_psd")?;
-                let base = super::base::AttitudeEstimator::new(
+            ))
+        }
+        "AttitudeMEKF" => {
+            let p = array::<36>(py, e, "covariance")?;
+            let a = array::<9>(py, e, "acceleration_psd")?;
+            Some(EstimateState::Mekf(
+                super::base::AttitudeEstimator::new(
                     array(py, e, "quaternion")?,
                     array(py, e, "rate")?,
                     std::array::from_fn(|i| std::array::from_fn(|j| p[6 * i + j])),
                     std::array::from_fn(|i| std::array::from_fn(|j| a[3 * i + j])),
                     Vec::new(),
                 )
-                .map_err(PyValueError::new_err)?;
-                Some(EstimateState::Ukf(
-                    super::attitude_sequential_ukf::AttitudeSequentialUKF::new(
-                        base,
-                        e.getattr("alpha")?.extract()?,
-                        e.getattr("beta")?.extract()?,
-                        e.getattr("kappa")?.extract()?,
-                    )
-                    .map_err(PyValueError::new_err)?
-                    .with_fine_sensor_underweighting(e.getattr("fine_sensor_underweighting")?.extract()?)
-                    .with_fine_sensor_no_reading_update(
-                        e.getattr("fine_sensor_no_reading_update")?.extract()?,
-                    ),
-                ))
-            }
-            "AttitudeBatchedUKF" => {
-                let p = array::<36>(py, e, "covariance")?;
-                let a = array::<9>(py, e, "acceleration_psd")?;
-                let base = super::base::AttitudeEstimator::new(
+                .map_err(PyValueError::new_err)?,
+            ))
+        }
+        "AttitudeEKF" => {
+            let p = array::<49>(py, e, "covariance")?;
+            let a = array::<9>(py, e, "acceleration_psd")?;
+            Some(EstimateState::Ekf(
+                super::attitude_ekf::AttitudeEKF::new(
                     array(py, e, "quaternion")?,
                     array(py, e, "rate")?,
-                    std::array::from_fn(|i| std::array::from_fn(|j| p[6 * i + j])),
+                    std::array::from_fn(|i| std::array::from_fn(|j| p[7 * i + j])),
                     std::array::from_fn(|i| std::array::from_fn(|j| a[3 * i + j])),
                     Vec::new(),
                 )
-                .map_err(PyValueError::new_err)?;
-                Some(EstimateState::BatchedUkf(
-                    super::attitude_batched_ukf::AttitudeBatchedUKF::new(
-                        base,
-                        e.getattr("alpha")?.extract()?,
-                        e.getattr("beta")?.extract()?,
-                        e.getattr("kappa")?.extract()?,
-                    )
-                    .map_err(PyValueError::new_err)?,
-                ))
-            }
-            "AttitudeSequentialSRUKF" => {
-                let p = array::<36>(py, e, "covariance")?;
-                let a = array::<9>(py, e, "acceleration_psd")?;
-                let base = super::base::AttitudeEstimator::new(
-                    array(py, e, "quaternion")?,
-                    array(py, e, "rate")?,
-                    std::array::from_fn(|i| std::array::from_fn(|j| p[6 * i + j])),
-                    std::array::from_fn(|i| std::array::from_fn(|j| a[3 * i + j])),
-                    Vec::new(),
+                .map_err(PyValueError::new_err)?,
+            ))
+        }
+        "AttitudeSequentialUKF" => {
+            let p = array::<36>(py, e, "covariance")?;
+            let a = array::<9>(py, e, "acceleration_psd")?;
+            let base = super::base::AttitudeEstimator::new(
+                array(py, e, "quaternion")?,
+                array(py, e, "rate")?,
+                std::array::from_fn(|i| std::array::from_fn(|j| p[6 * i + j])),
+                std::array::from_fn(|i| std::array::from_fn(|j| a[3 * i + j])),
+                Vec::new(),
+            )
+            .map_err(PyValueError::new_err)?;
+            Some(EstimateState::Ukf(
+                super::attitude_sequential_ukf::AttitudeSequentialUKF::new(
+                    base,
+                    e.getattr("alpha")?.extract()?,
+                    e.getattr("beta")?.extract()?,
+                    e.getattr("kappa")?.extract()?,
                 )
-                .map_err(PyValueError::new_err)?;
-                Some(EstimateState::Srukf(
-                    super::attitude_sequential_srukf::AttitudeSequentialSRUKF::new(
-                        base,
-                        e.getattr("alpha")?.extract()?,
-                        e.getattr("beta")?.extract()?,
-                        e.getattr("kappa")?.extract()?,
-                    )
-                    .map_err(PyValueError::new_err)?
-                    .with_fine_sensor_underweighting(e.getattr("fine_sensor_underweighting")?.extract()?)
-                    .with_fine_sensor_no_reading_update(
-                        e.getattr("fine_sensor_no_reading_update")?.extract()?,
-                    ),
-                ))
-            }
-            "AugmentedAttitudeMEKF" => Some(EstimateState::AugmentedMekf(
-                extract_augmented_runtime_state(py, e, sensors, inertia_py)?,
-            )),
-            "AugmentedAttitudeUKF" => {
-                let base = extract_augmented_runtime_state(
-                    py,
-                    e,
-                    sensors,
-                    inertia_py,
-                )?;
-                Some(EstimateState::AugmentedUkf(
-                    super::augmented_attitude_ukf::AugmentedUkfRuntimeState {
-                        base,
-                        alpha: e.getattr("alpha")?.extract()?,
-                        beta: e.getattr("beta")?.extract()?,
-                        kappa: e.getattr("kappa")?.extract()?,
-                    },
-                ))
-            }
-            "AugmentedAttitudeSRUKF" => {
-                let base = extract_augmented_runtime_state(
-                    py,
-                    e,
-                    sensors,
-                    inertia_py,
-                )?;
-                Some(EstimateState::AugmentedSrukf(
-                    super::augmented_attitude_srukf::AugmentedSrukfRuntimeState {
-                        base,
-                        alpha: e.getattr("alpha")?.extract()?,
-                        beta: e.getattr("beta")?.extract()?,
-                        kappa: e.getattr("kappa")?.extract()?,
-                    },
-                ))
-            }
-            _ => return Err(PyValueError::new_err("unsupported Rust estimator")),
+                .map_err(PyValueError::new_err)?
+                .with_fine_sensor_underweighting(
+                    e.getattr("fine_sensor_underweighting")?.extract()?,
+                )
+                .with_fine_sensor_no_reading_update(
+                    e.getattr("fine_sensor_no_reading_update")?.extract()?,
+                ),
+            ))
+        }
+        "AttitudeBatchedUKF" => {
+            let p = array::<36>(py, e, "covariance")?;
+            let a = array::<9>(py, e, "acceleration_psd")?;
+            let base = super::base::AttitudeEstimator::new(
+                array(py, e, "quaternion")?,
+                array(py, e, "rate")?,
+                std::array::from_fn(|i| std::array::from_fn(|j| p[6 * i + j])),
+                std::array::from_fn(|i| std::array::from_fn(|j| a[3 * i + j])),
+                Vec::new(),
+            )
+            .map_err(PyValueError::new_err)?;
+            Some(EstimateState::BatchedUkf(
+                super::attitude_batched_ukf::AttitudeBatchedUKF::new(
+                    base,
+                    e.getattr("alpha")?.extract()?,
+                    e.getattr("beta")?.extract()?,
+                    e.getattr("kappa")?.extract()?,
+                )
+                .map_err(PyValueError::new_err)?,
+            ))
+        }
+        "AttitudeSequentialSRUKF" => {
+            let p = array::<36>(py, e, "covariance")?;
+            let a = array::<9>(py, e, "acceleration_psd")?;
+            let base = super::base::AttitudeEstimator::new(
+                array(py, e, "quaternion")?,
+                array(py, e, "rate")?,
+                std::array::from_fn(|i| std::array::from_fn(|j| p[6 * i + j])),
+                std::array::from_fn(|i| std::array::from_fn(|j| a[3 * i + j])),
+                Vec::new(),
+            )
+            .map_err(PyValueError::new_err)?;
+            Some(EstimateState::Srukf(
+                super::attitude_sequential_srukf::AttitudeSequentialSRUKF::new(
+                    base,
+                    e.getattr("alpha")?.extract()?,
+                    e.getattr("beta")?.extract()?,
+                    e.getattr("kappa")?.extract()?,
+                )
+                .map_err(PyValueError::new_err)?
+                .with_fine_sensor_underweighting(
+                    e.getattr("fine_sensor_underweighting")?.extract()?,
+                )
+                .with_fine_sensor_no_reading_update(
+                    e.getattr("fine_sensor_no_reading_update")?.extract()?,
+                ),
+            ))
+        }
+        "AugmentedAttitudeMEKF" => Some(EstimateState::AugmentedMekf(
+            extract_augmented_runtime_state(py, e, sensors, inertia_py)?,
+        )),
+        "AugmentedAttitudeUKF" => {
+            let base = extract_augmented_runtime_state(py, e, sensors, inertia_py)?;
+            Some(EstimateState::AugmentedUkf(
+                super::augmented_attitude_ukf::AugmentedUkfRuntimeState {
+                    base,
+                    alpha: e.getattr("alpha")?.extract()?,
+                    beta: e.getattr("beta")?.extract()?,
+                    kappa: e.getattr("kappa")?.extract()?,
+                    fine_sensor_underweighting: e
+                        .getattr("fine_sensor_underweighting")?
+                        .extract()?,
+                },
+            ))
+        }
+        "AugmentedAttitudeSRUKF" => {
+            let base = extract_augmented_runtime_state(py, e, sensors, inertia_py)?;
+            Some(EstimateState::AugmentedSrukf(
+                super::augmented_attitude_srukf::AugmentedSrukfRuntimeState {
+                    base,
+                    alpha: e.getattr("alpha")?.extract()?,
+                    beta: e.getattr("beta")?.extract()?,
+                    kappa: e.getattr("kappa")?.extract()?,
+                    fine_sensor_underweighting: e
+                        .getattr("fine_sensor_underweighting")?
+                        .extract()?,
+                },
+            ))
+        }
+        _ => return Err(PyValueError::new_err("unsupported Rust estimator")),
     })
 }
 

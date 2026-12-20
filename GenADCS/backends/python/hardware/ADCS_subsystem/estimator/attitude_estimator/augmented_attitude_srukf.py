@@ -36,6 +36,7 @@ from .attitude_sequential_ukf import (
     _cholesky_psd,
     _fine_deviations,
     _record_measurement_diagnostics,
+    _second_order_noise,  # pyright: ignore[reportPrivateUsage] -- shared with the sequential filters.
     _ukf_scale,
 )
 from . import augmented_process
@@ -70,7 +71,8 @@ class AugmentedAttitudeSRUKF(_AugmentedUKFBase):
 
     As in ``AugmentedAttitudeUKF``, a fine Sun or Earth sensor reading is
     fused whenever it is finite; sigma points are not tested against the
-    sensor's field of view.
+    sensor's field of view, and ``fine_sensor_underweighting`` (on by
+    default) adds the second-order covariance of the angles to the noise.
 
     Args:
         alpha: Spread of the sigma points in the scaled unscented
@@ -88,6 +90,9 @@ class AugmentedAttitudeSRUKF(_AugmentedUKFBase):
             ``n > 9`` the default makes the centre covariance weight
             negative; the square-root filter then applies the centre point
             as a Cholesky downdate.
+        fine_sensor_underweighting: Add the second-order covariance to the
+            noise of fine Sun/Earth updates, as in ``AugmentedAttitudeUKF``.
+            Default True.
     """
 
 
@@ -273,10 +278,12 @@ def step_augmented_srukf(
     alpha: float = 1.0,
     beta: float = 2.0,
     kappa: float | None = None,
+    fine_sensor_underweighting: bool = True,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Predict and consume valid attitude sensor readings in square-root form for AugmentedAttitudeSRUKF.
 
     Active rows in ``sensor_bias_map`` must describe disjoint bias states.
+    ``fine_sensor_underweighting`` is the estimator option of that name.
     """
     _check_augmented_layout(aug_state, p, aug_psd, aug_meta)
     sensor_bias_map = _check_bias_map(sensor_bias_map, sensor_config[0], aug_meta[0])
@@ -299,6 +306,7 @@ def step_augmented_srukf(
         alpha,
         beta,
         kappa,
+        fine_sensor_underweighting,
         0,
         None,
         None,
@@ -361,6 +369,7 @@ def _step_augmented_srukf(
     alpha: float,
     beta: float,
     kappa: float | None,
+    underweighting: bool,
     flags: int,
     diagnostics: np.ndarray | None,
     skipped: np.ndarray | None,
@@ -494,6 +503,17 @@ def _step_augmented_srukf(
                 dz_pts, residual, extra = _fine_deviations(
                     z_pts, w_m, observed, q_pts, i, sensor_config, references
                 )
+                if underweighting:
+                    # A fine-sensor bias adds to the angles: only the
+                    # attitude rows of the sigma points bend them.
+                    centre = _ungated_direction_measurement(
+                        q, i, sensor_config, references, np.zeros(meas_width), False
+                    )
+                    extra += _second_order_noise(
+                        q, i, sensor_config, references, dx_pts, w_m, centre
+                    )
+                    if not np.all(np.isfinite(extra)):
+                        continue  # as the sequential filters: skipped, not counted
                 if extra[0, 0] > 0.0 or extra[1, 1] > 0.0:
                     s_r = _noise_sqrt_plus(s_r, extra)
             else:

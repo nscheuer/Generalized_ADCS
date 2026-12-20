@@ -374,12 +374,14 @@ fn augmented_filters_integrate_impulses_once_across_a_thruster_switch() {
             alpha: 1.,
             beta: 2.,
             kappa: -6.,
+            fine_sensor_underweighting: true,
         }),
         EstimateState::AugmentedSrukf(AugmentedSrukfRuntimeState {
             base,
             alpha: 1.,
             beta: 2.,
             kappa: -6.,
+            fine_sensor_underweighting: true,
         }),
     ] {
         let mut sampler = SimulationSampler::with_process(

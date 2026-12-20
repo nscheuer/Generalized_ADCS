@@ -313,6 +313,9 @@ def _make_step(adcs_api: Any, filter_name: str, noiseless_fine: bool = False) ->
         sensors=config_sensors
     )
     assert aug_state.size == 0
+    # The reference is the plain update: switch the underweighting (on by
+    # default) off.
+    kwargs = {**kwargs, "fine_sensor_underweighting": False}
 
     def step_augmented(q: Any, w: Any, p: Any, dt: float, readings: Any) -> Any:
         q1, w1, _, p1 = kernel(

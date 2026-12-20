@@ -714,8 +714,9 @@ def _ukf_param_row(estimator: AttitudeEstimator | None) -> np.ndarray:
     The single source of truth for the compiled loops' UKF parameters: an
     ``AttitudeREQUEST`` holds ``[rho, 0, 0, 0, 0]`` (its memory follows the
     row in :func:`prepare_ukf_params`), the sequential filters append their
-    two fine-sensor switches, and every other entry carries the standard
-    ``[1.0, 2.0, 0.0]`` plus two zero slots. The table stores the row
+    two fine-sensor switches, the augmented UKF and SRUKF their
+    underweighting switch and a zero, and every other entry carries the
+    standard ``[1.0, 2.0, 0.0]`` plus two zero slots. The table stores the row
     unchanged (``np.vstack`` needs one width for all rows); the attached
     path trims it to what its loop reads.
     """
@@ -729,10 +730,12 @@ def _ukf_param_row(estimator: AttitudeEstimator | None) -> np.ndarray:
                 1.0 if estimator.fine_sensor_no_reading_update else 0.0,
             ],
         )
-    if isinstance(
-        estimator,
-        (AttitudeBatchedUKF, AugmentedAttitudeUKF, AugmentedAttitudeSRUKF),
-    ):
+    if isinstance(estimator, (AugmentedAttitudeUKF, AugmentedAttitudeSRUKF)):
+        return np.append(
+            estimator.ukf_params,
+            [1.0 if estimator.fine_sensor_underweighting else 0.0, 0.0],
+        )
+    if isinstance(estimator, AttitudeBatchedUKF):
         return np.append(estimator.ukf_params, [0.0, 0.0])
     return np.array([1.0, 2.0, 0.0, 0.0, 0.0], dtype=np.float64)
 
@@ -1257,8 +1260,9 @@ def prepare_ukf_params(estimator: AttitudeEstimator | None) -> np.ndarray:
     UKF and SRUKF keep their two fine-sensor switches: a fourth entry, 1.0
     when ``fine_sensor_underweighting`` is on and 0.0 when it is off, and a
     fifth, 1.0 when ``fine_sensor_no_reading_update`` is on and 0.0 when it
-    is off. The batched and augmented filters and the no-estimator default
-    keep ``[alpha, beta, kappa]``. An ``AttitudeREQUEST`` gets ``[rho, 0, 0,
+    is off. The augmented UKF and SRUKF keep ``[alpha, beta, kappa]`` and
+    their underweighting switch. The batched filter and the no-estimator
+    default keep ``[alpha, beta, kappa]``. An ``AttitudeREQUEST`` gets ``[rho, 0, 0,
     0]`` followed by its empty memory, which the loops without an estimator
     table update in place.
     """
@@ -1269,6 +1273,8 @@ def prepare_ukf_params(estimator: AttitudeEstimator | None) -> np.ndarray:
         return params
     if isinstance(estimator, (AttitudeSequentialUKF, AttitudeSequentialSRUKF)):
         return row
+    if isinstance(estimator, (AugmentedAttitudeUKF, AugmentedAttitudeSRUKF)):
+        return row[:4].copy()
     return row[:3].copy()
 
 
@@ -1644,6 +1650,7 @@ def update_augmented_estimator(
 ) -> None:
     if estimator_kind == EST_AUGMENTED_UKF or estimator_kind == EST_AUGMENTED_SRUKF:
         alpha, beta, kappa = _sigma_point_weights(ukf_params, 3.0 - covariance.shape[0])
+        underweighting = ukf_params is not None and ukf_params.size > 3 and ukf_params[3] != 0.0
         args = (
             q,
             w,
@@ -1663,6 +1670,7 @@ def update_augmented_estimator(
             alpha,
             beta,
             kappa,
+            underweighting,
             flags,
             diagnostics,
             skipped,

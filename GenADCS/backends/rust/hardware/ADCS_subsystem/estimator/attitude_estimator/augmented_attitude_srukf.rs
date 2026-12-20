@@ -8,8 +8,9 @@ use super::augmented_attitude_mekf::{
 };
 use super::augmented_attitude_ukf::{
     build_process_noise_augmented, cholesky_psd_dyn, compute_measurement_sigma_points,
-    propagate_sigma_points_augmented, sigma_points_from_factor_augmented,
-    state_deviations_augmented, validate_ukf_params_dyn, UnscentedCorrection,
+    propagate_sigma_points_augmented, second_order_noise_augmented,
+    sigma_points_from_factor_augmented, state_deviations_augmented, validate_ukf_params_dyn,
+    UnscentedCorrection,
 };
 use super::base::Mat3;
 use super::innovation::{innovation_solve, sqrt_factor_singular, srukf_correction};
@@ -27,6 +28,9 @@ pub struct AugmentedAttitudeSRUKF {
     pub alpha: f64,
     pub beta: f64,
     pub kappa: f64,
+    /// Add the second-order covariance of the fine Sun/Earth angles, from the
+    /// attitude rows of the sigma points, to their noise. On by default.
+    pub fine_sensor_underweighting: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -35,6 +39,7 @@ pub struct AugmentedSrukfRuntimeState {
     pub alpha: f64,
     pub beta: f64,
     pub kappa: f64,
+    pub fine_sensor_underweighting: bool,
 }
 
 impl AugmentedAttitudeSRUKF {
@@ -86,7 +91,14 @@ impl AugmentedAttitudeSRUKF {
             alpha,
             beta,
             kappa,
+            fine_sensor_underweighting: true,
         })
+    }
+
+    /// Same estimator with the fine-sensor underweighting switched on or off.
+    pub fn with_fine_sensor_underweighting(mut self, enabled: bool) -> Self {
+        self.fine_sensor_underweighting = enabled;
+        self
     }
 
     pub fn ukf_params(&self) -> [f64; 3] {
@@ -114,6 +126,7 @@ impl AugmentedAttitudeSRUKF {
             alpha: self.alpha,
             beta: self.beta,
             kappa: self.kappa,
+            fine_sensor_underweighting: self.fine_sensor_underweighting,
         })
     }
 }
@@ -499,6 +512,8 @@ fn correct_srukf_augmented(
     })
 }
 
+/// One step of the augmented SRUKF with the fine-sensor underweighting off.
+/// [`step_augmented_srukf_with_underweighting`] takes the switch.
 pub fn step_augmented_srukf(
     q: [f64; 4],
     w: [f64; 3],
@@ -540,6 +555,56 @@ pub fn step_augmented_srukf(
         alpha,
         beta,
         kappa,
+        false,
+        None,
+        None,
+    )
+}
+
+/// [`step_augmented_srukf`] with the fine-sensor underweighting switched on or off.
+pub fn step_augmented_srukf_with_underweighting(
+    q: [f64; 4],
+    w: [f64; 3],
+    aug_state: &[f64],
+    p: &[f64],
+    n_total: usize,
+    acceleration_psd: Mat3,
+    aug_psd: &[f64],
+    aug_meta: &AugmentedMeta,
+    sensor_bias_map: &[[isize; 2]],
+    nominal_inertia: Mat3,
+    applied_torque: [f64; 3],
+    wheel_momentum: [f64; 3],
+    mag_field_i: [f64; 3],
+    dt: f64,
+    readings: &[f64],
+    sensor_config: &SensorConfig,
+    alpha: f64,
+    beta: f64,
+    kappa: f64,
+    fine_sensor_underweighting: bool,
+) -> Result<AugmentedEstimate, &'static str> {
+    step_impl(
+        q,
+        w,
+        aug_state,
+        p,
+        n_total,
+        acceleration_psd,
+        aug_psd,
+        aug_meta,
+        sensor_bias_map,
+        nominal_inertia,
+        applied_torque,
+        wheel_momentum,
+        mag_field_i,
+        dt,
+        readings,
+        sensor_config,
+        alpha,
+        beta,
+        kappa,
+        fine_sensor_underweighting,
         None,
         None,
     )
@@ -567,6 +632,7 @@ fn step_impl(
     alpha: f64,
     beta: f64,
     kappa: f64,
+    underweighting: bool,
     mut diagnostics: Option<&mut [f64]>,
     mut factor: Option<&mut Vec<f64>>,
 ) -> Result<AugmentedEstimate, &'static str> {
@@ -669,10 +735,24 @@ fn step_impl(
             continue;
         }
 
-        if extra[0] > 0.0 || extra[1] > 0.0 {
+        let mut added = [[extra[0], 0.0], [0.0, extra[1]]];
+        if underweighting && meas_width == 2 {
+            let Some(second) =
+                second_order_noise_augmented(sensor_config, i, q, &dx_pts, n_total, &pts.w_m)?
+            else {
+                // As the sequential filters: skipped, not counted.
+                continue;
+            };
+            for j in 0..2 {
+                for k in 0..2 {
+                    added[j][k] += second[j][k];
+                }
+            }
+        }
+        if added[0][0] > 0.0 || added[1][1] > 0.0 {
             let noise = super::attitude_sequential_srukf::noise_sqrt_plus(
                 [[s_r[0], s_r[1]], [s_r[2], s_r[3]]],
-                [[extra[0], 0.0], [0.0, extra[1]]],
+                added,
             );
             s_r[..2].copy_from_slice(&noise[0]);
             s_r[2..].copy_from_slice(&noise[1]);
@@ -782,6 +862,7 @@ pub(crate) fn step_with_factor(
         state.alpha,
         state.beta,
         state.kappa,
+        state.fine_sensor_underweighting,
         Some(&mut out),
         factor,
     )?;
