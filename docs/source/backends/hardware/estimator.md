@@ -1033,9 +1033,20 @@ otherwise:
 Outside the disc, $r\ge 0.1$, nothing changes. This is about 84° or more
 from the boresight, well outside a typical field of view. At the pole the
 point carries no information about that angle and adds no variance.
-The posterior is continuous across the pole, but it can still change
+When an off-centre sigma point crosses a pole and the central point's angle
+is well defined, the posterior is continuous, but it can still change
 quickly there: a prior that puts a sigma point near a pole is too broad for
-the angles to be described by the sigma points. With an attitude standard
+the angles to be described by the sigma points. This rule does not cover a
+central point that is itself on a pole. The circular mean is anchored on
+the centre's angle, and that anchor still jumps, inside the 0.1 disc as
+well. For example, with the predicted attitude putting the target 90° from
+the boresight, on the pole, a reading within a nanoradian of the boresight,
+an attitude standard deviation of 0.45 per axis and rate variance
+$10^{-4}$, the posteriors for the two signs of a $10^{-9}$ offset differ by
+26.8° in the augmented filters, 18.2° in the sequential ones and 37.9° in
+the batched UKF. This predates the rule (27.6° in the augmented filters
+before). Such a prediction is far from the reading, which is an acquisition
+case; see the acquisition advice above. With an attitude standard
 deviation of $(\pi/2-\operatorname{atan}0.45)/\sqrt{3}$ per axis, rate
 variance $10^{-4}$, the identity attitude and a matched reading from
 $(0.45,\pm10^{-9},1)$, the augmented UKF and SRUKF estimates were 15.3° apart
