@@ -1054,7 +1054,8 @@ def _step_augmented(
         if not np.all(np.isfinite(h)):
             continue
 
-        r_cov = chol[i, :width, :width] @ chol[i, :width, :width].T
+        noise_factor = np.ascontiguousarray(chol[i, :width, :width])
+        r_cov = noise_factor @ np.ascontiguousarray(noise_factor.T)
         if kind == SENSOR_COARSE_SUN_SENSOR:
             r_cov[0, 0] = scalars[i, 2] ** 2
         residual = observed - expected
@@ -1126,7 +1127,8 @@ def _step_augmented(
             continue
         mounting_q = normalize_quaternion(multiply(misalignment[i], orientation[i]))
         mount = quaternion_to_dcm(mounting_q)
-        noise = chol[i, :3, :3] @ chol[i, :3, :3].T
+        noise_factor = np.ascontiguousarray(chol[i, :3, :3])
+        noise = noise_factor @ np.ascontiguousarray(noise_factor.T)
         h = np.zeros((3, n_total))
         if kind == SENSOR_GYROSCOPE:
             h[:, 3:6] = mount
