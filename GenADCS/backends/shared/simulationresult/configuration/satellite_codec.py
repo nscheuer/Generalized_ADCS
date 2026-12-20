@@ -491,6 +491,26 @@ def encode_object(obj, ctx: _Context) -> dict:
     return entry
 
 
+def _decode_field(name: str, key: str, value: Any, ctx: _Context) -> Any:
+    """Restore native sensor arrays when switching backends."""
+    decoded = decode_value(value, ctx)
+    # C++ exposes these fields as lists. Python needs arrays for shape
+    # checks and Rust returns a read-only array for the current bias.
+    # Infer the dtype so exact comparisons still catch precision changes.
+    if (
+        not ctx.keep_backends
+        and ctx.backend in ("Python", "Rust")
+        and name in ("GNSS", "FineSunSensor", "FineEarthSensor")
+        and key in ("noise", "bias", "current_bias", "fov_half_angles")
+        and isinstance(decoded, (list, tuple))
+    ):
+        try:
+            return np.asarray(decoded)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise CodecError(f"cannot restore {name}.{key} as an array") from exc
+    return decoded
+
+
 def _constructor_value(value):
     """Protect saved arrays and containers from in-place constructor changes.
 
@@ -654,7 +674,7 @@ def decode_object(entry: dict, ctx: _Context):
         key: (
             _NAME_SET_TYPES[backend](config[key])
             if key in _NAME_SETS
-            else decode_value(config[key], ctx)
+            else _decode_field(name, key, config[key], ctx)
         )
         for key, _ in fields
         if key in config
@@ -699,7 +719,7 @@ def decode_object(entry: dict, ctx: _Context):
         if key == "seed" and not ctx.keep_backends and not hasattr(obj, attribute):
             continue
         if key in config and (ctx.keep_backends or config[key] is not None):
-            _set(obj, attribute, decode_value(config[key], ctx))
+            _set(obj, attribute, _decode_field(name, key, config[key], ctx))
     if catalogue_source is not None:
         _set(obj, "source", catalogue_source)
     return obj
