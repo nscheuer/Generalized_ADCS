@@ -75,13 +75,14 @@ def test_wheel_state_explicit_values_and_conflicting_inputs() -> None:
         WheelMomentumState(SimpleNamespace(reaction_wheels=[]), wheel_momentum=[])
 
 
-def test_public_assignment_is_direct_and_can_replace_with_array() -> None:
+def test_replacing_momentum_copies_the_array_and_accepts_lists() -> None:
     state = InternalState([1, 2])
     replacement = np.array([3.0, 4.0])
     state.wheel_momentum = replacement
-    assert state.wheel_momentum is replacement
+    replacement[0] = 99.0
+    np.testing.assert_array_equal(state.wheel_momentum, [3, 4])
     state.wheel_momentum = [5, 6]
-    assert state.wheel_momentum == [5, 6]
+    np.testing.assert_array_equal(state.wheel_momentum, [5, 6])
 
 
 def test_wheel_state_none_sources_and_empty_subsystem() -> None:

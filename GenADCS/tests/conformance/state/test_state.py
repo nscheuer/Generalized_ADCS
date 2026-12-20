@@ -73,3 +73,29 @@ def test_scalar_and_array_records_preserve_fields(state_backend: Any, wheel_coun
         assert rebuilt.orbit.julian_date == 2451545.0
         np.testing.assert_array_equal(rebuilt.internal.wheel_momentum, momenta)
         np.testing.assert_array_equal(rebuilt.to_record(), records)
+
+
+@pytest.mark.parametrize("kind", ["InternalState", "WheelMomentumState"])
+def test_wheel_momentum_edits_reach_the_initial_state(state_backend: Any, kind: str) -> None:
+    initial = np.array([0.01, 0.02, 0.03])
+    internal = getattr(state_backend, kind)(wheel_momentum=initial)
+    state = state_backend.State(
+        state_backend.AttitudeState([1, 0, 0, 0], [0, 0, 0]),
+        state_backend.OrbitalState.from_cartesian([7e6, 0, 0], [0, 7500, 0], 2451545.0),
+        internal,
+    )
+    initial[0] = 0.09
+    assert not state.internal.wheel_momentum.flags.writeable
+    with pytest.raises(ValueError):
+        state.internal.wheel_momentum[0] = 0.08
+    np.testing.assert_array_equal(state.to_record()["momentum"][0], [0.01, 0.02, 0.03])
+
+    updated = state.internal.wheel_momentum.copy()
+    updated[0] = 0.08
+    state.internal.wheel_momentum = updated
+    updated[0] = 0.07
+    for invalid in ([[1, 2, 3]], [0, np.inf, 0], [0, 0, np.nan], 1.0):
+        with pytest.raises(ValueError, match="wheel_momentum"):
+            state.internal.wheel_momentum = invalid
+    assert not np.asarray(state.internal.wheel_momentum).flags.writeable
+    np.testing.assert_array_equal(state.to_record()["momentum"][0], [0.08, 0.02, 0.03])

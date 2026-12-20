@@ -25,9 +25,12 @@ impl InternalState {
             wheel_momentum: core.wheel_momentum,
         })
     }
+    /// Read-only momenta in N m s. Assign the complete vector to replace them.
     #[getter]
     fn wheel_momentum(&self, py: Python<'_>) -> PyResult<PyObject> {
-        array(py, self.wheel_momentum.clone())
+        let momentum = array(py, self.wheel_momentum.clone())?;
+        momentum.call_method1(py, "setflags", (false,))?;
+        Ok(momentum)
     }
     #[setter]
     fn set_wheel_momentum(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
