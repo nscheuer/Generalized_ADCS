@@ -20,6 +20,7 @@ import json
 import math
 import os
 import platform
+import statistics
 import subprocess
 import sys
 from pathlib import Path
@@ -93,6 +94,18 @@ def git_commit():
         return None
 
 
+def spread_text(samples, steps):
+    """Spread of the timed runs in steps/s, for the console: the middle half
+    (interquartile range) from 4 runs, the full range from 2 or 3 runs."""
+    n = len(samples)
+    if n < 2:
+        return ""
+    if n >= 4:
+        q1, _, q3 = statistics.quantiles(samples, n=4)
+        return f", middle half {steps / q3:,.0f}-{steps / q1:,.0f}, n={n}"
+    return f", range {steps / max(samples):,.0f}-{steps / min(samples):,.0f}, n={n}"
+
+
 def final_times(run):
     """Epochs [s] of a run's final orbital state and of its final attitude.
 
@@ -164,7 +177,8 @@ def main():
                                  "steps": steps, "error": str(exc)})
                     continue
                 med = sorted(res["samples_s"])[len(res["samples_s"]) // 2]
-                print(f"{med:8.3f} s  ({steps / med:,.0f} steps/s)")
+                spread = spread_text(res["samples_s"], steps)
+                print(f"{med:8.3f} s  ({steps / med:,.0f} steps/s{spread})")
                 res.update(key=key, fraction=fraction, median_s=med, steps_per_s=steps / med)
                 runs.append(res)
 
