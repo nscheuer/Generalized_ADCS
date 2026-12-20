@@ -39,6 +39,7 @@ from .attitude_sequential_ukf import (
     _fine_deviations,
     _identical_attitudes,
     _record_measurement_diagnostics,
+    _second_order_noise,  # pyright: ignore[reportPrivateUsage] -- shared with the sequential filters.
     _sensor_noise_matrix,
     _sigma_attitudes,
     _ukf_scale,
@@ -136,6 +137,12 @@ class _AugmentedUKFBase(AttitudeFilter):
             ``n > 9`` the default makes the centre covariance weight
             negative; the square-root filter then applies the centre point
             as a Cholesky downdate.
+        fine_sensor_underweighting: Add to the noise of a fine Sun or Earth
+            update the covariance of the angle curvature that the sigma
+            points cannot see, as in ``AttitudeSequentialUKF``. It is
+            computed from the attitude rows of the sigma points and has no
+            tuning parameter. Default True. Pass False for the plain
+            unscented update.
         record: Names of extra diagnostic fields to record (see
             ``DIAGNOSTIC_FIELDS``). Default: none.
     """
@@ -177,6 +184,7 @@ class _AugmentedUKFBase(AttitudeFilter):
         alpha: float = 1.0,
         beta: float = 2.0,
         kappa: float | None = None,
+        fine_sensor_underweighting: bool = True,
         record: tuple[str, ...] = (),
     ) -> None:
         super().__init__(
@@ -272,6 +280,7 @@ class _AugmentedUKFBase(AttitudeFilter):
         self.beta = beta_f
         self.kappa = kappa_f
         self.ukf_params = np.array([alpha_f, beta_f, kappa_f], dtype=np.float64)
+        self.fine_sensor_underweighting = bool(fine_sensor_underweighting)
 
     def build_augmented_config(
         self,
@@ -379,6 +388,13 @@ class AugmentedAttitudeUKF(_AugmentedUKFBase):
     A sensor with a finite reading whose predicted measurement is not finite
     is skipped, and counted in ``skipped_measurements`` by a simulation.
 
+    ``fine_sensor_underweighting`` (on by default) underweights a fine Sun or
+    Earth update from a wide prior, as in ``AttitudeSequentialUKF``: the
+    noise ``R`` gains the covariance of the angle curvature that the sigma
+    points cannot see. The term is built from the attitude rows of the
+    augmented sigma points. A fine-sensor bias adds to the angles, so the
+    other blocks add no curvature.
+
     Args:
         alpha: Spread of the sigma points in the scaled unscented
             transform; must be positive. Default 1.0.
@@ -395,6 +411,8 @@ class AugmentedAttitudeUKF(_AugmentedUKFBase):
             ``n > 9`` the default makes the centre covariance weight
             negative; the square-root filter then applies the centre point
             as a Cholesky downdate.
+        fine_sensor_underweighting: Add the second-order covariance to the
+            noise of fine Sun/Earth updates (see above). Default True.
     """
 
 
@@ -728,10 +746,12 @@ def step_augmented_ukf(
     alpha: float = 1.0,
     beta: float = 2.0,
     kappa: float | None = None,
+    fine_sensor_underweighting: bool = True,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Predict and consume valid attitude sensor readings for AugmentedAttitudeUKF.
 
     Active rows in ``sensor_bias_map`` must describe disjoint bias states.
+    ``fine_sensor_underweighting`` is the estimator option of that name.
     """
     _check_augmented_layout(aug_state, p, aug_psd, aug_meta)
     sensor_bias_map = _check_bias_map(sensor_bias_map, sensor_config[0], aug_meta[0])
@@ -754,6 +774,7 @@ def step_augmented_ukf(
         alpha,
         beta,
         kappa,
+        fine_sensor_underweighting,
         0,
         None,
         None,
@@ -780,6 +801,7 @@ def _step_augmented_ukf(
     alpha: float,
     beta: float,
     kappa: float | None,
+    underweighting: bool,
     flags: int,
     diagnostics: np.ndarray | None,
     skipped: np.ndarray | None,
@@ -913,6 +935,22 @@ def _step_augmented_ukf(
                     z_pts, w_m, observed, q_pts, i, sensor_config, references
                 )
                 r += extra
+                if underweighting:
+                    # A fine-sensor bias adds to the angles: only the
+                    # attitude rows of the sigma points bend them.
+                    centre = _ungated_direction_measurement(
+                        q, i, sensor_config, references, np.zeros(meas_width), False
+                    )
+                    extra = _second_order_noise(
+                        q, i, sensor_config, references, dx_pts, w_m, centre
+                    )
+                    if not np.all(np.isfinite(extra)):
+                        if skipped is not None:
+                            skipped[i] += 1.0
+                        else:
+                            report_skipped_update(i)
+                        continue
+                    r = r + extra
             else:
                 z_mean = w_m @ z_pts
                 dz_pts = z_pts - z_mean

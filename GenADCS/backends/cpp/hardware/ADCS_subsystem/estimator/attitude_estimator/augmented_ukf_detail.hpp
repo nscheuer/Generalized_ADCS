@@ -440,6 +440,44 @@ inline Eigen::VectorXd direction_prediction_aug(const Sensor &sensor, const Eige
   return direction_prediction(s, q, clipped, false);
 }
 
+// Covariance of the fine-sensor angle curvature the sigma points miss: the
+// second_order_noise term of the sequential UKF (see there), built from the
+// attitude rows of the augmented sigma points. A fine-sensor bias adds to the
+// angles, so the other rows add no curvature. 2 w_m[1] is 1 / gamma^2.
+// Returns false if an angle is not finite.
+inline bool second_order_noise_aug(const Sensor &sensor, const Q &q, const Eigen::MatrixXd &dx_pts,
+                                   const Eigen::VectorXd &w_m, Eigen::Matrix2d &extra) {
+  extra.setZero();
+  const Eigen::VectorXd no_bias = Eigen::VectorXd::Zero(2);
+  const Eigen::VectorXd centre = direction_prediction_aug(sensor, vec(q), no_bias, false);
+  const Eigen::Index n = (dx_pts.rows() - 1) / 2;
+  for (Eigen::Index a = 0; a < n; ++a) {
+    const Eigen::Vector3d u = dx_pts.row(1 + a).head<3>().transpose();
+    if (u.isZero(0.0)) {
+      continue;
+    }
+    for (Eigen::Index b = a + 1; b < n; ++b) {
+      const Eigen::Vector3d v = dx_pts.row(1 + b).head<3>().transpose();
+      if (v.isZero(0.0)) {
+        continue;
+      }
+      Eigen::Vector2d diff = Eigen::Vector2d::Zero();
+      for (int corner = 0; corner < 4; ++corner) {
+        const double su = corner < 2 ? 0.5 : -0.5;
+        const double sv = corner % 2 == 0 ? 0.5 : -0.5;
+        const Eigen::VectorXd z = direction_prediction_aug(
+            sensor, vec((expmap(su * u + sv * v) * q).normalized()), no_bias, false);
+        for (int j = 0; j < 2; ++j) {
+          diff[j] += 4.0 * su * sv * wrap_angle(z[j] - centre[j]);
+        }
+      }
+      diff *= 2.0 * w_m[1];
+      extra += diff * diff.transpose();
+    }
+  }
+  return extra.allFinite();
+}
+
 inline int sensor_bias_width(int code) {
   switch (code) {
   case SENSOR_GYROSCOPE:

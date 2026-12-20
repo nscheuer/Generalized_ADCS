@@ -276,6 +276,7 @@ def _restore_augmented_ukf(
     noise=None,
     policy="as_reported",
     inflation=None,
+    underweighting=True,
 ):
     return cls(
         q, w, p, a,
@@ -294,6 +295,7 @@ def _restore_augmented_ukf(
         alpha=alpha,
         beta=beta,
         kappa=kappa,
+        fine_sensor_underweighting=underweighting,
         record=record,
         propagation=propagation,
         disturbance_torques=list(disturbances),
@@ -330,6 +332,7 @@ def _reduce_augmented_ukf(value):
             value.control_noise,
             value.saturation_policy,
             value.saturation_inflation,
+            value.fine_sensor_underweighting,
         ),
     )
 

@@ -588,6 +588,9 @@ pub(super) fn estimate_state_from_py(
                         alpha: e.getattr("alpha")?.extract()?,
                         beta: e.getattr("beta")?.extract()?,
                         kappa: e.getattr("kappa")?.extract()?,
+                        fine_sensor_underweighting: e
+                            .getattr("fine_sensor_underweighting")?
+                            .extract()?,
                     },
                 ))
             }
@@ -604,6 +607,9 @@ pub(super) fn estimate_state_from_py(
                         alpha: e.getattr("alpha")?.extract()?,
                         beta: e.getattr("beta")?.extract()?,
                         kappa: e.getattr("kappa")?.extract()?,
+                        fine_sensor_underweighting: e
+                            .getattr("fine_sensor_underweighting")?
+                            .extract()?,
                     },
                 ))
             }

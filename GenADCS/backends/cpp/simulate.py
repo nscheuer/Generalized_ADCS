@@ -147,7 +147,12 @@ def _to_cpp_estimator(estimator, est_mod, adcs=None):
             **_propagation_kwargs(estimator, adcs),
         )
         if name != "AugmentedAttitudeMEKF":
-            kwargs.update(alpha=estimator.alpha, beta=estimator.beta, kappa=estimator.kappa)
+            kwargs.update(
+                alpha=estimator.alpha,
+                beta=estimator.beta,
+                kappa=estimator.kappa,
+                fine_sensor_underweighting=estimator.fine_sensor_underweighting,
+            )
         return cls(
             estimator.quaternion, estimator.rate, estimator.covariance,
             estimator.acceleration_psd, **kwargs,

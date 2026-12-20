@@ -232,6 +232,7 @@ fn augmented_ukf_factor_failure_reaches_the_fault_policy() {
         alpha: 1.0,
         beta: 2.0,
         kappa: -6.0,
+        fine_sensor_underweighting: true,
     };
     let update = step_diagnostics(&mut ukf, 0.0, &[0.1, 0.0, 0.0], &gyro, zero, zero, zero)
         .map(|_| ())

@@ -976,15 +976,15 @@ void SimulationSampler::update_attitude(const Vector &state, double time) {
                                                 aug_config_, applied_torque, wheel_momentum, field,
                                                 dt, state, readings_, devices_, scratch_, 0);
     } else if (aug_ukf_) {
-      est::AugmentedAttitudeUKF::update_sample(aug_estimate_, estimator_->acceleration_psd,
-                                               aug_config_, applied_torque, wheel_momentum, field,
-                                               dt, state, readings_, devices_, scratch_, 0,
-                                               aug_ukf_->alpha, aug_ukf_->beta, aug_ukf_->kappa);
+      est::AugmentedAttitudeUKF::update_sample(
+          aug_estimate_, estimator_->acceleration_psd, aug_config_, applied_torque, wheel_momentum,
+          field, dt, state, readings_, devices_, scratch_, 0, aug_ukf_->alpha, aug_ukf_->beta,
+          aug_ukf_->kappa, aug_ukf_->fine_sensor_underweighting);
     } else {
       est::AugmentedAttitudeSRUKF::update_with_factor(
           aug_estimate_, estimator_->acceleration_psd, aug_config_, applied_torque, wheel_momentum,
           field, dt, state, readings_, devices_, scratch_, 0, aug_srukf_->alpha, aug_srukf_->beta,
-          aug_srukf_->kappa, &augmented_factor_);
+          aug_srukf_->kappa, aug_srukf_->fine_sensor_underweighting, &augmented_factor_);
     }
     estimate_.quaternion = aug_estimate_.quaternion;
     estimate_.rate = aug_estimate_.rate;
