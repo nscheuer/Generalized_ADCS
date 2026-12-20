@@ -27,7 +27,9 @@ from GenADCS.backends.shared.simulationresult.resultsformat import (
 from GenADCS.backends.shared.split_solver import ignore_thruster_force, warn_thruster_force_ignored
 from GenADCS.backends.shared.validation import (
     warn_if_j_gravity_unused,
+    warn_if_initial_wheel_momentum_clipped,
     warn_if_mekf_step_unreliable,
+    warn_if_tf_off_record_grid,
 )
 
 
@@ -376,6 +378,8 @@ def simulate(
     )
     warn_if_j_gravity_unused(environment, dynamics, solver)
     warn_if_mekf_step_unreliable(satellite, solver)
+    warn_if_initial_wheel_momentum_clipped(satellite, state)
+    warn_if_tf_off_record_grid(solver, resultsformat)
     from .solver import CoupledSolver, Solver
     from .state import State as CppState
 

@@ -9,7 +9,7 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
 )
 from GenADCS.backends.python.bias.bias import Bias, as_bias_model
 from GenADCS.backends.python.helpers.random.philox import next_draw
-from GenADCS.backends.shared.validation import check_shape
+from GenADCS.backends.shared.validation import check_shape, noise_cholesky
 
 from .kernels import fine_direction_available, fine_direction_measurement
 from .sensor import StandaloneStream, advance_sensor_bias, validate_fine_sensor_fov
@@ -49,7 +49,7 @@ class FineSunSensor:
         self.orientation = orientation / np.sqrt(np.dot(orientation, orientation))
         self.misalignment = misalignment / np.sqrt(np.dot(misalignment, misalignment))
         self.noise = noise
-        self.noise_cholesky = np.linalg.cholesky(noise)
+        self.noise_cholesky = noise_cholesky(noise)
         self.bias_model, self.bias = as_bias_model(bias, 2, "FineSunSensor")
         self.estimate_bias = bool(estimate_bias)
         self.fov_half_angles = fov_half_angles

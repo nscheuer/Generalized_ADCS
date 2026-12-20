@@ -10,7 +10,8 @@ Magnetometer::Magnetometer(V p, QuatArray q, QuatArray mis, double saturation, M
                            bool est_bias)
     : position(p), orientation(kernels::normalize(q)), misalignment(kernels::normalize(mis)),
       saturation_value(saturation), noise(covariance),
-      noise_cholesky(kernels::cholesky(covariance)), bias(b), estimate_bias(est_bias) {
+      noise_cholesky(kernels::cholesky(kernels::checked_symmetric(covariance))), bias(b),
+      estimate_bias(est_bias) {
   bias_model = sensor_bias::constant(bias);
   if (!(saturation_value > 0.0)) {
     throw std::invalid_argument("saturation_value must be positive");

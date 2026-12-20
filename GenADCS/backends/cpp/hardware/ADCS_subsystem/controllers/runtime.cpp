@@ -20,6 +20,32 @@ namespace omni::hardware::controllers {
 
 namespace {
 
+// The LP and QP allocators and a HoganSchaub magnetic dump (mtq_gain > 0)
+// need the measured field. Without it they would silently command no dipole.
+void require_magnetometer_for_magnetorquers(const ControllerTable &tbl,
+                                            const std::vector<std::string> &sensor_types,
+                                            Eigen::Index n_mtq) {
+  if (n_mtq == 0 ||
+      std::find(sensor_types.begin(), sensor_types.end(), "Magnetometer") != sensor_types.end()) {
+    return;
+  }
+  for (std::size_t i = 0; i < tbl.kinds.size(); ++i) {
+    if (tbl.kinds[i] != CTRL_ATTITUDE) {
+      continue;
+    }
+    const auto &p = tbl.params[i];
+    const int alloc_kind = static_cast<int>(p[2]);
+    const bool uses_allocator = alloc_kind == ALLOC_LP || alloc_kind == ALLOC_QP;
+    const bool uses_dump = static_cast<int>(p[3]) == DESAT_HOGAN_SCHAUB && p[6] > 0.0;
+    if (uses_allocator || uses_dump) {
+      throw std::invalid_argument(
+          "AttitudeController commands the magnetorquers (LP or QP allocator, or "
+          "HoganSchaubDesaturation with mtq_gain > 0) and requires a Magnetometer "
+          "onboard the satellite");
+    }
+  }
+}
+
 Eigen::MatrixXd compute_pinv_3xm(const Eigen::MatrixXd &mat) {
   const Eigen::Index m = mat.cols();
   if (m == 0) {
@@ -143,6 +169,7 @@ ControllerRuntime prepare_controllers(
   for (const auto &ctrl : tbl.objects) {
     ctrl->validate_sensors(sensor_types);
   }
+  require_magnetometer_for_magnetorquers(tbl, sensor_types, mtq_axes.rows());
 
   ControllerRuntime rt;
   rt.enabled = std::any_of(tbl.kinds.begin(), tbl.kinds.end(),

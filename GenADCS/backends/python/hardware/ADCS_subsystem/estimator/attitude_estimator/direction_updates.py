@@ -482,7 +482,8 @@ def update(
             h[:, :3] = attitude
         if not np.all(np.isfinite(h)):
             continue
-        r = config[4][i, :width, :width] @ config[4][i, :width, :width].T
+        noise_factor = np.ascontiguousarray(config[4][i, :width, :width])
+        r = noise_factor @ np.ascontiguousarray(noise_factor.T)
         if kind == SENSOR_COARSE_SUN_SENSOR:
             # A clipped reading is not a point on the cosine law: use the
             # moments of the clipped reading. Far from the limits this

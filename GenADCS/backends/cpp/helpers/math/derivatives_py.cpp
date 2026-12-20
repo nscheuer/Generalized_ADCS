@@ -47,7 +47,8 @@ void bind_derivatives(py::module_ &module) {
              py::arg("q_b_from_i"), py::arg("vector_i"),
              "Return the 3 x 4 Jacobian of the rotated vector R(q) v with respect to the four "
              "components of the scalar-first quaternion q, for a 3-vector v in inertial "
-             "coordinates.");
+             "coordinates. Exact only for a unit q and a perturbation tangent to the unit "
+             "sphere (dq . q = 0); project a general perturbation with (I - q q^T) first.");
   module.def("quaternion_to_euler321", &math::quaternion_to_euler321, py::arg("q_b_from_i"),
              "Return the 3-2-1 Euler angles (roll, pitch, yaw) in rad of the body relative to the "
              "inertial frame from the scalar-first quaternion from inertial to body axes. Pitch "

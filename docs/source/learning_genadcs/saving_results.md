@@ -41,7 +41,9 @@ Increase `N` to store fewer rows. The spacing is `N * dt` seconds.
 
 For example, with `dt=0.25` s, `N=2` and `tf=1.375` s, `sat.times_s` holds
 0, 0.5 and 1 s. The solver advances to 1.375 s without adding a row for
-the final partial interval. See [solver timing](../backends/solver/index.md)
+the final partial interval, and `simulate()` warns once that the state at
+`tf` is not in the result. Choose `tf` as a multiple of `N * dt` to record
+it. See [solver timing](../backends/solver/index.md)
 for endpoints near the recording grid.
 
 Use `"atmospheric_density" in sat.fields` to check whether the run recorded
@@ -108,6 +110,15 @@ run_output.h5
     ├── satellite_wheel_momenta  shape (M, W)    float64
     └── ...                      (any other enabled ResultsFormat fields)
 ```
+
+The `estimated_sensor_biases` dataset also names the sensor behind each
+column in three attributes, one entry per column: `column_sensor` (the
+sensor's index in `adcs.sensors`), `column_kind` (its class name) and
+`column_axis` (`"x"`, `"y"`, `"z"`, or `""` for a sensor with one bias
+column). `SatelliteResult.estimated_bias_sensors` holds the same record as a
+list of `{"sensor", "kind", "axis"}` dictionaries. It is `None` for a file
+written before the record existed, and when the run's filters do not share
+one bias layout.
 
 Inside a `configuration` group every object is a group with the attributes
 `kind` and `name` (its class) and a `config` subgroup. Numbers, flags and text

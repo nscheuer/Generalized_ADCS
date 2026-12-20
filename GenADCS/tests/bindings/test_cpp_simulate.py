@@ -8,9 +8,14 @@ from typing import Any
 from unittest.mock import patch
 
 import numpy as np
+import pytest
 
 from GenADCS import ADCSSubsystem
 from GenADCS.backends.shared.simulationresult.resultsformat import ResultsFormat
+
+# Some runs here end between recorded rows. The tf-grid warning itself is
+# tested in tests/conformance/propagation/test_tf_record_grid_warning.py.
+pytestmark = pytest.mark.filterwarnings("ignore:Solver tf = .* recording interval:UserWarning")
 
 cpp_simulate = importlib.import_module("GenADCS.backends.cpp.simulate")
 cpp_coupled_rk4 = importlib.import_module(

@@ -65,6 +65,14 @@ torque when comparing runs. To retain date-dependent solar activity,
 supply [`space_weather`](../backends/environment/atmosphere.md) to `NRLMSISE00`.
 The new default fixes both solar fluxes at 150 sfu and Ap at 4.
 
+Solar radiation pressure now scales as $(\mathrm{AU}/d)^2$ with the
+spacecraft-to-Sun distance $d$, about ±3 % over a year, and falls with the
+visible fraction of the solar disc in the penumbra. 0.2.2 used the constant
+pressure at 1 AU and switched it off in shadow. The Sun direction is now
+geometric. 0.2.2 used Skyfield's apparent direction, which differs by about
+20 arcseconds, mostly from aberration. See
+[Solar radiation pressure](../backends/dynamics/srp_model.md).
+
 The [attitude filters](../backends/hardware/estimator.md) include only the
 disturbance torques you select in `disturbance_torques`. The default is empty.
 For an estimated sensor bias, set `sensor_bias_psd` to model random walk
@@ -75,7 +83,9 @@ in the filter. Its default is zero even when the simulated sensor drifts.
 - **Star tracker.** The old `fov` was the full width of the star field. Set
   `star_fov_half_angle` to half that value in radians and set `min_stars`
   explicitly to retain the star-count check (formerly 2, now 0 by default).
-  The separate `fov_half_angle` sets the Sun exclusion cone.
+  The separate `fov_half_angle` sets the Sun exclusion cone. Its default
+  is 30° (π/6); the 0.2.2 `sun_exclusion` default was 25°. Pass
+  `fov_half_angle=np.deg2rad(25.0)` to keep the old cone.
 - **Tracker noise.** Replace the old four-component additive quaternion noise
   with a 3 × 3 small-rotation covariance in rad². For small independent,
   equal component errors of standard deviation $s$, a starting covariance

@@ -118,6 +118,11 @@ unless stated otherwise.
    * - ``magnetic_field``
      - Environmental magnetic flux density in inertial axes (T).
 
+The Sun vector, eclipse, atmosphere and magnetic-field columns are not
+taken from the integration. On every backend they are computed after the
+run from the recorded states with the Python environment models. The C++
+and Rust engines do not record their own environment samples.
+
 Forces and torques
 ------------------
 

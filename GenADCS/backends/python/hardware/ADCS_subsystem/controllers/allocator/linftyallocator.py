@@ -93,6 +93,7 @@ def allocate_linfinity(
         # General r >= 2: subgradient minimization of ||u_base + V z||_inf,
         # tracking best_u so result is guaranteed <= ||u_base||_inf.
         z = np.zeros(r, dtype=np.float64)
+        basis = np.ascontiguousarray(null_basis)  # callers may pass a slice
         u = u_base.copy()
         best_u = u_base.copy()
         best_max = 0.0
@@ -118,7 +119,7 @@ def allocate_linfinity(
                 break
             step = (0.4 * best_max / np.sqrt(float(it + 1))) / g_norm
             z = z - step * g
-            u = u_base + null_basis @ z
+            u = u_base + basis @ z
         u = best_u
 
     for i in range(n_w):

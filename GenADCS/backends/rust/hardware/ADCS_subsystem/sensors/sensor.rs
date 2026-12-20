@@ -48,6 +48,7 @@ impl Sensor {
         if noise.iter().flatten().any(|value| !value.is_finite()) {
             return Err("noise covariance must be finite");
         }
+        super::kernels::require_symmetric(3, |i, j| noise[i][j])?;
         let position = [position[0], position[1], position[2]];
         let orientation = normalize([
             orientation[0],

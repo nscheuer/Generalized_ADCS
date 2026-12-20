@@ -21,6 +21,10 @@ from GenADCS.backends.python.hardware.OBC_subsystem import (
     WheelSaturationMonitor,
 )
 
+# Some runs here end between recorded rows. The tf-grid warning itself is
+# tested in tests/conformance/propagation/test_tf_record_grid_warning.py.
+pytestmark = pytest.mark.filterwarnings("ignore:Solver tf = .* recording interval:UserWarning")
+
 DT = 0.25
 Q = np.array([1.0, 0.0, 0.0, 0.0])
 MEASURED = g.OnboardInputs(attitude="ideal", angular_rate="ideal", wheel_momentum="measured")

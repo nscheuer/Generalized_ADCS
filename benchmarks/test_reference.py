@@ -67,6 +67,23 @@ class ReferenceTests(unittest.TestCase):
             runner.spread_text([0.1, 0.2, 0.1, 0.2], 100), ", middle half 500-1,000, n=4"
         )
 
+    def test_even_sample_count_uses_the_true_median(self):
+        samples = [0.1, 0.1, 0.2, 0.2]
+        result = {"samples_s": samples, "final": None}
+        args = ["run_all.py", "--quick", "--only", "orekit", "--repeats", "4"]
+        with (
+            patch.object(sys, "argv", args),
+            patch.object(runner, "py", return_value=Path(sys.executable)),
+            patch.object(runner, "run_json", return_value=result),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit),
+        ):
+            runner.main()
+        self.assertAlmostEqual(result["median_s"], 0.15)
+        steps = runner.S.steps_for(result["fraction"])
+        self.assertAlmostEqual(result["steps_per_s"], steps / 0.15)
+
     def test_no_completed_runner_preserves_prior_results(self):
         self.assertEqual(runner.S.reference_solutions(iter(())), {})
         with tempfile.TemporaryDirectory() as folder:

@@ -9,6 +9,7 @@ falling back to default behaviour.
 
 from __future__ import annotations
 
+import math
 import sys
 import warnings
 from collections.abc import Collection
@@ -155,6 +156,24 @@ def check_shape(name: str, value: np.ndarray, shape: tuple[int, ...]) -> None:
     """Raise an error that names the setting when its shape is wrong."""
     if value.shape != shape:
         raise ValueError(f"{name} must have shape {shape}, got {value.shape}")
+
+
+def noise_cholesky(noise: object) -> np.ndarray:
+    """Return the lower Cholesky factor of a sensor noise covariance after checking it.
+
+    The covariance must be finite, symmetric to roundoff and positive definite,
+    as on the C++ and Rust backends.
+    """
+    matrix = np.asarray(noise, dtype=np.float64)
+    if not np.isfinite(matrix).all():
+        raise ValueError("noise covariance must be finite")
+    scale = float(np.max(np.abs(matrix), initial=0.0))
+    if np.any(np.abs(matrix - matrix.T) > 1e-12 * scale):
+        raise ValueError("noise covariance must be symmetric")
+    try:
+        return np.linalg.cholesky(matrix)
+    except np.linalg.LinAlgError:
+        raise ValueError("noise covariance must be positive definite") from None
 
 
 def symmetric_geometry_inertia(value: object) -> np.ndarray:
@@ -498,6 +517,67 @@ def warn_if_j_gravity_unused(environment: Any, dynamics: Any, solver: Any = None
             return
 
 
+# Same tolerance as the propagators' step grid (helpers/math/time/_time_grid.py).
+_GRID_RTOL = 4.0 * sys.float_info.epsilon
+
+
+def _record_step(solver: Any) -> float | None:
+    """The solver's fixed step [s] on which result rows are recorded, or None if unknown."""
+    if type(solver).__name__ == "Solver":
+        coupled = getattr(solver, "coupled", None)
+        solver = coupled if coupled is not None else getattr(solver, "orbital", None)
+    dt = getattr(getattr(solver, "propagator", None), "dt", None)
+    try:
+        dt = float(dt)
+    except (TypeError, ValueError):
+        return None
+    return dt if np.isfinite(dt) and dt > 0.0 else None
+
+
+def warn_if_tf_off_record_grid(solver: Any, resultsformat: Any) -> None:
+    r"""Warn when the final time ``tf`` is not a recorded row.
+
+    Results hold the rows at whole steps ``k`` of the solver step ``dt``
+    with ``k`` a multiple of ``ResultsFormat.N``. The run still integrates
+    to ``tf``, but when ``tf`` is not a multiple of ``dt * N`` the state at
+    ``tf`` is not in the result: the last row is the last multiple of
+    ``dt * N`` before it. ``tf`` counts as a whole step within the same
+    relative rounding tolerance the propagators use, so ``tf = 0.3`` with
+    ``dt = 0.1`` is step 3. The check runs once, at setup, and is the same
+    on every backend.
+    """
+    dt = _record_step(solver)
+    tf = getattr(solver, "tf", None)
+    if type(solver).__name__ == "Solver" and getattr(solver, "coupled", None) is not None:
+        tf = getattr(solver.coupled, "tf", tf)
+    try:
+        tf = float(tf)
+    except (TypeError, ValueError):
+        return
+    every = getattr(resultsformat, "N", 1) if resultsformat is not None else 1
+    if dt is None or not np.isfinite(tf) or tf < 0.0 or isinstance(every, bool):
+        return
+    try:
+        every = int(every)
+    except (TypeError, ValueError):
+        return
+    if every < 1:
+        return
+    steps = round(tf / dt)
+    if abs(tf - steps * dt) <= _GRID_RTOL * tf and steps % every == 0:
+        return
+    whole = steps if abs(tf - steps * dt) <= _GRID_RTOL * tf else math.floor(tf / dt)
+    last = (whole // every) * every * dt
+    warnings.warn(
+        f"Solver tf = {tf:.12g} s is not a multiple of the recording interval dt * N = "
+        f"{dt:.12g} s x {every} = {dt * every:.12g} s. The run integrates to tf, but the "
+        f"last recorded row is at {last:.12g} s and the state at tf is not in the result. "
+        "Choose tf as a multiple of dt * ResultsFormat.N to record it.",
+        UserWarning,
+        stacklevel=3,
+    )
+
+
 # Largest attitude correction [rad] one gyro update may make before the MEKF's
 # first-order covariance reset is no longer trusted. See the estimator guide.
 MEKF_CORRECTION_LIMIT = 1.0
@@ -553,6 +633,27 @@ def _actuator_acceleration_bound(satellite: Any) -> float:
     except (AttributeError, TypeError, ValueError):
         return 0.0
     return torque / smallest if smallest > 0.0 else 0.0
+
+
+def warn_if_initial_wheel_momentum_clipped(satellite: Any, state: Any) -> None:
+    """Warn when an initial wheel momentum exceeds that wheel's ``max_momentum``.
+
+    The run clips it to the limit at t = 0 and moves the excess into the body
+    rate, so the first recorded state differs from ``state``.
+    """
+    wheels = getattr(getattr(satellite, "adcs", None), "reaction_wheels", ()) or ()
+    internal = getattr(state, "internal", None)
+    momenta = np.asarray(getattr(internal, "wheel_momentum", ()), dtype=np.float64).ravel()
+    for index, (wheel, momentum) in enumerate(zip(wheels, momenta)):
+        limit = float(wheel.max_momentum)
+        if abs(momentum) > limit:
+            warnings.warn(
+                f"ReactionWheel[{index}] initial momentum {momentum:g} N m s exceeds "
+                f"max_momentum {limit:g} N m s. The run clips it to the limit at t = 0 "
+                "and moves the excess into the body rate.",
+                UserWarning,
+                stacklevel=3,
+            )
 
 
 def warn_if_mekf_step_unreliable(satellite: Any, solver: Any) -> None:

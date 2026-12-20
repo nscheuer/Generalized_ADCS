@@ -124,7 +124,7 @@ _NAIF_TO_INDEX = {
 
 
 class DE421(EphemerisModel):
-    """DE421 data for 1899-12-04 through 2053 (TDB Julian dates).
+    """DE421 data for 1899-07-29 through 2053-10-09 TDB (JD 2414864.5 to 2471184.5).
 
     Position and velocity methods return Earth-centered vectors in km and
     km/s. The bundled SPK type 2/3 Chebyshev coefficients are evaluated by

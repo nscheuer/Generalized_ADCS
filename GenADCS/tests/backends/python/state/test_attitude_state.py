@@ -27,25 +27,26 @@ def test_quaternion_is_normalized_without_changing_orientation() -> None:
     assert state.orientation == [2, 0, 0, 0]
 
 
-def test_orientation_object_and_late_validation() -> None:
+def test_orientation_object_and_validation_on_assignment() -> None:
     class Orientation:
         def __init__(self) -> None:
             self.hamilton_components = [0, 0, 0, 5]
 
     state = AttitudeState(Orientation(), [0, 0, 0])
     np.testing.assert_array_equal(state.quaternion_array, [0, 0, 0, 1])
-    state.orientation = [0, 0, 0, 0]
     with pytest.raises(ValueError, match="nonzero"):
-        _ = state.quaternion_array
+        state.orientation = np.zeros(4)
+    np.testing.assert_array_equal(state.quaternion_array, [0, 0, 0, 1])
+    with pytest.raises(ValueError, match="rates must be a finite 3-vector"):
+        state.rates = np.array([0.0, np.nan, 0.0])
 
 
 @pytest.mark.parametrize(
     "orientation", [[1, 0, 0], [1, 0, np.nan, 0], [np.inf, 0, 0, 0]]
 )
-def test_rejects_invalid_orientation_on_access(orientation: object) -> None:
-    state = AttitudeState(orientation, [0, 0, 0])
+def test_rejects_invalid_orientation_on_construction(orientation: object) -> None:
     with pytest.raises(ValueError, match="finite Hamilton quaternion"):
-        _ = state.quaternion_array
+        AttitudeState(np.asarray(orientation, dtype=np.float64), np.zeros(3))
 
 
 def test_quaternion_access_does_not_mutate_state() -> None:

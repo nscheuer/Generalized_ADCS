@@ -176,7 +176,7 @@ def main():
                     runs.append({"key": key, "scenario": scenario, "fraction": fraction,
                                  "steps": steps, "error": str(exc)})
                     continue
-                med = sorted(res["samples_s"])[len(res["samples_s"]) // 2]
+                med = statistics.median(res["samples_s"])
                 spread = spread_text(res["samples_s"], steps)
                 print(f"{med:8.3f} s  ({steps / med:,.0f} steps/s{spread})")
                 res.update(key=key, fraction=fraction, median_s=med, steps_per_s=steps / med)

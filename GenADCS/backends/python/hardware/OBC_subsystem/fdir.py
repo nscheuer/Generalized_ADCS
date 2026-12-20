@@ -8,7 +8,7 @@ import math
 
 
 class FDIRMonitor:
-    """Base class for compiled FDIR monitors."""
+    """Base class of the built-in FDIR monitors. FDIR rejects other subclasses."""
 
     name: str
 
@@ -94,6 +94,9 @@ class CovarianceMonitor(FDIRMonitor):
             raise ValueError("monitor name must be nonempty")
 
 
+_BUILTIN_MONITORS = (AngularRateMonitor, WheelSaturationMonitor, ACEMonitor, CovarianceMonitor)
+
+
 @dataclass(frozen=True, slots=True)
 class FDIR:
     """Detect faults and command recovery on the OBC.
@@ -114,7 +117,8 @@ class FDIR:
             raise ValueError("safe_mode must be a nonempty mode name")
         seen: set[str] = set()
         for monitor in self.monitors:
-            if not isinstance(monitor, FDIRMonitor):
+            # Only the built-in monitors compile, as on the C++ and Rust backends.
+            if not isinstance(monitor, _BUILTIN_MONITORS):
                 raise TypeError(f"unsupported FDIR monitor: {type(monitor).__name__}")
             if monitor.name in seen:
                 raise ValueError(f"duplicate FDIR monitor name: {monitor.name!r}")

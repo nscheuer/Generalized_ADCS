@@ -418,8 +418,8 @@ class CoordinateGoal(Goal):
     lon : float
         WGS84 longitude in degrees.
     alt_km : float
-        Altitude above the WGS84 ellipsoid in kilometers, matching the
-        upstream ``Coordinate_Goal`` constructor.
+        Altitude above the WGS84 ellipsoid in kilometers, the unit the
+        geodetic helpers return. Positions elsewhere are in metres.
     boresight : array_like, optional
         Body-frame axis to point at the coordinate (normalized; default
         ``[0, 0, 1]``). The pointing frame is rotated by the minimal rotation

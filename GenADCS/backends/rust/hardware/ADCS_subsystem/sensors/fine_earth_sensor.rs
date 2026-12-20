@@ -40,6 +40,7 @@ impl<const STREAM: u32> FineDirectionSensor<STREAM> {
         bias: Vec2,
         fov_half_angles: Vec2,
     ) -> Result<Self, &'static str> {
+        kernels::require_symmetric(2, |i, j| noise[i][j])?;
         let l = cholesky(noise)?;
         for angle in fov_half_angles {
             if !(angle > 0.0 && angle <= std::f64::consts::FRAC_PI_2) {
