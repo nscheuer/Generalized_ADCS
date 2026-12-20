@@ -40,6 +40,10 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import AttitudeME
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import AngularRateGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
 
+# Some runs here end between recorded rows. The tf-grid warning itself is
+# tested in tests/conformance/propagation/test_tf_record_grid_warning.py.
+pytestmark = pytest.mark.filterwarnings("ignore:Solver tf = .* recording interval:UserWarning")
+
 BACKENDS = ("Python", "C", "Rust")
 SOLVERS = ("split", "rk4", "dop853")
 RADIUS = 7_000_000.0

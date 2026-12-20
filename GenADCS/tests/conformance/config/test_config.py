@@ -47,15 +47,18 @@ def test_simulation_config_default_backend_dependencies_and_snapshot(config_api:
     assert config.julian_date == 2451545.0 and values[2].count == 2
 
 
-@pytest.mark.parametrize("backend", ["Python", "C", "Rust", "JAX"])
+@pytest.mark.parametrize("backend", ["Python", "C", "Rust"])
 def test_supported_simulation_backends(config_api: Any, backend: str) -> None:
     assert (
         config_api.SimulationConfig(*dependencies(), backend=backend).backend == backend
     )
 
 
-def test_invalid_backend_fails_before_state_record_is_requested(config_api: Any) -> None:
+@pytest.mark.parametrize("backend", ["invalid", "JAX"])
+def test_invalid_backend_fails_before_state_record_is_requested(
+    config_api: Any, backend: str
+) -> None:
     values = dependencies()
-    with pytest.raises(ValueError, match="backend must be Python, C, Rust, or JAX"):
-        config_api.SimulationConfig(*values, backend="invalid")
+    with pytest.raises(ValueError, match="backend must be Python, C, or Rust"):
+        config_api.SimulationConfig(*values, backend=backend)
     assert values[2].count is None

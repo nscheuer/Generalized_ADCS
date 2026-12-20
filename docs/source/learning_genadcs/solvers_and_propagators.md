@@ -66,6 +66,22 @@ longer steps. Its {ref}`error test <dop853-error-control>`
 controls each trial step. Check accuracy over the mission by repeating the
 run with tighter tolerances while keeping the subsystem clocks fixed.
 
+(rk4-step-size)=
+
+### RK4 step size
+
+`CoupledRK4Propagator` and `RK4AttitudePropagator` take one RK4 step per
+`dt`, on every backend. They split a step only where a wheel reaches its
+momentum limit. There is no error control, and no warning when `dt` is too
+large. For a linear rotation by an angle $\theta$ per step, RK4 shrinks the
+amplitude by a fraction of about $\theta^6/144$ and lags by about
+$\theta^5/120$ rad per step. So the error depends on $|\boldsymbol{\omega}|\,dt$ for the
+attitude and on the orbital angle per step, $n\,dt$, for the coupled orbit.
+With too large a step the attitude falls behind, the rates of a tumbling
+body can decay, and a long coupled run drifts along the orbit. Check a
+result by halving `dt`, or by rerunning with `CoupledDOP853Propagator`,
+which controls its error.
+
 ## Example: three ways to run the same spacecraft
 
 ```{literalinclude} ../../../GenADCS/examples/learning_genadcs/solvers.py

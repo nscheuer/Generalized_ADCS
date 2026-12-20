@@ -29,6 +29,8 @@ angular_velocity_from_quaternion_derivative(const Eigen::Vector4d &q,
 Eigen::Matrix4d
 quaternion_normalization_jacobian(const Eigen::Vector4d &quaternion);
 /// @brief Compute the 3x4 Jacobian of a rotated vector with respect to the quaternion.
+/// Exact only for a unit quaternion and a perturbation tangent to the unit
+/// sphere (dq . q = 0). Project a general perturbation with (I - q q^T) first.
 /// @param q Attitude quaternion [w, x, y, z].
 /// @param vector 3D vector in the inertial frame.
 /// @return 3x4 Jacobian matrix.

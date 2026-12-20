@@ -16,17 +16,16 @@ int main() {
   using omni::config::SimulationConfig;
 
   CHECK(SimulationConfig().backend() == "Python");
-  for (const std::string backend : {"Python", "C", "Rust", "JAX"}) {
+  for (const std::string backend : {"Python", "C", "Rust"}) {
     CHECK(SimulationConfig(backend).backend() == backend);
   }
 
-  for (const std::string backend : {"", "python", "c", "CUDA"}) {
+  for (const std::string backend : {"", "python", "c", "CUDA", "JAX"}) {
     bool rejected = false;
     try {
       (void)SimulationConfig(backend);
     } catch (const std::invalid_argument &error) {
-      rejected = std::string(error.what()) ==
-                 "backend must be Python, C, Rust, or JAX";
+      rejected = std::string(error.what()) == "backend must be Python, C, or Rust";
     }
     CHECK(rejected);
   }

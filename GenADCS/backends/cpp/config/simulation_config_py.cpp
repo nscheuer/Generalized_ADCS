@@ -41,13 +41,13 @@ struct PythonSimulationConfig {
 
 void bind_simulation_config(py::module_ &module) {
   py::class_<PythonSimulationConfig>(module, "SimulationConfig",
-                                     "Top-level configuration of one simulation, holding the "
+                                     "Stored configuration of one simulation, holding the "
                                      "satellite, environment, initial state, propagator and "
-                                     "solver.")
+                                     "solver. simulate() does not take it.")
       .def(py::init<py::object, py::object, py::object, py::object, py::object, py::object>(),
            py::arg("satellite"), py::arg("environment"), py::arg("state"), py::arg("propagator"),
            py::arg("solver"), py::arg("backend") = "Python",
-           "Create the configuration. backend is a stored label (Python, C, Rust or JAX); any "
+           "Create the configuration. backend is a stored label (Python, C or Rust); any "
            "other value raises ValueError. The state is packed with state.to_record for the "
            "reaction wheel count of satellite.adcs, and state.orbit.julian_date is read as the "
            "initial Julian date (UTC).")

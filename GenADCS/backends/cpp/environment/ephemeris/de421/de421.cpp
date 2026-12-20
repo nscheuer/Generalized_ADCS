@@ -87,7 +87,7 @@ DE421::State DE421::segment_state(int target, double et) const {
     }
   }
   if (selected == nullptr) {
-    throw std::out_of_range("no DE421 segment covers target and epoch");
+    throw std::invalid_argument("no SPK segment covers the requested target and epoch");
   }
   const std::size_t trailer = selected->offset + selected->size - 4U;
   const double initial = data_[trailer], length = data_[trailer + 1U];
@@ -160,7 +160,7 @@ DE421::State DE421::barycentric_state(int target, double et) const {
       }
     }
     if (found == nullptr) {
-      throw std::out_of_range("missing DE421 center");
+      throw std::invalid_argument("no SPK segment covers the requested target and epoch");
     }
     node = found->center;
   }

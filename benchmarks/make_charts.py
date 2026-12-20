@@ -315,7 +315,7 @@ def scaling_chart(res, t, out):
         fig,
         meta,
         t,
-        "Lower is better. Each point uses the median duration (upper middle for even counts). Sample counts vary.",
+        "Lower is better. Each point uses the median duration. Sample counts vary.",
     )
     fig.savefig(out)
     plt.close(fig)

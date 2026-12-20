@@ -68,7 +68,7 @@ Eigen::Vector3d obc_sun_position_m(const omni::hardware::goals::GoalRuntime &run
     }
     return 1000.0 * runtime.ephemeris->position(0, omni::time::utc_jd_to_tdb_jd(utc_jd));
   } catch (const std::logic_error &error) {
-    // Time conversion throws invalid_argument and DE421 throws out_of_range.
+    // Time conversion throws invalid_argument and DE421 throws invalid_argument.
     // Report both as bad simulation inputs with the actual OBC tick.
     std::ostringstream message;
     message.precision(std::numeric_limits<double>::max_digits10);

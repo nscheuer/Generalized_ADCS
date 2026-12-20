@@ -71,6 +71,10 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions impor
 )
 from GenADCS.backends.python.state import WheelMomentumState
 
+# Some runs here end between recorded rows. The tf-grid warning itself is
+# tested in tests/conformance/propagation/test_tf_record_grid_warning.py.
+pytestmark = pytest.mark.filterwarnings("ignore:Solver tf = .* recording interval:UserWarning")
+
 BACKENDS = ("Python", "C", "Rust")
 IDS = ("python", "cpp", "rust")
 IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])

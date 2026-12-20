@@ -9,6 +9,7 @@ falling back to default behaviour.
 
 from __future__ import annotations
 
+import math
 import sys
 import warnings
 from collections.abc import Collection
@@ -514,6 +515,67 @@ def warn_if_j_gravity_unused(environment: Any, dynamics: Any, solver: Any = None
                 stacklevel=3,
             )
             return
+
+
+# Same tolerance as the propagators' step grid (helpers/math/time/_time_grid.py).
+_GRID_RTOL = 4.0 * sys.float_info.epsilon
+
+
+def _record_step(solver: Any) -> float | None:
+    """The solver's fixed step [s] on which result rows are recorded, or None if unknown."""
+    if type(solver).__name__ == "Solver":
+        coupled = getattr(solver, "coupled", None)
+        solver = coupled if coupled is not None else getattr(solver, "orbital", None)
+    dt = getattr(getattr(solver, "propagator", None), "dt", None)
+    try:
+        dt = float(dt)
+    except (TypeError, ValueError):
+        return None
+    return dt if np.isfinite(dt) and dt > 0.0 else None
+
+
+def warn_if_tf_off_record_grid(solver: Any, resultsformat: Any) -> None:
+    r"""Warn when the final time ``tf`` is not a recorded row.
+
+    Results hold the rows at whole steps ``k`` of the solver step ``dt``
+    with ``k`` a multiple of ``ResultsFormat.N``. The run still integrates
+    to ``tf``, but when ``tf`` is not a multiple of ``dt * N`` the state at
+    ``tf`` is not in the result: the last row is the last multiple of
+    ``dt * N`` before it. ``tf`` counts as a whole step within the same
+    relative rounding tolerance the propagators use, so ``tf = 0.3`` with
+    ``dt = 0.1`` is step 3. The check runs once, at setup, and is the same
+    on every backend.
+    """
+    dt = _record_step(solver)
+    tf = getattr(solver, "tf", None)
+    if type(solver).__name__ == "Solver" and getattr(solver, "coupled", None) is not None:
+        tf = getattr(solver.coupled, "tf", tf)
+    try:
+        tf = float(tf)
+    except (TypeError, ValueError):
+        return
+    every = getattr(resultsformat, "N", 1) if resultsformat is not None else 1
+    if dt is None or not np.isfinite(tf) or tf < 0.0 or isinstance(every, bool):
+        return
+    try:
+        every = int(every)
+    except (TypeError, ValueError):
+        return
+    if every < 1:
+        return
+    steps = round(tf / dt)
+    if abs(tf - steps * dt) <= _GRID_RTOL * tf and steps % every == 0:
+        return
+    whole = steps if abs(tf - steps * dt) <= _GRID_RTOL * tf else math.floor(tf / dt)
+    last = (whole // every) * every * dt
+    warnings.warn(
+        f"Solver tf = {tf:.12g} s is not a multiple of the recording interval dt * N = "
+        f"{dt:.12g} s x {every} = {dt * every:.12g} s. The run integrates to tf, but the "
+        f"last recorded row is at {last:.12g} s and the state at tf is not in the result. "
+        "Choose tf as a multiple of dt * ResultsFormat.N to record it.",
+        UserWarning,
+        stacklevel=3,
+    )
 
 
 # Largest attitude correction [rad] one gyro update may make before the MEKF's

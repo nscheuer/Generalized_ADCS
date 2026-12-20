@@ -47,6 +47,10 @@ from GenADCS import (
     simulate_constellation,
 )
 
+# Some runs here end between recorded rows. The tf-grid warning itself is
+# tested in tests/conformance/propagation/test_tf_record_grid_warning.py.
+pytestmark = pytest.mark.filterwarnings("ignore:Solver tf = .* recording interval:UserWarning")
+
 BACKENDS = ("Python", "C", "Rust")
 JD = 2_461_000.5
 EARTH_RADIUS_M = 6_378_137.0

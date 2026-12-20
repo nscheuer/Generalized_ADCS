@@ -102,6 +102,11 @@ $$
 
 ::::
 
+## Assumptions and limitations
+
+- The spacecraft is rigid. Mass, inertia and centre of mass stay constant during a run, also when thrusters fire.
+- Each panel is a one-sided flat rectangle. The drag and SRP models do not let panels shade each other. See [Drag model](../dynamics/drag_model.md) and [Solar radiation pressure](../dynamics/srp_model.md).
+
 <!-- Python module pages: generated start -->
 
 ## Python modules

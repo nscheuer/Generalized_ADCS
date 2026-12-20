@@ -4,7 +4,6 @@ pub enum SimulationBackend {
     Python,
     C,
     Rust,
-    Jax,
 }
 
 impl SimulationBackend {
@@ -14,8 +13,7 @@ impl SimulationBackend {
             "Python" => Ok(Self::Python),
             "C" => Ok(Self::C),
             "Rust" => Ok(Self::Rust),
-            "JAX" => Ok(Self::Jax),
-            _ => Err("backend must be Python, C, Rust, or JAX"),
+            _ => Err("backend must be Python, C, or Rust"),
         }
     }
 
@@ -25,12 +23,11 @@ impl SimulationBackend {
             Self::Python => "Python",
             Self::C => "C",
             Self::Rust => "Rust",
-            Self::Jax => "JAX",
         }
     }
 }
 
-/// Top-level simulation configuration specifying the backend and epoch.
+/// Stored simulation configuration holding a backend label and epoch.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SimulationConfig {
     /// Canonical execution backend name.

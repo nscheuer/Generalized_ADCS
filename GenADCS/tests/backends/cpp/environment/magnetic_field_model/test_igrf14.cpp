@@ -15,7 +15,7 @@ int main() {
   bool old_epoch = false;
   try {
     (void)model.field(p, 2414650.5);
-  } catch (const std::out_of_range &) {
+  } catch (const std::invalid_argument &) {
     old_epoch = true;
   }
   CHECK(old_epoch);

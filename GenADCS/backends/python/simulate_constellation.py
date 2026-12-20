@@ -45,6 +45,7 @@ from GenADCS.backends.shared.validation import (
     warn_if_j_gravity_unused,
     warn_if_initial_wheel_momentum_clipped,
     warn_if_mekf_step_unreliable,
+    warn_if_tf_off_record_grid,
 )
 
 from .config import DynamicsConfig
@@ -1043,6 +1044,9 @@ def simulate_constellation(
     record_every = resultsformat.N
     if isinstance(record_every, bool) or record_every < 1:
         raise ValueError("resultsformat.N must be a positive integer")
+    # Other solvers delegate to simulate(), which issues its own warning.
+    if synchronous:
+        warn_if_tf_off_record_grid(solver, resultsformat)
 
     estimator_flags, ctrl_log_flags = _log_flags(resultsformat, sat_list)
     # Check the entire fleet before sampling or controlling its first member.

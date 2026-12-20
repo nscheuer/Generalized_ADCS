@@ -45,6 +45,10 @@ from GenADCS.backends.python.environment.atmosphere import NRLMSISE00
 from GenADCS.backends.python.environment.ephemeris import DE421
 from GenADCS.backends.python.environment.magnetic_field_model import IGRF14
 
+# Some runs here end between recorded rows. The tf-grid warning itself is
+# tested in tests/conformance/propagation/test_tf_record_grid_warning.py.
+pytestmark = pytest.mark.filterwarnings("ignore:Solver tf = .* recording interval:UserWarning")
+
 
 _POINTING_INPUTS = OnboardInputs(attitude="ideal", angular_rate="ideal", wheel_momentum="ideal")
 
