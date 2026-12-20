@@ -8,12 +8,12 @@ Control*, Springer, 2014, ch. 3, doi:10.1007/978-1-4939-0802-8.
 import numpy as np
 
 from GenADCS.backends.cpp.dynamics._dynamics import DISTURBANCE_STREAM, constant_torque
-from GenADCS.backends.shared._body_disturbances import noise_profile
+from GenADCS.backends.shared._body_disturbances import BodyDisturbance, noise_profile
 
-from .._body_disturbances import finite_vector, noise_factor
+from .._body_disturbances import finite_vector
 
 
-class ConstantTorqueModel:
+class ConstantTorqueModel(BodyDisturbance):
     r"""Constant body-frame torque :math:`\tau = \tau_0 + n`.
 
     The noise :math:`n` is drawn once per plant step ``dt`` and held over the
@@ -25,8 +25,7 @@ class ConstantTorqueModel:
 
     def __init__(self, torque_b, noise=None):
         self.torque_b = finite_vector(torque_b, "torque_b")
-        self.noise = noise
-        self.noise_factor = noise_factor(noise)
+        super().__init__(noise)
 
     def evaluate(self, seed=0, tick=0, stream=DISTURBANCE_STREAM):
         """Evaluate the body torque held over plant step ``tick`` [N m]."""

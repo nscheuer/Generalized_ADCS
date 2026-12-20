@@ -18,12 +18,12 @@ except ModuleNotFoundError as exc:
     hint = "From the GenADCS source root, run 'just -f build.cpp.just build' in this environment."
     raise ModuleNotFoundError(f"{exc}. {hint}", name=exc.name, path=exc.path) from exc
 
-from GenADCS.backends.shared._body_disturbances import noise_profile
+from GenADCS.backends.shared._body_disturbances import BodyDisturbance, noise_profile
 
-from .._body_disturbances import finite_vector, noise_factor
+from .._body_disturbances import finite_vector
 
 
-class BodyFixedForceModel:
+class BodyFixedForceModel(BodyDisturbance):
     r"""Force fixed in the body frame, applied at ``point_b``.
 
     It gives the force :math:`F = F_0 + n` and the torque
@@ -39,8 +39,7 @@ class BodyFixedForceModel:
     def __init__(self, force_b, point_b=None, noise=None):
         self.force_b = finite_vector(force_b, "force_b")
         self.point_b = None if point_b is None else finite_vector(point_b, "point_b")
-        self.noise = noise
-        self.noise_factor = noise_factor(noise)
+        super().__init__(noise)
 
     def evaluate(self, q_b_from_i, center_of_mass=(0.0, 0.0, 0.0), seed=0, tick=0,
                  stream=DISTURBANCE_STREAM):

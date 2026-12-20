@@ -13,6 +13,7 @@ Every expected value comes from a closed form, not from a backend:
 """
 
 from importlib import import_module
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -35,6 +36,7 @@ from GenADCS import (
     RK4AttitudePropagator,
     Satellite,
     SatelliteGeometry,
+    SimulationResult,
     Solver,
     State,
     simulate,
@@ -309,6 +311,54 @@ def test_constellation_records_the_draw_each_satellite_flies(backend: str) -> No
         np.testing.assert_allclose(np.diff(momentum, axis=0) / dt, sat.fields["disturbance_torque"][:-1],
                                    rtol=0, atol=1e-15)
     assert not np.array_equal(sats[0].fields["disturbance_torque"], sats[1].fields["disturbance_torque"])
+
+
+@pytest.mark.parametrize("backend", ("python", "cpp", "rust"))
+def test_standalone_noise_replacement(backend: str) -> None:
+    dynamics = import_module(f"GenADCS.backends.{backend}.dynamics")
+    torque = dynamics.ConstantTorqueModel(np.zeros(3), GaussianWhiteNoise(1e-5))
+    leak = dynamics.BodyFixedForceModel(np.zeros(3))
+    z = _held_draws(7, 1.0, 1)[0]
+    for model in (torque, leak):
+        model.noise = Noise(np.diag([1e-10, 4e-10, 9e-10]), mean=1e-5, bounds=(-2e-5, 2e-5))
+    expected = np.clip(1e-5 + np.array([1e-5, 2e-5, 3e-5]) * z, -2e-5, 2e-5)
+    np.testing.assert_allclose(torque.evaluate(seed=7), expected, rtol=0, atol=1e-19)
+    np.testing.assert_allclose(leak.evaluate(IDENTITY, seed=7)[0], expected, rtol=0, atol=1e-19)
+
+    torque.noise = leak.noise = None
+    np.testing.assert_array_equal(torque.evaluate(seed=7), np.zeros(3))
+    np.testing.assert_array_equal(leak.evaluate(IDENTITY, seed=7)[0], np.zeros(3))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_replaced_noise_drives_plant_recording_and_replay(backend: str, tmp_path: Path) -> None:
+    torque = ConstantTorqueModel(np.zeros(3), GaussianWhiteNoise(1e-5))
+    leak = BodyFixedForceModel(np.zeros(3))
+    dynamics = DynamicsConfig(forces=[leak], torques=[torque])
+    torque.noise = GaussianWhiteNoise(4e-5)
+    leak.noise = GaussianWhiteNoise(2e-5)
+    dt, inertia, seed = 0.5, 0.2, 7
+    result = simulate(
+        Satellite(SatelliteGeometry(10.0, inertia * np.eye(3), []), ADCSSubsystem(sensors=[], N=1)),
+        Environment(), dynamics,
+        State(AttitudeState(IDENTITY, np.zeros(3)),
+              OrbitalState.from_cartesian([R0, 0., 0.], [0., 7600., 0.], 2461000.5)),
+        _solver("coupled_rk4", dt, 1.0), backend=backend,
+        resultsformat=ResultsFormat(**FIELDS), seed=seed,
+    )
+    fields = result.satellites["sat_000"].fields
+    # The leak acts through the centre of mass. Only the torque changes angular momentum.
+    expected = _held_draws(seed, 4e-5, 2, STREAM + 1)
+    np.testing.assert_allclose(inertia * np.diff(fields["satellite_rate"], axis=0),
+                               dt * expected, rtol=0, atol=1e-18)
+    np.testing.assert_allclose(fields["disturbance_torque"][:2], expected, rtol=0, atol=1e-18)
+    np.testing.assert_allclose(fields["body_fixed_force"][0], _held_draws(seed, 2e-5, 1)[0],
+                               rtol=0, atol=1e-18)
+    path = tmp_path / "reassigned.h5"
+    result.save(path)
+    replay = SimulationResult.load(path).rerun().satellites["sat_000"].fields
+    for name in ("satellite_rate", "satellite_velocity", "disturbance_torque", "body_fixed_force"):
+        np.testing.assert_array_equal(fields[name], replay[name])
 
 
 @pytest.mark.parametrize("backend", ("python", "cpp", "rust"))

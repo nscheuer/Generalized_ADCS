@@ -6,13 +6,13 @@ Control*, Springer, 2014, ch. 3, doi:10.1007/978-1-4939-0802-8.
 """
 import numpy as np
 
-from GenADCS.backends.shared._body_disturbances import noise_profile
+from GenADCS.backends.shared._body_disturbances import BodyDisturbance, noise_profile
 
-from .._body_disturbances import finite_vector, noise_factor
+from .._body_disturbances import finite_vector
 from .._dynamics import DISTURBANCE_STREAM, body_fixed_force
 
 
-class BodyFixedForceModel:
+class BodyFixedForceModel(BodyDisturbance):
     r"""Force fixed in the body frame, applied at ``point_b``.
 
     It gives the force :math:`F = F_0 + n` and the torque
@@ -28,8 +28,7 @@ class BodyFixedForceModel:
     def __init__(self, force_b, point_b=None, noise=None):
         self.force_b = finite_vector(force_b, "force_b")
         self.point_b = None if point_b is None else finite_vector(point_b, "point_b")
-        self.noise = noise
-        self.noise_factor = noise_factor(noise)
+        super().__init__(noise)
 
     def evaluate(self, q_b_from_i, center_of_mass=(0.0, 0.0, 0.0), seed=0, tick=0, stream=DISTURBANCE_STREAM):
         """Evaluate the inertial force [N] and body torque [N m] held over ``tick``."""
