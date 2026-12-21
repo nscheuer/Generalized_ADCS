@@ -8,15 +8,19 @@ void bind_internal_state(py::module_ &m) {
   py::class_<InternalState>(m, "InternalState",
                             "Internal actuator state: the angular momentum of each reaction "
                             "wheel.")
-      .def(py::init([](py::object v) {
-             return InternalState(variable(v, "wheel_momentum"));
-           }),
+      .def(py::init([](py::object v) { return InternalState(variable(v, "wheel_momentum")); }),
            py::arg("wheel_momentum") = py::list(),
            "Create the state from wheel_momentum, a finite 1D array with one reaction-wheel "
            "angular momentum per wheel in N m s. The default is no wheels.")
       .def_property(
-          "wheel_momentum", [](const InternalState &s) { return to_array(s.wheel_momentum); },
-          [](InternalState &s, py::object v) { s = InternalState(variable(v, "wheel_momentum")); })
+          "wheel_momentum",
+          [](const InternalState &s) {
+            auto momentum = to_array(s.wheel_momentum);
+            momentum.attr("setflags")(false);
+            return momentum;
+          },
+          [](InternalState &s, py::object v) { s = InternalState(variable(v, "wheel_momentum")); },
+          "Read-only momenta in N m s. Assign the complete vector to replace them.")
       .def_static(
           "from_python",
           [](py::object s) {

@@ -37,6 +37,7 @@ A result from 3.0 can differ from the same setup on 0.2.2 or on an earlier 3.0 b
 
 ### Conventions
 
+- **Wheel initial conditions.** The `wheel_momentum` arrays on `InternalState` and `WheelMomentumState` are read-only on all backends. Previously, an in-place edit changed Python state but silently edited a temporary copy on C++ and Rust. [Copy, edit and assign the complete vector](../backends/state/internal_state.md) before a run (#1087).
 - **Low-level noisy measurements.** Python measurement kernels now require an explicit standard normal draw when noise is enabled. Previously, omitting it repeated the same sample. C++ kernels taking a draw pointer now reject a null pointer for noisy readings instead of silently omitting noise. Sensor objects and `simulate()` already supply their own draws.
 
 - **Attitude quaternion.** The state stores `q_body_from_gcrf`, the rotation from inertial to body. 0.2.2 stored the body-to-inertial quaternion. Take the conjugate when you move a quaternion between them. See [Migrating](migrating_from_0_2.md).

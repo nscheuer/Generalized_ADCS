@@ -18,6 +18,21 @@ contributes its stored `h` and each 3.0 wheel starts at rest. Supplying
 `rotational_inertia` on every wheel. Use `wheel_momentum=` without a subsystem
 to supply momenta directly.
 
+## Changing the initial momentum
+
+On every backend, reading `state.internal.wheel_momentum` gives a read-only
+NumPy array. To edit a wheel before a run, copy the array and assign the
+complete vector back in wheel order.
+
+```python
+momentum = state.internal.wheel_momentum.copy()
+momentum[0] = 0.008  # N m s
+state.internal.wheel_momentum = momentum
+```
+
+Replacement copies the input. It must be one-dimensional and finite.
+The wheel count is checked against the spacecraft during setup.
+
 ## API Reference
 
 ::::{tab-set}
