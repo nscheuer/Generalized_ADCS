@@ -25,9 +25,10 @@ struct Trajectory {
 /// recorded, and the whole number of dt steps completed (-1 when the step ends
 /// between stops or on a tf that is not one). Returns true if it changed the
 /// runtime.
-using Observer = std::function<bool(double, const Vector &, bool, long long)>;
+using Observer = std::function<bool(double elapsed_s, const Vector &state, bool recorded,
+                                    long long completed_steps)>;
 using SignalCheck = std::function<void()>;
-using Progress = std::function<void(std::size_t)>;
+using Progress = std::function<void(std::size_t steps_advanced)>;
 /// Integrate coupled 6-DOF dynamics with fixed-step RK4.
 /// Start at UTC Julian date jd with state y. Step by dt seconds until tf seconds.
 Trajectory integrate_rk4(Vector y, double jd, double dt, double tf,

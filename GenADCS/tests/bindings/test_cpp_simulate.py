@@ -32,6 +32,27 @@ cpp_solver = importlib.import_module("GenADCS.backends.cpp.solver")
 python_state = importlib.import_module("GenADCS.backends.python.state")
 
 
+def test_constellation_keywords_reach_native_validation() -> None:
+    with pytest.raises(ValueError, match="progress_chunk_steps must be positive"):
+        cpp_separate.simulate_constellation_coupled(
+            initials=[],
+            initial_julian_date=2451545.0,
+            dt=1.0,
+            tf=2.0,
+            record_every=1,
+            runtimes=[],
+            adcss=[],
+            seeds=[],
+            fields=set(),
+            progress=False,
+            progress_chunk_steps=0,
+            obcs=[],
+            model_runtimes=[],
+            model_adcss=[],
+            threads=1,
+        )
+
+
 def test_simulate_passes_native_integrator_samples_to_result_recorder() -> None:
     state = python_state.State(
         python_state.AttitudeState([1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0]),

@@ -71,7 +71,7 @@ class NoController final : public Controller {
 public:
   int kind() const override { return CTRL_NONE; }
   void
-  validate_sensors(const std::vector<std::string> & /*sensor_types*/) const override {}
+  validate_sensors([[maybe_unused]] const std::vector<std::string> &sensor_types) const override {}
   Eigen::VectorXd to_params() const override { return Eigen::VectorXd::Zero(1); }
 };
 

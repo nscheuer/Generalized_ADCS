@@ -47,7 +47,7 @@ public:
 
   int kind() const override { return CTRL_ATTITUDE; }
   void
-  validate_sensors(const std::vector<std::string> & /*sensor_types*/) const override {}
+  validate_sensors([[maybe_unused]] const std::vector<std::string> &sensor_types) const override {}
   Eigen::VectorXd to_params() const override;
 
   const std::shared_ptr<Feedback> &feedback() const { return feedback_; }

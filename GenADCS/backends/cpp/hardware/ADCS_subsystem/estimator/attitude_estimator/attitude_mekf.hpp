@@ -85,8 +85,8 @@ struct Sensor {
 };
 /// Count a finite reading that a filter could not use. The update and the
 /// reason only document the call site: every backend reports the same text.
-inline void report_skipped(const Sensor &sensor, const std::string & /*update*/,
-                           const std::string & /*reason*/) {
+inline void report_skipped(const Sensor &sensor, [[maybe_unused]] const std::string &update,
+                           [[maybe_unused]] const std::string &reason) {
   if (sensor.skipped)
     ++*sensor.skipped;
 }

@@ -22,7 +22,7 @@ std::array<std::uint32_t, 4> philox4x32(std::uint64_t seed, std::uint64_t tick,
                                         std::uint32_t sensor,
                                         std::uint32_t block);
 /// @brief Reject boolean seeds.
-inline std::uint64_t validate_seed(bool) {
+inline std::uint64_t validate_seed([[maybe_unused]] bool seed) {
   throw std::invalid_argument("seed must be an integer in [0, 2**64)");
 }
 /// @brief Validate an integral seed and convert it to uint64_t.

@@ -10,7 +10,7 @@ struct RK4Workspace {
 };
 /// Position and velocity from an independent orbit at an offset in seconds.
 using OrbitSample = Eigen::Matrix<double, 6, 1>;
-using OrbitAt = std::function<OrbitSample(double)>;
+using OrbitAt = std::function<OrbitSample(double elapsed_s)>;
 /// Copy three scalars at a time so an AVX load never spans a Vector3d.
 inline OrbitSample orbit_sample(const Eigen::Vector3d &position, const Eigen::Vector3d &velocity) {
   OrbitSample result;
