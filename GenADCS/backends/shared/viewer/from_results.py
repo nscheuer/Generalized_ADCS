@@ -551,7 +551,7 @@ def _compute_thruster_active(
             if 0 <= oid < len(obc_maps):
                 mode_acts = obc_maps[oid]
         for idx, thr in enumerate(thrusters):
-            enabled = bool(getattr(thr, "enabled", True))
+            enabled = bool(getattr(thr, "enabled", False))
             if mode_acts is not None:
                 name = getattr(thr, "name", None)
                 if name and name in mode_acts:

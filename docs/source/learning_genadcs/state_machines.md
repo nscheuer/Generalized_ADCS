@@ -299,6 +299,14 @@ The C++ and Rust backends print the same mode changes.
   ADCS mode, its settings apply last. A device omitted from a mask keeps its
   current setting. At startup the initial OBC settings apply even if a
   transition fires immediately.
+- **Enabling a thruster fires it.** In an ADCS mode, `actuators={"*": True}`
+  can start a burn even when the OBC just disabled the engine. Setup warns if
+  a wildcard leaves a thruster enabled without a later explicit entry.
+  Thrusters start off by default. Pass `enabled=True` for an initial burn.
+  To leave firing decisions to the OBC, name only the groups the ADCS mode
+  controls, for example `actuators={"reaction_wheels": True, "magnetorquers": True}`
+  on a spacecraft with both groups. Adding `"thrusters": False` at the end
+  of a wildcard mask also stops a scheduled burn on mode entry.
 - **Priorities** order transitions within one trigger type only. `After`,
   `Completion` and `auto_target` count as one type.
 - **Device keys.** On all three backends, `simulate()` resolves keys in

@@ -881,8 +881,8 @@ std::vector<double> set_actuators(const py::object &adcs, const omni::propagatio
 
   if (py::hasattr(adcs, "thrusters")) {
     for (py::handle thr : adcs.attr("thrusters")) {
-      ctx.thruster_enabled.push_back(py::hasattr(thr, "enabled") ? thr.attr("enabled").cast<bool>()
-                                                                 : true);
+      ctx.thruster_enabled.push_back(py::hasattr(thr, "enabled") &&
+                                     thr.attr("enabled").cast<bool>());
     }
   }
   return rw_max_momentum;

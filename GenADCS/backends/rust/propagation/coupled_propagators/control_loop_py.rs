@@ -1030,7 +1030,7 @@ pub(super) fn build_control_loop_context(
                 let en = if thr.hasattr("enabled")? {
                     thr.getattr("enabled")?.extract::<bool>()?
                 } else {
-                    true
+                    false
                 };
                 thruster_enabled_init.push(en);
             }

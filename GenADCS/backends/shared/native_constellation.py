@@ -35,6 +35,7 @@ from .validation import (
     warn_if_j_gravity_unused,
     warn_if_initial_wheel_momentum_clipped,
     warn_if_mekf_step_unreliable,
+    warn_if_thruster_wildcard,
     warn_if_tf_off_record_grid,
 )
 
@@ -114,6 +115,7 @@ def simulate_native_constellation(
         if synchronous:
             warn_if_mekf_step_unreliable(sat, solver)
             warn_if_initial_wheel_momentum_clipped(sat, state_list[i])
+            warn_if_thruster_wildcard(sat)
 
     check_fleet_biases(resultsformat, sat_list, entries_by_satellite)
     seeds = [_noise_seed(int(seed), i) for i in range(len(sat_list))]

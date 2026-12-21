@@ -23,8 +23,13 @@ def _run(backend, estimator, *, rate=ZERO, bias=False, wheel=False, thrust=False
     if wheel:
         wheel_args["reaction_wheels"] = [g.ReactionWheel((0, 0, 0), (1, 0, 0), 0.01, 0.2, 1.0)]
     thrusters = (
-        [g.Thruster(position=(0, 0.2, 0), orientation=(1, 0, 0), thrust=0.1, isp=220.0)]
-        if thrust else []
+        [
+            g.Thruster(
+                position=(0, 0.2, 0), orientation=(1, 0, 0), thrust=0.1, isp=220.0, enabled=True
+            )
+        ]
+        if thrust
+        else []
     )
     sat = g.Satellite(
         g.SatelliteGeometry(10.0, np.eye(3)),

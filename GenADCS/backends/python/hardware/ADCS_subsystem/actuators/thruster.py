@@ -96,7 +96,7 @@ class Thruster:
     :type noise: float
     :param bias: Constant thrust bias [N].
     :type bias: float
-    :param enabled: Whether the thruster is initially firing/enabled.
+    :param enabled: Set to True to fire immediately. Defaults to False (off).
     :type enabled: bool
     :param name: Optional human-readable actuator identifier.
     :type name: str or None
@@ -110,7 +110,7 @@ class Thruster:
     misalignment: tuple[float, float, float] = (0.0, 0.0, 0.0)
     noise: float = 0.0
     bias: float = 0.0
-    enabled: bool = True
+    enabled: bool = False
     name: str | None = None
 
     def __post_init__(self) -> None:

@@ -126,6 +126,26 @@ def resolve_actuator_masks(
     return masks  # type: ignore[return-value]
 
 
+def wildcard_enabled_thrusters(
+    spec: Mapping[object, Any] | None, thrusters: Sequence[object]
+) -> list[int]:
+    """Find thrusters whose final on command comes from an all-actuator key."""
+    if not thrusters or not spec:
+        return []
+    items = _items(spec, "actuator")
+    for index in range(len(items) - 1, -1, -1):
+        key, enabled = items[index]
+        if not isinstance(key, str) or key not in _ACTUATOR_GROUPS:
+            continue
+        if not enabled:
+            return []
+        # Any later explicit instruction takes ownership of its thrusters.
+        later = dict(items[index + 1 :])
+        mask = resolve_actuator_masks(later, (), (), thrusters, strict=False)[2]
+        return [i for i, value in enumerate(mask) if value == -1]
+    return []
+
+
 def _names(prefix: str, count: int) -> tuple[str, ...]:
     return tuple(f"{prefix}[{i}]" for i in range(count))
 
