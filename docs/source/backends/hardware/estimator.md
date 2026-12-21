@@ -957,6 +957,16 @@ of 0.5 at the limit left 109.34° of error after one update. A reading of
 For wide initial errors, check acquisition separately and consider a
 multi-vector initial fix before recursive tracking.
 
+This is a limit of linearising a clipped cosine over a wide prior, and the
+filters differ. In a matching first update, where the MEKF left about 109°,
+the EKF left 41.28° and the sequential UKF, the SRUKF and the batched UKF
+left 7.48°: their sigma points sample the unclipped cosine across the prior,
+then the filter accounts for clipping in the measurement statistics. For acquisition with coarse Sun sensors
+that can saturate, prefer one of the UKFs or a multi-vector initial fix, and
+use the MEKF and the EKF once the attitude uncertainty is moderate. The UKFs
+are not exact either: with a very wide or badly wrong prior every filter can
+fail to acquire.
+
 The sensor model, eclipse handling, the other sensors and the augmented estimators are unchanged. The augmented estimators still linearise (or pass sigma points through) the clipped cosine law. `censored_measurement_terms` and `censored_measurement_update` take their limits as arguments, so other saturating channels can use them; only the coarse Sun sensor does.
 
 ## What a reported fine-sensor angle means
