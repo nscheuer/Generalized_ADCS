@@ -17,6 +17,7 @@ from typing import Any
 
 import numpy as np
 
+from ._body_disturbances import BodyDisturbance, noise_profile
 from .controller_records import validate_controller
 from .estimator_records import estimator_kind, orbit_estimator_kind
 from .goal_records import goal_kind
@@ -335,15 +336,16 @@ def _same_model(left: Any, right: Any) -> bool:
     ):
         a, b = vars(left), vars(right)
         # Compare the effective noise settings, ignoring each wrapper's RNG state.
-        if "noise_factor" in a and "noise_factor" in b:
-            from ._body_disturbances import noise_profile
-
-            if not np.array_equal(noise_profile(a["noise"]), noise_profile(b["noise"])):
+        disturbance = isinstance(left, BodyDisturbance)
+        if disturbance:
+            if not np.array_equal(left.noise_factor, right.noise_factor):
+                return False
+            if not np.array_equal(noise_profile(left.noise), noise_profile(right.noise)):
                 return False
         return a.keys() == b.keys() and all(
             a[key] is b[key] or np.array_equal(a[key], b[key])
             for key in a
-            if key != "noise" or "noise_factor" not in a
+            if key != "noise" or not disturbance
         )
     try:
         return bool(left == right)

@@ -106,3 +106,20 @@ def test_disturbance_noise_settings_must_match(backend, settings):
     validate_simulation_config(_satellite(), backend, solver, models(**settings))
     with pytest.raises(ValueError, match="Solver.dynamics"):
         validate_simulation_config(_satellite(), backend, solver, models())
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_solver_compares_current_disturbance_amplitude(backend: str) -> None:
+    from GenADCS.backends.python.dynamics import ConstantTorqueModel
+    from GenADCS.backends.python.noise import GaussianWhiteNoise
+
+    noise = GaussianWhiteNoise(1e-5)
+    a = ConstantTorqueModel([0.0, 0.0, 0.0], noise)
+    b = ConstantTorqueModel([0.0, 0.0, 0.0], GaussianWhiteNoise(1e-5))
+    solver = SimpleNamespace(dynamics=_config(torques=[a]))
+    dynamics = _config(torques=[b])
+    b.noise = GaussianWhiteNoise(4e-5)
+    with pytest.raises(ValueError, match="Solver.dynamics"):
+        validate_simulation_config(_satellite(), backend, solver, dynamics)
+    noise.standard_deviation = 4e-5
+    validate_simulation_config(_satellite(), backend, solver, dynamics)

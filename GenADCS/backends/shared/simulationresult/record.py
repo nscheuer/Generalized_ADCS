@@ -636,9 +636,10 @@ def record_samples(
             from GenADCS.backends.python.dynamics.constant_torque_model import constant_torque
             from GenADCS.backends.shared._body_disturbances import DISTURBANCE_STREAM, noise_profile
 
+            factors = [model.noise_factor for model in body_models]
             profiles = [noise_profile(model.noise) for model in body_models]
-        if body_models and dt is None and any(np.any(np.asarray(m.noise_factor) != 0.0) for m in body_models):
-            raise ValueError("record_samples needs dt to evaluate noisy body disturbances")
+            if dt is None and any(np.any(factor != 0.0) for factor in factors):
+                raise ValueError("record_samples needs dt to evaluate noisy body disturbances")
         for row, (time, vector) in enumerate(zip(times, vectors)):
             q, rate, pos, vel = vector[:4], vector[4:7], vector[7:10], vector[10:13]
             jd = epoch_jd + time / 86400.0
@@ -649,7 +650,7 @@ def record_samples(
                 leak_force = np.zeros(3)
                 leak_torque = np.zeros(3)
                 for k, model in enumerate(body_models):
-                    factor = np.ascontiguousarray(model.noise_factor, dtype=np.float64)
+                    factor = factors[k]
                     if type(model).__name__ == "ConstantTorqueModel":
                         disturbance += constant_torque(
                             np.asarray(model.torque_b, dtype=np.float64), factor,

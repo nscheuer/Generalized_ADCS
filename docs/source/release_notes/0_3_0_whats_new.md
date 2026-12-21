@@ -75,6 +75,7 @@ The C++ and Rust orbit EKFs now use the same EGM2008 gravity scaling as Python (
 
 ### Dynamics and actuators (3.0 series)
 
+- **Replacing disturbance noise.** Changing `.noise` on a `ConstantTorqueModel` or `BodyFixedForceModel` now changes the amplitude used by the next simulation and by `evaluate()`. Earlier runs could apply the old amplitude while saving the new setting. Regenerate affected runs with the intended settings and seeds (#1081).
 - **Reaction-wheel saturation.** The momentum of a saturated wheel is conserved in the split RK4 solver and at the end-of-step wheel clip. An initial wheel momentum above its limit becomes body rate instead of being dropped (#273). `CoupledDOP853Propagator` treats saturation as an event (#286).
 - **Releasing a saturated wheel.** When several wheels reach their momentum limits, the solver checks each wheel again after holding or releasing another. An inward command can now unload a wheel that previously stayed at its limit because the solver used the old body acceleration (#959).
 - **Actuator axes.** A wheel or magnetorquer `orientation` that is not a unit vector is normalised. A zero or non-finite axis, a negative rotor inertia, a non-finite `max_torque` and an invalid `max_dipole` raise `ValueError` (#302).

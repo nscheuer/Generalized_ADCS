@@ -10,9 +10,9 @@ from numba import njit
 from numpy.typing import ArrayLike
 
 from GenADCS.backends.python.helpers.math.frames.frames import body_to_inertial
-from GenADCS.backends.shared._body_disturbances import noise_profile
+from GenADCS.backends.shared._body_disturbances import BodyDisturbance, noise_profile
 
-from .._body_disturbances import DISTURBANCE_STREAM, disturbance_draw, finite_vector, noise_factor
+from .._body_disturbances import DISTURBANCE_STREAM, disturbance_draw, finite_vector
 
 
 @njit(cache=True, nogil=True)
@@ -57,7 +57,7 @@ def body_fixed_force(
     return body_to_inertial(force, q_b_from_i), np.cross(arm_b, force)
 
 
-class BodyFixedForceModel:
+class BodyFixedForceModel(BodyDisturbance):
     r"""Force fixed in the body frame, applied at ``point_b``.
 
     It gives the force :math:`F = F_0 + n` and the torque
@@ -78,8 +78,7 @@ class BodyFixedForceModel:
     ) -> None:
         self.force_b = finite_vector(force_b, "force_b")
         self.point_b = None if point_b is None else finite_vector(point_b, "point_b")
-        self.noise = noise
-        self.noise_factor = noise_factor(noise)
+        super().__init__(noise)
 
     def evaluate(
         self,
