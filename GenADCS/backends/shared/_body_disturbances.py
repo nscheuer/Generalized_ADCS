@@ -69,6 +69,19 @@ def noise_profile(noise: object) -> np.ndarray | None:
     return profile
 
 
+class BodyDisturbance:
+    """Noise configuration shared by constant torques and body-fixed forces."""
+
+    def __init__(self, noise: object) -> None:
+        noise_factor(noise)  # Reject invalid inputs at construction as before.
+        self.noise = noise
+
+    @property
+    def noise_factor(self) -> np.ndarray:
+        """Derive the factor from the same noise object as the mean and bounds."""
+        return noise_factor(self.noise)
+
+
 def finite_vector(value: object, name: str) -> np.ndarray:
     """Return ``value`` as a finite float 3-vector or raise ``ValueError``."""
     vector = np.ascontiguousarray(value, dtype=np.float64)

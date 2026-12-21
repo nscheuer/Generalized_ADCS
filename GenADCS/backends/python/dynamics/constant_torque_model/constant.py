@@ -9,9 +9,9 @@ import numpy as np
 from numba import njit
 from numpy.typing import ArrayLike
 
-from GenADCS.backends.shared._body_disturbances import noise_profile
+from GenADCS.backends.shared._body_disturbances import BodyDisturbance, noise_profile
 
-from .._body_disturbances import DISTURBANCE_STREAM, disturbance_draw, finite_vector, noise_factor
+from .._body_disturbances import DISTURBANCE_STREAM, disturbance_draw, finite_vector
 
 
 @njit(cache=True, nogil=True)
@@ -50,7 +50,7 @@ def constant_torque(
     return torque
 
 
-class ConstantTorqueModel:
+class ConstantTorqueModel(BodyDisturbance):
     r"""Constant body-frame torque :math:`\tau = \tau_0 + n`.
 
     The noise :math:`n` is drawn once per plant step ``dt`` and held over the
@@ -65,8 +65,7 @@ class ConstantTorqueModel:
 
     def __init__(self, torque_b: ArrayLike, noise: object = None) -> None:
         self.torque_b = finite_vector(torque_b, "torque_b")
-        self.noise = noise
-        self.noise_factor = noise_factor(noise)
+        super().__init__(noise)
 
     def evaluate(
         self, seed: int = 0, tick: int = 0, stream: int = DISTURBANCE_STREAM

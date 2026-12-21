@@ -132,8 +132,6 @@ RUNTIME_STATE: dict[str, frozenset[str]] = {name: frozenset(names) for name, nam
     "DE421": {"_data", "_segments", "_times"},
     **{name: {"gravitational_parameter_m3_s2", "reference_radius_m"}
        for name in ("J2", "J3", "J4", "J5", "J6", "JGravityModel")},
-    "ConstantTorqueModel": {"noise_factor"},
-    "BodyFixedForceModel": {"noise_factor"},
     "LunisolarForceModel": {"segments", "times", "data"},
 }.items()}
 
@@ -427,8 +425,8 @@ _DYNAMICS_FIELDS: dict[str, dict] = {
     "ConstantTorqueModel": {"torque_b": "a", "noise": "o"},
     "BodyFixedForceModel": {"force_b": "a", "point_b": "oa", "noise": "o"},
 }
-# Models rebuilt through their constructor, which derives ``noise_factor`` (see RUNTIME_STATE).
-_DYNAMICS_DERIVED = frozenset({"ConstantTorqueModel", "BodyFixedForceModel"})
+# Rebuild through the constructor to validate the saved disturbance inputs.
+_DYNAMICS_CONSTRUCTED = frozenset({"ConstantTorqueModel", "BodyFixedForceModel"})
 _EPHEMERIS_ARRAYS = ("segments", "times", "data")
 
 
@@ -515,7 +513,7 @@ def decode_dynamics_model(entry: dict, environment, backend: str):
         raise CodecError(f"unknown dynamics type {name!r} for the {backend} backend")
     cls = resolve_class(backend, "dynamics", name)
     config = entry["config"]
-    if name in _DYNAMICS_DERIVED:
+    if name in _DYNAMICS_CONSTRUCTED:
         model = cls(**{key: _decode_field(config[key], kind, backend) for key, kind in fields.items()})
     else:
         model = cls.__new__(cls)

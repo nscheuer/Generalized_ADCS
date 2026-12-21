@@ -1,4 +1,11 @@
-"""Example: AugmentedAttitudeUKF estimating the satellite inertia matrix."""
+"""Example: AugmentedAttitudeUKF estimating the satellite inertia matrix.
+
+Inertia is observable only while the body accelerates: the filter compares the
+known wheel torque with the change in rate. Holding one rate gives it almost
+nothing to work with, so the example commands a sequence of rate goals about
+each body axis and one oblique axis (persistent excitation). The second figure
+shows the relative error of each principal moment of inertia over time.
+"""
 
 # Select the backend for this example: "rust", "cpp", or "python".
 backend = "python"
@@ -15,6 +22,47 @@ from GenADCS.backends.shared.plotting import (
     EstimatedRatePlot,
     plot,
 )
+
+# Persistent excitation: a new rate goal every EXCITATION_PERIOD_S seconds,
+# cycling through these body rates [rad/s].
+EXCITATION_PERIOD_S = 20.0
+EXCITATION_RATES = (
+    (0.1, 0.0, 0.0),
+    (0.0, 0.1, 0.0),
+    (0.0, 0.0, 0.1),
+    (-0.06, 0.06, -0.06),
+)
+
+
+def principal_inertia_error(estimated_inertia, true_inertia):
+    """Relative error of each principal moment, rows in time, smallest moment first."""
+    e = np.asarray(estimated_inertia, dtype=float)
+    full = np.stack(
+        [
+            np.stack([e[:, 0], e[:, 3], e[:, 4]], axis=-1),
+            np.stack([e[:, 3], e[:, 1], e[:, 5]], axis=-1),
+            np.stack([e[:, 4], e[:, 5], e[:, 2]], axis=-1),
+        ],
+        axis=-2,
+    )
+    true_moments = np.linalg.eigvalsh(true_inertia)
+    return (np.linalg.eigvalsh(full) - true_moments) / true_moments
+
+
+def plot_inertia_error(times, error, *, show):
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots()
+    for i in range(error.shape[1]):
+        ax.semilogy(times, np.abs(error[:, i]) * 100.0, label=f"principal moment {i + 1}")
+    ax.set_xlabel("Time [s]")
+    ax.set_ylabel("|relative error| [%]")
+    ax.set_title("Estimated inertia error against the true inertia")
+    ax.grid(True, which="both", alpha=0.3)
+    ax.legend()
+    if not show:
+        plt.close(fig)
+    return fig
 
 
 def run_example(*, show: bool = True, backend: str = backend):
@@ -92,12 +140,23 @@ def run_example(*, show: bool = True, backend: str = backend):
         feedforward=Passthrough(),
         allocator=L2Allocator(),
     )
+    # Step through the excitation rates for the whole run.
+    tf = 180.0
+    schedule = [
+        np.array(EXCITATION_RATES[k % len(EXCITATION_RATES)])
+        for k in range(int(tf / EXCITATION_PERIOD_S))
+    ]
     adcs_sm = ADCSStateMachine(
         initial="rate_control",
+        timeline=[
+            (k * EXCITATION_PERIOD_S, AngularRateGoal(rate))
+            for k, rate in enumerate(schedule)
+            if k > 0
+        ],
         modes=[
             ADCSMode(
                 "rate_control",
-                goal=AngularRateGoal(np.array([0.0, 0.0, 0.0])),
+                goal=AngularRateGoal(schedule[0]),
                 controller=controller,
                 sensors={"*": True},
                 actuators={"ReactionWheel": True},
@@ -124,7 +183,7 @@ def run_example(*, show: bool = True, backend: str = backend):
         env,
         DynamicsConfig(),
         state,
-        CoupledSolver(CoupledRK4Propagator(0.5), tf=180.0, progress=False),
+        CoupledSolver(CoupledRK4Propagator(0.5), tf=tf, progress=False),
         backend={"python": "Python", "cpp": "C", "rust": "Rust"}[backend],
         resultsformat=ResultsFormat(
             estimated_attitude=True,
@@ -135,7 +194,14 @@ def run_example(*, show: bool = True, backend: str = backend):
     )
     sat_res = result.satellites["sat_000"]
     print(f"[{backend}] Final estimated inertia:", sat_res.estimated_inertia[-1])
+    error = principal_inertia_error(sat_res.estimated_inertia, true_inertia)
+    print(
+        f"[{backend}] Principal-moment relative error at start / end [%]:",
+        np.round(error[0] * 100.0, 3),
+        np.round(error[-1] * 100.0, 3),
+    )
     plot(result, EstimatedRatePlot(), EstimatedInertiaPlot(), layout=(1, 2), show=show)
+    plot_inertia_error(sat_res.times_s, error, show=show)
     if show:
         import matplotlib.pyplot as plt
         plt.show()

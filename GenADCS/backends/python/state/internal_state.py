@@ -27,16 +27,20 @@ class InternalState:
     r"""Internal actuator state storing reaction wheel angular momenta.
 
     :param wheel_momentum: 1D array of reaction wheel angular momenta in N*m*s.
+        The stored array is read-only. Assign a complete vector to replace it.
     :type wheel_momentum: np.ndarray
 
     """
     wheel_momentum: np.ndarray = field(default_factory=lambda: np.empty(0))
 
-    def __post_init__(self) -> None:
-        momentum = np.asarray(self.wheel_momentum, dtype=np.float64)
-        if momentum.ndim != 1 or not np.all(np.isfinite(momentum)):
-            raise ValueError("wheel_momentum must be a finite 1D array")
-        self.wheel_momentum = np.ascontiguousarray(momentum)
+    def __setattr__(self, name: str, value: object) -> None:
+        if name == "wheel_momentum":
+            momentum = np.asarray(value, dtype=np.float64)
+            if momentum.ndim != 1 or not np.all(np.isfinite(momentum)):
+                raise ValueError("wheel_momentum must be a finite 1D array")
+            # Immutable backing storage also detaches the caller's input buffer.
+            value = np.frombuffer(momentum.tobytes(), dtype=np.float64)
+        object.__setattr__(self, name, value)
 
 
 class WheelMomentumState(InternalState):

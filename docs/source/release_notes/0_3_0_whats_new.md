@@ -37,6 +37,7 @@ A result from 3.0 can differ from the same setup on 0.2.2 or on an earlier 3.0 b
 
 ### Conventions
 
+- **Wheel initial conditions.** The `wheel_momentum` arrays on `InternalState` and `WheelMomentumState` are read-only on all backends. Previously, an in-place edit changed Python state but silently edited a temporary copy on C++ and Rust. [Copy, edit and assign the complete vector](../backends/state/internal_state.md) before a run (#1087).
 - **Low-level noisy measurements.** Python measurement kernels now require an explicit standard normal draw when noise is enabled. Previously, omitting it repeated the same sample. C++ kernels taking a draw pointer now reject a null pointer for noisy readings instead of silently omitting noise. Sensor objects and `simulate()` already supply their own draws.
 
 - **Attitude quaternion.** The state stores `q_body_from_gcrf`, the rotation from inertial to body. 0.2.2 stored the body-to-inertial quaternion. Take the conjugate when you move a quaternion between them. See [Migrating](migrating_from_0_2.md).
@@ -76,6 +77,7 @@ The C++ and Rust orbit EKFs now use the same EGM2008 gravity scaling as Python (
 ### Dynamics and actuators (3.0 series)
 
 - **Thrusters start off.** Scripts that relied on continuous firing from startup must pass `enabled=True`. An ADCS mode can still switch on an engine after the OBC switched it off. Setup warns if an all-actuator wildcard enables a thruster implicitly. To leave burns to the OBC, list the attitude actuators explicitly in ADCS modes (#1086).
+- **Replacing disturbance noise.** Changing `.noise` on a `ConstantTorqueModel` or `BodyFixedForceModel` now changes the amplitude used by the next simulation and by `evaluate()`. Earlier runs could apply the old amplitude while saving the new setting. Regenerate affected runs with the intended settings and seeds (#1081).
 - **Reaction-wheel saturation.** The momentum of a saturated wheel is conserved in the split RK4 solver and at the end-of-step wheel clip. An initial wheel momentum above its limit becomes body rate instead of being dropped (#273). `CoupledDOP853Propagator` treats saturation as an event (#286).
 - **Releasing a saturated wheel.** When several wheels reach their momentum limits, the solver checks each wheel again after holding or releasing another. An inward command can now unload a wheel that previously stayed at its limit because the solver used the old body acceleration (#959).
 - **Actuator axes.** A wheel or magnetorquer `orientation` that is not a unit vector is normalised. A zero or non-finite axis, a negative rotor inertia, a non-finite `max_torque` and an invalid `max_dipole` raise `ValueError` (#302).
@@ -164,6 +166,7 @@ Body-frame error plots, the vector option, eigenvalue plots and the Close All wi
 
 ### Examples (3.0 series)
 
+- **Inertia-estimation examples converge.** `example_augmented_{mekf,ukf,srukf}_inertia.py` held one rate goal, which gave the filters too little excitation, and their inertia estimates stalled 6-16 % off in the principal moments. They now step the rate goal about each body axis and one oblique axis every 20 s, print the principal-moment error and plot it against the true inertia; after the same 180 s the error is below 0.2 % (#1071).
 - **Face photodiodes in the flagship examples.** `plotting/sensors/flagship_leo_all_sensors.py` and `plotting/estimators/flagship_leo_all_sensors.py` mounted the ±x and ±y coarse Sun sensors facing the opposite face, so each read the Sun from the face across from it. They now face their own face, which changes the coarse Sun sensor readings and the estimates of those two examples (#1070).
 
 ## Not in 3.0
