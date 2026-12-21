@@ -5,6 +5,7 @@ feature drops or mixes up fails under its own name. The runs are cached, so
 adding a device costs no extra simulation.
 """
 
+from dataclasses import replace
 from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,7 +13,6 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import pytest
 
-from GenADCS import OnboardInputs
 from GenADCS import (
     DE421,
     IGRF14,
@@ -26,6 +26,7 @@ from GenADCS import (
     Environment,
     KeplerianOrbitalPropagator,
     MonteCarloConfig,
+    OnboardInputs,
     OrbitalSolver,
     OrbitalState,
     ResultsFormat,
@@ -35,6 +36,7 @@ from GenADCS import (
     Solver,
     State,
     WheelMomentumState,
+    WheelSpeedSensor,
     simulate,
     simulate_constellation,
     simulate_mc,
@@ -49,6 +51,7 @@ from GenADCS.backends.python.hardware import (
     ReactionWheel,
     Thruster,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem import actuators
 from GenADCS.backends.python.hardware.ADCS_subsystem.goals import VectorGoal
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import (
     GNSS,
@@ -64,6 +67,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     ADCSMode,
     ADCSStateMachine,
 )
+from GenADCS.backends.shared._runtime_spec import SENSOR_CLASSES
 from GenADCS.backends.shared.simulationresult import SimulationResult
 
 EPOCH = 2_461_000.5
@@ -355,6 +359,43 @@ def test_model_satellite_keeps_the_physical_devices(device: str, backend: str) -
         assert np.any(alternate)
         assert not np.array_equal(modeled[field][0], actual)
         np.testing.assert_allclose(modeled[field][0], -alternate, rtol=1e-10, atol=1e-15)
+
+
+@pytest.mark.parametrize("target", ["Python", "Rust"])
+def test_native_cpp_device_replay(target: str, tmp_path: Path) -> None:
+    """Exercise the containers that native C++ devices actually save to HDF5."""
+    # A new device needs hardware and an observable history in this fixture.
+    actuator_names = {
+        name
+        for name, cls in vars(actuators).items()
+        if isinstance(cls, type) and cls.__module__.startswith(actuators.__name__ + ".")
+    }
+    assert set(OUTPUT) == set(SENSOR_CLASSES) | actuator_names
+    satellite = _satellite()
+    for wheel in satellite.adcs.reaction_wheels:
+        wheel.speed_sensor = WheelSpeedSensor(noise=1e-6, bias=0.1)
+    result = simulate(
+        *_inputs(satellite),
+        backend="C",
+        resultsformat=replace(_format(), wheel_speed_reading=True),
+        seed=SEED,
+        onboard_inputs=OnboardInputs(
+            attitude="ideal", angular_rate="ideal", wheel_momentum="ideal"
+        ),
+    )
+    # The first run uses the C++ solver with Python hardware. Rebuild the
+    # hardware in C++ before saving so the file contains native field types.
+    native = result.rerun(backend="C")
+    loaded = SimulationResult.load(native.save(tmp_path / "devices.h5"))
+    assert loaded.configuration is not None and loaded.configuration["object_backend"] == "C"
+    replay = loaded.rerun(backend=target)
+    assert replay.configuration is not None and replay.configuration["object_backend"] == target
+    for field in (*OUTPUT.values(), "wheel_speed_reading"):
+        expected = native.satellites["sat_000"].fields[field]
+        actual = replay.satellites["sat_000"].fields[field]
+        assert np.isfinite(expected).all() and np.any(expected), field
+        scale = float(np.max(np.abs(expected)))
+        np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-9 * scale, err_msg=field)
 
 
 @every_backend
