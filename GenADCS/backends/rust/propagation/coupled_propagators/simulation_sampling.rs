@@ -1894,6 +1894,10 @@ impl SimulationSampler {
                                 .as_ref()
                                 .map(|s| s.previous_speed.as_slice()),
                         )?;
+                        // The boundary holds the previous reading, not a new
+                        // sample. Carry the predicted momentum on instead.
+                        let carried = self.wheel_speeds.is_some().then(|| inputs.clone());
+                        let rate = est.rate();
                         est.predict_interval(
                             end - start,
                             model,
@@ -1902,6 +1906,10 @@ impl SimulationSampler {
                             &mut self.previous_wheel_momenta,
                             &mut self.srukf_factor,
                         )?;
+                        if let Some(inputs) = carried {
+                            let change = super::sub3(est.rate(), rate);
+                            model.carry_momentum(&inputs, end - start, change);
+                        }
                         start = end;
                     }
                 }

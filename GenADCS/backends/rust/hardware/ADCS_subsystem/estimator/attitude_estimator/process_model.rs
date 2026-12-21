@@ -321,6 +321,22 @@ impl ProcessModel {
             end: environment,
         }
     }
+
+    /// Start the next step from the wheel momentum predicted at the end of
+    /// this one: `h_i - u_i dt - J_r,i a_i . (w_end - w_start)`. Use it where
+    /// a step ends without a new wheel reading.
+    pub fn carry_momentum(&mut self, inputs: &ProcessInputs, dt: f64, rate_change: [f64; 3]) {
+        if let Some((_, momentum)) = self.memory.as_mut() {
+            for (i, h) in momentum.iter_mut().enumerate() {
+                let a = self.wheel_axes[i];
+                let reaction =
+                    a[0] * rate_change[0] + a[1] * rate_change[1] + a[2] * rate_change[2];
+                *h = inputs.momentum[i]
+                    - inputs.commands[i] * dt
+                    - self.wheel_inertias[i] * reaction;
+            }
+        }
+    }
 }
 
 /// Environment entries `[k..k + 3]` at `t0 + s dt`, linear between the ends.

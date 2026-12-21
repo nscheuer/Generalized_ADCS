@@ -388,3 +388,101 @@ def test_first_fix_cannot_restart_a_running_filter(backend: str, path: str) -> N
     assert np.isnan(fields["estimated_position"][:4]).all()
     assert np.isfinite(fields["estimated_position"][4:]).all()
     np.testing.assert_allclose(fields["satellite_rate"][4:, 2], -0.004, atol=1e-12, rtol=0)
+
+
+def _encoder_prediction(
+    backend: str, path: str, event: str, when: float, source: Literal["ideal", "measured"]
+) -> dict[str, np.ndarray]:
+    """Predict one ADCS interval with a spinning body and a torquing X wheel."""
+    rotor, torque = 2.0**-14, 2e-3
+    rate = np.array([0.0, 0.2, 0.1])
+    thruster = event == "thruster"
+    mode = ADCSMode(
+        "spin",
+        goal=g.AngularRateGoal(rate + 0.1 * X),
+        controller=g.AttitudeController(feedback=g.QuaternionPD(kp=0.001, kd=0.1)),
+        estimator=g.AttitudeMEKF(
+            Q, rate, 1e-8 * np.eye(6), 1e-10, disturbance_torques=("thruster",) if thruster else ()
+        ),
+    )
+    sensor = g.WheelSpeedSensor() if source == "measured" else None
+    adcs = g.ADCSSubsystem(
+        N=5,
+        reaction_wheels=[
+            g.ReactionWheel(ORIGIN, AXES[0], rotor, torque, 0.01, speed_sensor=sensor)
+        ],
+        sensors=[g.Gyroscope(ZERO, Q, Q, 1.0, 1e-12 * np.eye(3), ZERO)],
+        # Through the centre of mass: a force with zero torque.
+        thrusters=[g.Thruster(position=ORIGIN, orientation=AXES[0], thrust=0.01, isp=220.0)]
+        if thruster
+        else [],
+        state_machine=ADCSStateMachine("spin", [mode]),
+    )
+    quiet: dict[str, dict[str, bool]] = {"sensors": {"*": False}}
+    if thruster:
+        quiet["actuators"] = {"Thruster": False}
+    changed: dict[str, dict[str, bool]] = {
+        "none": quiet,
+        "wheel": {"sensors": {"*": False}, "actuators": {"ReactionWheel": False}},
+        "thruster": {"sensors": {"*": False}, "actuators": {"Thruster": True}},
+    }[event]
+    machine = StateMachine(
+        initial="run",
+        modes=[Mode("run", bindings=quiet), Mode("changed", bindings=changed)],
+        transitions=[] if event == "none" else [Transition("run", "changed", After(when))],
+    )
+    with (
+        pytest.warns(ThrusterForceIgnoredWarning) if thruster and path == "split" else nullcontext()
+    ):
+        return _run(
+            backend,
+            path,
+            adcs,
+            machine,
+            g.OnboardInputs(wheel_momentum=source, orbit="ideal"),
+            rate,
+            g.ResultsFormat(
+                satellite_rate=True,
+                satellite_attitude=True,
+                estimated_rate=True,
+                estimated_attitude=True,
+            ),
+        )
+
+
+def _prediction_error(fields: dict[str, np.ndarray]) -> tuple[float, float]:
+    """Largest rate and quaternion component error of the last estimate."""
+    q, estimate = fields["satellite_attitude"][-1], fields["estimated_attitude"][-1]
+    rate = np.abs(fields["estimated_rate"][-1] - fields["satellite_rate"][-1]).max()
+    return rate, np.abs(estimate * np.sign(estimate @ q) - q).max()
+
+
+@pytest.mark.parametrize("event", ["wheel", "thruster"])
+def test_change_between_updates_keeps_measured_wheel_momentum(
+    backend: str, path: str, event: str
+) -> None:
+    # A change at t=1.0 splits the prediction from 0 to 2.5 s. No encoder
+    # sample exists there, so the second part must start from the momentum
+    # the first part predicts, not from the reading taken at t=0. The lost
+    # momentum would give a rate error near 5e-3 rad/s.
+    between = _encoder_prediction(backend, path, event, 1.0, "measured")
+    on_update = _encoder_prediction(backend, path, event, 2.5, "measured")
+    assert abs(between["satellite_rate"][-1, 0]) > 0.01  # The wheel did torque.
+    for fields in (between, on_update):
+        rate, attitude = _prediction_error(fields)
+        assert rate < 1e-9
+        assert attitude < 5e-7
+    # The simulated momentum at the change gives the same prediction.
+    ideal = _encoder_prediction(backend, path, event, 1.0, "ideal")
+    for name in ("estimated_rate", "estimated_attitude"):
+        np.testing.assert_allclose(between[name][-1], ideal[name][-1], atol=1e-11, rtol=0)
+    if event == "thruster":
+        # A zero-torque firing only splits the interval. The estimate may
+        # differ from the unsplit one by the integration error alone.
+        whole = _encoder_prediction(backend, path, "none", 0.0, "measured")
+        np.testing.assert_allclose(
+            between["estimated_rate"][-1], whole["estimated_rate"][-1], atol=1e-10, rtol=0
+        )
+        np.testing.assert_allclose(
+            between["estimated_attitude"][-1], whole["estimated_attitude"][-1], atol=1e-7, rtol=0
+        )

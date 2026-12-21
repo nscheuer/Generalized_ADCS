@@ -99,6 +99,7 @@ from .attitude_estimator.process_model import (
     SRP,
     THRUSTER,
     advance_inputs,
+    carry_momentum,
     constant_rate_model,
     disturbance_flags,
     process_model,
@@ -598,6 +599,7 @@ def prediction_interval(
     runtime: "RuntimeParameters",
     augmented: _AugmentedSpan | None = None,
     orbit_state: np.ndarray | None = None,
+    measured_wheels: bool = False,
 ) -> tuple[float, _ProcessInputs, bool]:
     """Predict across changes. Only the last span gets a measurement.
 
@@ -605,6 +607,8 @@ def prediction_interval(
     For augmented dynamics, consume every span here and return dt=0 for
     the subsequent measurement. The last return value indicates success.
     A failed intermediate prediction must never reach the measurement update.
+    With ``measured_wheels`` a change inside the interval has no encoder
+    sample, so the next span starts from the momentum the model predicts.
     """
     count = 0
     if history.size:
@@ -633,9 +637,13 @@ def prediction_interval(
         span = (now if last else end) - start
         if last and augmented is None:
             return span, inputs, True
+        rate = w.copy()
         ok = _predict_span(kind, q, w, cov, psd, params, model, inputs, span, row[c:], augmented)
         if not ok or last:
             return 0.0, inputs, ok
+        if measured_wheels:
+            # The boundary row holds the previous reading, not a new sample.
+            carry_momentum(model, inputs, span, w - rate)
         start = end
     inputs = estimator_inputs(model, y, jd, runtime, runtime.thruster_enabled, orbit_state)
     span = dt if count == 0 else now - start

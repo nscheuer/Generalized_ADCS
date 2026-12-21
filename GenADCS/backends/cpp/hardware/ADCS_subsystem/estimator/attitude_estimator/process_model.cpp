@@ -173,6 +173,13 @@ ProcessInputs ProcessModel::advance(const ProcessEnvironment &environment, Eigen
   return inputs;
 }
 
+void ProcessModel::carry_momentum(const ProcessInputs &inputs, double dt,
+                                  const Eigen::Vector3d &rate_change) {
+  const Eigen::Index n_w = inputs.momentum.size();
+  memory_momentum_ = inputs.momentum - dt * inputs.commands.head(n_w) -
+                     wheel_inertias.cwiseProduct(wheel_axes * rate_change);
+}
+
 V3 body_torque(const V4 &q, const ProcessModel &model, const ProcessInputs &inputs,
                double fraction) {
   const Eigen::Index n_w = model.wheel_axes.rows();

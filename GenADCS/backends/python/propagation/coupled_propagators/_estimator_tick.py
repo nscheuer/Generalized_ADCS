@@ -227,7 +227,9 @@ def estimator_tick(
     kind = switch_estimator(est_idx, mode, reset, est_work, est_rt, live)
     changes = est_rt.thruster_changes
     select_actuator_changes(changes, est_rt.models[est_idx])
+    measured_wheels = False
     if orbit_rt is not None and orbit_rt.wheels.speed.size:
+        measured_wheels = True
         # A filter can use its own rotor calibration, distinct from the
         # controller's. Keep truth q and w only for error diagnostics.
         process = est_rt.models[est_idx]
@@ -238,8 +240,9 @@ def estimator_tick(
                 start = (
                     2 + p.thruster_enabled.size + p.requested_wheel.size + p.requested_dipole.size
                 )
-                # Boundaries strictly inside the interval use the previous
-                # reading. A change at this tick can use the new sample.
+                # A change at this tick can use the new sample. Boundaries
+                # strictly inside the interval keep the previous reading, which
+                # the prediction replaces with the momentum it carries there.
                 for j in range(1, int(changes[0, 0]) + 1):
                     if time_reached(changes[j, 0], index * dt):
                         changes[j, start + 13 :] = y[13:]
@@ -394,6 +397,7 @@ def estimator_tick(
             p,
             (aug_state, aug_psd, aug_meta, live.previous_wheel_momenta, live.srukf_factor),
             orbit_state,
+            measured_wheels,
         )
         if ok:
             unused = np.zeros(3)  # Dynamics have already consumed the actuator inputs.
@@ -454,6 +458,7 @@ def estimator_tick(
             p,
             None,
             orbit_state,
+            measured_wheels,
         )
         refs = (
             np.full((4, 3), np.nan)
