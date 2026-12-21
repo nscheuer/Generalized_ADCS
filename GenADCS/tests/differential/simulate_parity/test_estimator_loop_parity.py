@@ -78,6 +78,9 @@ ESTIMATORS = {
     "mekf": lambda: AttitudeMEKF(IDENTITY, np.zeros(3), np.eye(6) * 1e-3, 1e-9),
     "ekf": lambda: AttitudeEKF(IDENTITY, np.zeros(3), np.eye(7) * 1e-3, 1e-9),
 }
+# The tracker looks along body -Z: NadirGoal points +Z at the Earth, and a
+# tracker facing the Earth's disc gives no reading.
+TRACKER_MOUNT = np.array([0.0, 1.0, 0.0, 0.0])
 GOALS = {"quaternion": lambda: QuaternionGoal(tuple(GOAL_Q)), "nadir": NadirGoal}
 
 
@@ -86,7 +89,7 @@ def _case(estimator: str, goal: str, solver: str) -> Case:
     sensors = [
         Gyroscope(zeros, IDENTITY, IDENTITY, 10.0, (1e-4) ** 2 * np.eye(3), zeros),
         Magnetometer(zeros, IDENTITY, IDENTITY, 1e-3, (5e-8) ** 2 * np.eye(3), zeros),
-        AutonomousStarTracker(zeros, IDENTITY, IDENTITY, 10.0, (5e-5) ** 2 * np.eye(3), zeros),
+        AutonomousStarTracker(zeros, TRACKER_MOUNT, IDENTITY, 10.0, (5e-5) ** 2 * np.eye(3), zeros),
         CoarseSunSensor(zeros, IDENTITY, IDENTITY, np.array([1.0, 0.0, 0.0]), 1.0, 10.0, 1e-6, 0.0, np.pi / 2),
     ]
     wheels = [ReactionWheel(zeros, tuple(a), 1e-4, 0.05, 0.5) for a in np.eye(3)]
@@ -171,3 +174,11 @@ def test_estimate_tracks_truth(params: tuple[str, str, str], backend: str) -> No
     err = 2.0 * np.arccos(np.clip(np.abs(np.sum(q * qe, axis=1)), 0.0, 1.0))
     assert np.all(np.isfinite(err))
     assert err[-1] < math.radians(2.0)
+
+
+@pytest.mark.parametrize("backend", ("Python", "C", "Rust"))
+@pytest.mark.parametrize("params", PARAMS, ids=IDS)
+def test_star_tracker_reports_throughout(params: tuple[str, str, str], backend: str) -> None:
+    """The tracker faces away from the Earth and the Sun, so it feeds the filter in every row."""
+    reading = np.asarray(_run(params, backend)["autonomous_star_tracker_reading"], dtype=float)
+    assert np.all(np.isfinite(reading))

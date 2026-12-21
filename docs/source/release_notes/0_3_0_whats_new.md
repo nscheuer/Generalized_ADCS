@@ -168,6 +168,7 @@ Body-frame error plots, the vector option, eigenvalue plots and the Close All wi
 
 - **Inertia-estimation examples converge.** `example_augmented_{mekf,ukf,srukf}_inertia.py` held one rate goal, which gave the filters too little excitation, and their inertia estimates stalled 6-16 % off in the principal moments. They now step the rate goal about each body axis and one oblique axis every 20 s, print the principal-moment error and plot it against the true inertia; after the same 180 s the error is below 0.2 % (#1071).
 - **Face photodiodes in the flagship examples.** `plotting/sensors/flagship_leo_all_sensors.py` and `plotting/estimators/flagship_leo_all_sensors.py` mounted the ±x and ±y coarse Sun sensors facing the opposite face, so each read the Sun from the face across from it. They now face their own face, which changes the coarse Sun sensor readings and the estimates of those two examples (#1070).
+- **Star tracker in the OBC state-machine example.** `hardware/OBC_subsystem/example_obc_state_machine.py` mounted its star tracker on body +Z, facing the Sun or the ground target in every pointing mode, where it gives no reading. It now looks along −Z. The run uses ideal onboard inputs, so its pointing results do not change (#1084).
 
 ## Not in 3.0
 
