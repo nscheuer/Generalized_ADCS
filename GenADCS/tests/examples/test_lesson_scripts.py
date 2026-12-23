@@ -237,7 +237,7 @@ ROUND_OFF = r"e-1\d\b"  # lines that print round-off checks such as 5.6e-16
 AGREEMENTS = (
     Agreement("learning_adcs/actuators/magnetorquers"),
     Agreement("learning_adcs/actuators/reaction_wheels", ignore=(ROUND_OFF,)),
-    Agreement("learning_adcs/attitude_control/earth_relative_goals"),
+    Agreement("learning_adcs/attitude_control/earth_relative_goals", ignore=(r"largest goal rate at",)),
     Agreement("learning_adcs/attitude_control/magnetorquer_only_control"),
     Agreement("learning_adcs/attitude_control/momentum_accumulation"),
     Agreement("learning_adcs/attitude_control/momentum_dumping"),

@@ -166,8 +166,12 @@ for label, result in runs.items():
     settled = t > 150.0
     print(f"{label}: boresight error {error[0]:.1f} deg -> below 5 deg after {t[np.argmax(error < 5.0)]:.0f} s; "
           f"after 150 s between {error[settled].min():.3f} and {error[settled].max():.3f} deg; "
-          f"goal rate {rate.min():.3f} to {rate.max():.3f} deg/s (largest at {t[rate.argmax()]:.0f} s); "
+          f"goal rate {rate.min():.3f} to {rate.max():.3f} deg/s; "
           f"largest error {error.max():.1f} deg at {t[error.argmax()]:.1f} s")
+    # The goal rate is near-constant (the orbital rate), so where its maximum
+    # falls is a tie broken by round-off; report it separately from the
+    # cross-backend comparison.
+    print(f"{label}: largest goal rate at {t[rate.argmax()]:.0f} s")
 
 labels = list(runs)
 fig, _ = plot(
