@@ -43,4 +43,6 @@ setup and returns the common result type in
 
 For the individual calls see the [loop walkthrough](learning_genadcs/simulation_loop.md).
 To extend a reference direction, follow the
-[goal checklist](contributing/adding_a_goal.md).
+[goal checklist](contributing/adding_a_goal.md). The
+[code layout](contributing/code_layout.md) lists the other checklists and
+the files whose path differs between backends.

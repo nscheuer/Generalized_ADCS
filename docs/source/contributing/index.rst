@@ -11,9 +11,14 @@ estimation and control.
 Ways to contribute
 ------------------
 
-- Develop new controllers, :doc:`pointing goals <adding_a_goal>` or allocators.
+- Develop new :doc:`controllers <adding_a_controller>`,
+  :doc:`pointing goals <adding_a_goal>` or allocators.
 - Add :doc:`sensor <adding_a_sensor>`, actuator, noise or bias models.
-- Implement new estimators.
+- Implement new :doc:`estimators <adding_an_estimator>`.
+- Add :doc:`force and torque <adding_a_force_or_torque>` or
+  :doc:`environment <adding_an_environment_model>` models,
+  :doc:`output fields <adding_an_output_field>` or
+  :doc:`OBC conditions <adding_an_obc_condition>`.
 - Create simulation scenarios, examples or benchmark cases.
 - Expand test and validation coverage.
 - Improve or extend the documentation, including the Learning ADCS lessons.
@@ -23,7 +28,10 @@ Ways to contribute
 A model added to one backend should eventually exist in all three (Python,
 C++ and Rust) with the same behavior. The conformance and differential tests
 compare the backends only for the models and cases written into them, so add
-your model there.
+your model there. Start with the :doc:`code layout <code_layout>`, which says
+where each backend keeps the code for one task, then follow the checklist for
+the type you are adding. Each checklist ends with a table of what happens
+when a step is forgotten.
 
 Actuator inputs
 ---------------
@@ -102,6 +110,13 @@ bugs to `Issues <https://github.com/nscheuer/Generalized_ADCS/issues>`__.
 
    documentation
    quality
-   adding_a_goal
+   code_layout
    adding_a_sensor
+   adding_a_goal
+   adding_a_controller
+   adding_an_estimator
+   adding_a_force_or_torque
+   adding_an_environment_model
+   adding_an_output_field
+   adding_an_obc_condition
    dependencies
