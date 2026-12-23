@@ -91,7 +91,6 @@ from GenADCS.backends.shared._runtime_spec import (
     ATMOSPHERE_SMAD,
     MAGNETIC_CHAOS8,
     MAGNETIC_IGRF14,
-    MAGNETIC_NONE,
     MAGNETIC_WMM,
 )
 from GenADCS.backends.shared.actuator_records import prepare_actuators
@@ -1220,15 +1219,9 @@ def _magnetic_tables(
     magnetic: object,
 ) -> tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, bool]:
     """Compiled field kind with its epochs and Gauss coefficient tables."""
-    magnetic_kind = (
-        MAGNETIC_IGRF14
-        if isinstance(magnetic, IGRF14)
-        else MAGNETIC_CHAOS8
-        if isinstance(magnetic, CHAOS8)
-        else MAGNETIC_WMM
-        if isinstance(magnetic, WMM)
-        else MAGNETIC_NONE
-    )
+    from GenADCS.backends.shared.magnetic_setup import magnetic_kind
+
+    kind = magnetic_kind(magnetic)
     magnetic_times = np.empty(0)
     magnetic_g = np.empty((0, 0, 0))
     magnetic_h = np.empty((0, 0, 0))
@@ -1251,7 +1244,7 @@ def _magnetic_tables(
         magnetic_g = _prepared_array(magnetic, "_g")
         magnetic_h = _prepared_array(magnetic, "_h")
     return (
-        magnetic_kind,
+        kind,
         magnetic_times,
         magnetic_g,
         magnetic_h,

@@ -194,6 +194,8 @@ void SensorSampler::sample(const Vector &y, double time, std::uint64_t tick,
                   std::array<double, 1>{s.noisy_biased_measurement(sun_dir, q)});
             }
           } else {
+            static_assert(std::is_same_v<T, FineSunSensor> || std::is_same_v<T, FineEarthSensor>,
+                          "unknown sensor kind: add its sampling branch");
             const auto &direction =
                 std::is_same_v<T, FineEarthSensor> ? earth : sun;
             if (s.availability(direction, q,

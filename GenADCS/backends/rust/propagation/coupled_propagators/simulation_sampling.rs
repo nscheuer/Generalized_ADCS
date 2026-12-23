@@ -19,6 +19,9 @@ use adcs_subsystem::estimator::orbit_estimator::base::{
 
 include!("sensor_layout.rs");
 
+/// Number of sensor kinds in the generated table.
+pub const SENSOR_KIND_COUNT: usize = SENSOR_WIDTH.len();
+
 /// Star-field gates of one autonomous star tracker: a Moon exclusion cone
 /// and at least `min_stars` catalogue stars within `star_fov_half_angle`
 /// of +Z, outside the Earth and Moon discs.
@@ -273,7 +276,10 @@ pub(super) fn scaled_bias(
             ideal[..3].copy_from_slice(&pos);
             ideal[3..].copy_from_slice(&vel);
         }
-        _ => {}
+        // A star tracker has no scale-factor error.
+        SENSOR_AUTONOMOUS_STAR_TRACKER => {}
+        // sensor_specs accepts only the kinds of the generated table.
+        _ => unreachable!("unknown sensor kind"),
     }
     for i in 0..6 {
         bias[i] += s.bias_scale[i] * ideal[i];
@@ -1013,7 +1019,7 @@ pub struct SimulationSampler {
     pub(super) onboard_mode: i64,
     pub(super) wheel_speeds: Option<WheelSpeedSampler>,
     pub specs: Vec<SensorSpec>,
-    pub counts: [usize; 8],
+    pub counts: [usize; SENSOR_KIND_COUNT],
     /// Measurement models of the live estimator: its own model satellite's
     /// sensors, or the plant's. The enable flags always follow the plant.
     pub estimator_config: super::attitude_mekf::SensorConfig,
@@ -1051,8 +1057,8 @@ pub struct SimulationSampler {
     pub(super) sampling_magnetic: Option<magnetic_native::NativeMagneticField>,
     /// Star-tracker gates by sensor index; missing or `None` = no gate.
     pub star_gates: Vec<Option<StarGate>>,
-    pub recorded_clean: [Vec<f64>; 8],
-    pub recorded_reading: [Vec<f64>; 8],
+    pub recorded_clean: [Vec<f64>; SENSOR_KIND_COUNT],
+    pub recorded_reading: [Vec<f64>; SENSOR_KIND_COUNT],
     pub recorded_estimates: Vec<f64>,
     /// Consecutive ticks on which each fine Sun or Earth sensor, in sensor
     /// order, gave no reading although the estimate, after that tick's
@@ -1066,8 +1072,8 @@ pub struct SimulationSampler {
     held_quaternion_and_rate: Option<([f64; 4], Option<[f64; 3]>)>,
     pub recorded_rows: usize,
     batched_workspace: Option<Box<super::attitude_batched_ukf::BatchedWorkspace>>,
-    scratch_clean: [Vec<f64>; 8],
-    scratch_reading: [Vec<f64>; 8],
+    scratch_clean: [Vec<f64>; SENSOR_KIND_COUNT],
+    scratch_reading: [Vec<f64>; SENSOR_KIND_COUNT],
     scratch_estimate: Vec<f64>,
     scratch_readings_flat: Vec<f64>,
     sensor_chol3: Vec<[[f64; 3]; 3]>,
@@ -1088,7 +1094,7 @@ impl SimulationSampler {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn new(
         specs: Vec<SensorSpec>,
-        counts: [usize; 8],
+        counts: [usize; SENSOR_KIND_COUNT],
         estimate: Option<EstimateState>,
         epoch_jd: f64,
         seed: u64,
@@ -1100,7 +1106,7 @@ impl SimulationSampler {
     /// [`SimulationSampler::new`] with the estimator's own dynamics process model.
     pub fn with_process(
         specs: Vec<SensorSpec>,
-        counts: [usize; 8],
+        counts: [usize; SENSOR_KIND_COUNT],
         estimate: Option<EstimateState>,
         process: Option<ProcessModel>,
         epoch_jd: f64,
@@ -1112,7 +1118,10 @@ impl SimulationSampler {
         let plant_config = estimator_config.clone();
         estimator_config.skipped = vec![Cell::new(0.0); specs.len()];
         let total_width: usize = specs.iter().map(|s| SENSOR_WIDTH[s.kind]).sum();
-        let sun_needed = counts[2] + counts[3] + counts[4] > 0;
+        let sun_needed = counts[SENSOR_AUTONOMOUS_STAR_TRACKER]
+            + counts[SENSOR_COARSE_SUN_SENSOR]
+            + counts[SENSOR_FINE_SUN_SENSOR]
+            > 0;
         let scratch_clean = std::array::from_fn(|k| vec![f64::NAN; counts[k]]);
         let scratch_reading = std::array::from_fn(|k| vec![f64::NAN; counts[k]]);
         let layout = RecordLayout::for_estimates(estimate.iter())
@@ -1200,7 +1209,7 @@ impl SimulationSampler {
     /// Attach an orbit estimator; it runs on the GNSS readings at every
     /// sample and, with `use_estimated`, feeds the attitude references.
     pub fn set_orbit_estimator(&mut self, estimator: OrbitEstimator, use_estimated: bool) -> Result<(), String> {
-        if self.counts[6] == 0 {
+        if self.counts[SENSOR_GNSS] == 0 {
             return Err("an orbit estimator requires at least one GNSS sensor".to_owned());
         }
         // Orbit estimation uses the shared onboard model independently of
@@ -1443,7 +1452,7 @@ impl SimulationSampler {
                 .map_or(&r.wheel_inertias, |model| &model.wheel_inertias);
             encoders.sample(&y[13..], inertia, self.seed, tick)?;
         }
-        for k in 0..8 {
+        for k in 0..SENSOR_KIND_COUNT {
             self.scratch_clean[k].fill(f64::NAN);
             self.scratch_reading[k].fill(f64::NAN);
         }
@@ -1498,7 +1507,7 @@ impl SimulationSampler {
         let need_aug_mag = self.process.is_none() && augmented.is_some_and(|m| {
             m.estimate_residual_dipole || requests.1.iter().any(|&cmd| cmd != 0.0)
         });
-        let field = if self.counts[1] > 0 {
+        let field = if self.counts[SENSOR_MAGNETOMETER] > 0 {
             self.magnetic_model(r)
                 .ok_or_else(|| "magnetometer requires a magnetic model".to_owned())?
                 .field_inertial_tesla(pos, jd)
@@ -1515,7 +1524,7 @@ impl SimulationSampler {
         } else {
             [0.0; 3]
         };
-        let specific = if self.counts[7] > 0 {
+        let specific = if self.counts[SENSOR_ACCELEROMETER] > 0 {
             let mut d = vec![0.; y.len()];
             super::derivative_with_force_policy(y, jd, r, &mut d, y, self.ignore_thruster_force)?;
             let g = gravity_native::native_acceleration(pos, r.mu, r.radius, &r.zonals)
@@ -1641,7 +1650,7 @@ impl SimulationSampler {
                         );
                         dest[s.offset..s.offset + 2].copy_from_slice(&v);
                     }
-                    _ => {
+                    SENSOR_GNSS => {
                         for i in 0..6 {
                             let base = if i < 3 { pos[i] } else { vel[i - 3] };
                             dest[s.offset + i] = if noisy {
@@ -1651,6 +1660,7 @@ impl SimulationSampler {
                             };
                         }
                     }
+                    _ => return Err("unknown sensor kind".to_owned()),
                 }
             }
         }
@@ -2471,7 +2481,7 @@ impl SimulationSampler {
         }
         let width = self.layout.width;
         if sampled_this_step {
-            for k in 0..8 {
+            for k in 0..SENSOR_KIND_COUNT {
                 self.recorded_clean[k].extend_from_slice(&self.scratch_clean[k]);
                 self.recorded_reading[k].extend_from_slice(&self.scratch_reading[k]);
             }
@@ -2501,7 +2511,7 @@ impl SimulationSampler {
                 }
             }
         } else {
-            for k in 0..8 {
+            for k in 0..SENSOR_KIND_COUNT {
                 self.recorded_clean[k]
                     .resize(self.recorded_clean[k].len() + self.counts[k], f64::NAN);
                 self.recorded_reading[k]

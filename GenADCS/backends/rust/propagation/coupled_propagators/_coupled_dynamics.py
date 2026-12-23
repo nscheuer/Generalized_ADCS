@@ -13,10 +13,6 @@ from GenADCS.backends.shared._runtime_spec import (
     ATMOSPHERE_NONE,
     ATMOSPHERE_NRLMSISE00,
     ATMOSPHERE_SMAD,
-    MAGNETIC_CHAOS8,
-    MAGNETIC_IGRF14,
-    MAGNETIC_NONE,
-    MAGNETIC_WMM,
 )
 from GenADCS.backends.shared.space_weather import estimator_needs_drag, space_weather_runtime
 from GenADCS.backends.shared.ephemeris import ephemeris_path
@@ -122,7 +118,7 @@ def _check_model_geometry(panel_models, gravity_gradient, third_body, panels, in
 
 
 def _prepare(satellite, environment, dynamics, *, is_model=False):
-    from GenADCS.backends.shared.magnetic_setup import check_magnetic_model
+    from GenADCS.backends.shared.magnetic_setup import check_magnetic_model, magnetic_kind
 
     check_magnetic_model(satellite.adcs, environment.magnetic_field, native=True)
     geometry=satellite.geometry
@@ -206,13 +202,7 @@ def _prepare(satellite, environment, dynamics, *, is_model=False):
         gravity_gradient=bool(gravity_gradient),
         residual_dipole=bool(residual_dipole),
         third_body=bool(lunisolar),
-        magnetic_kind=MAGNETIC_IGRF14
-        if type(magnetic).__name__ == "IGRF14"
-        else MAGNETIC_CHAOS8
-        if type(magnetic).__name__ == "CHAOS8"
-        else MAGNETIC_WMM
-        if type(magnetic).__name__ == "WMM"
-        else MAGNETIC_NONE,
+        magnetic_kind=magnetic_kind(magnetic),
         magnetic_include_static=bool(getattr(magnetic, "include_static", True)),
         ephemeris_path=ephemeris_path(environment.ephemeris, lunisolar, mass),
         wheel_axes=actuators.wheel_axes,

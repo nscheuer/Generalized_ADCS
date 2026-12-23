@@ -9,7 +9,7 @@ use super::{
         ModelDisturbances, ModelSatellite, SensorSpec, SimulationSampler, StarGate,
         SENSOR_ACCELEROMETER, SENSOR_AUTONOMOUS_STAR_TRACKER, SENSOR_COARSE_SUN_SENSOR,
         SENSOR_FINE_EARTH_SENSOR, SENSOR_FINE_SUN_SENSOR, SENSOR_GNSS, SENSOR_GYROSCOPE,
-        SENSOR_MAGNETOMETER, SENSOR_NAMES, SENSOR_WIDTH,
+        SENSOR_KIND_COUNT, SENSOR_MAGNETOMETER, SENSOR_NAMES, SENSOR_WIDTH,
     },
     Runtime,
 };
@@ -648,11 +648,14 @@ fn sampling_magnetic_model(
 
 
 /// Sensor specs of a sensor list and the reading width of each sensor kind.
-fn sensor_specs(records: &[&PyAny]) -> PyResult<(Vec<SensorSpec>, [usize; 8])> {
-    let mut counts = [0; 8];
+fn sensor_specs(records: &[&PyAny]) -> PyResult<(Vec<SensorSpec>, [usize; SENSOR_KIND_COUNT])> {
+    let mut counts = [0; SENSOR_KIND_COUNT];
     let mut specs = Vec::with_capacity(records.len());
     for record in records {
         let kind: usize = record.getattr("kind")?.extract()?;
+        if kind >= SENSOR_KIND_COUNT {
+            return Err(PyValueError::new_err("unknown sensor kind"));
+        }
         specs.push(sensor_spec(record, kind, counts[kind])?);
         counts[kind] += SENSOR_WIDTH[kind];
     }
@@ -805,7 +808,10 @@ pub(super) fn build_sampler_and_runtime(
     };
     let mut r = Runtime::from_py_with_ephemerides(py, runtime_py, ephemerides)?;
     r.body_disturbances.seed = seed;
-    let sun_needed = counts[2] + counts[3] + counts[4] > 0;
+    let sun_needed = counts[SENSOR_AUTONOMOUS_STAR_TRACKER]
+        + counts[SENSOR_COARSE_SUN_SENSOR]
+        + counts[SENSOR_FINE_SUN_SENSOR]
+        > 0;
     if sun_needed && environment.getattr("ephemeris")?.is_none() {
         return Err(PyValueError::new_err(
             "Sun and star tracker sensors require an ephemeris",
@@ -873,8 +879,12 @@ pub(super) fn build_sampler_and_runtime(
             });
         }
     }
-    sampler.sampling_magnetic =
-        sampling_magnetic_model(runtime_py, &r, counts[1] > 0, need_aug_mag)?;
+    sampler.sampling_magnetic = sampling_magnetic_model(
+        runtime_py,
+        &r,
+        counts[SENSOR_MAGNETOMETER] > 0,
+        need_aug_mag,
+    )?;
     sampler.star_gates = star_gates;
     if let Some(model) = controller_model {
         sampler.check_model(&model, &r).map_err(PyValueError::new_err)?;
@@ -1113,7 +1123,7 @@ fn read_trajectory(
 struct SensorSet {
     specs: Vec<SensorSpec>,
     star_gates: Vec<Option<StarGate>>,
-    counts: [usize; 8],
+    counts: [usize; SENSOR_KIND_COUNT],
 }
 
 impl SensorSet {
@@ -1130,7 +1140,10 @@ impl SensorSet {
     }
 
     fn needs_sun(&self) -> bool {
-        self.counts[2] + self.counts[3] + self.counts[4] > 0
+        self.counts[SENSOR_AUTONOMOUS_STAR_TRACKER]
+            + self.counts[SENSOR_COARSE_SUN_SENSOR]
+            + self.counts[SENSOR_FINE_SUN_SENSOR]
+            > 0
     }
 
     /// Empty rows of every sensor kind. A row without a reading stays NaN.
@@ -1227,7 +1240,7 @@ impl<'a> Truth<'a> {
             ([0.; 3], [0.; 3], false)
         };
         let moon = gate_moon(&sensors.star_gates, r, jd, pos)?;
-        let field = if sensors.counts[1] > 0 {
+        let field = if sensors.counts[SENSOR_MAGNETOMETER] > 0 {
             magnetic
                 .ok_or_else(|| "magnetometer requires a magnetic model".to_owned())?
                 .field_inertial_tesla(pos, jd)
@@ -1235,7 +1248,7 @@ impl<'a> Truth<'a> {
         } else {
             [0.; 3]
         };
-        let specific = if sensors.counts[7] > 0 {
+        let specific = if sensors.counts[SENSOR_ACCELEROMETER] > 0 {
             specific_force(y, pos, jd, r)?
         } else {
             [0.; 3]
@@ -1281,7 +1294,9 @@ fn sensor_available(s: &SensorSpec, gate: Option<&StarGate>, truth: &Truth) -> b
             true,
             s.kind == SENSOR_FINE_EARTH_SENSOR || truth.visible,
         ),
-        _ => true,
+        SENSOR_GYROSCOPE | SENSOR_MAGNETOMETER | SENSOR_GNSS | SENSOR_ACCELEROMETER => true,
+        // sensor_specs accepts only the kinds of the generated table.
+        _ => unreachable!("unknown sensor kind"),
     };
     available
         && gate
@@ -1444,7 +1459,9 @@ fn store_measurement(
                 store(&measure_fine_direction(s, truth, errors, noisy))
             }
             SENSOR_ACCELEROMETER => store(&measure_vector(s, truth.specific, truth, errors, noisy)),
-            _ => store(&measure_gnss(s, truth, errors, noisy)),
+            SENSOR_GNSS => store(&measure_gnss(s, truth, errors, noisy)),
+            // sensor_specs accepts only the kinds of the generated table.
+            _ => unreachable!("unknown sensor kind"),
         }
     }
 }
@@ -1797,7 +1814,8 @@ pub fn sample_sensors(
     if set.needs_sun() {
         load_sun_ephemeris(&mut r, runtime, environment)?;
     }
-    let sampling_magnetic = sampling_magnetic_model(runtime, &r, set.counts[1] > 0, false)?;
+    let sampling_magnetic =
+        sampling_magnetic_model(runtime, &r, set.counts[SENSOR_MAGNETOMETER] > 0, false)?;
     let mut sampler = TrajectorySampler {
         epoch,
         interval,

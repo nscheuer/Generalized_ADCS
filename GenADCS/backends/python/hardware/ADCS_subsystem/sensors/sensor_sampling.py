@@ -15,6 +15,7 @@ from GenADCS.backends.shared._runtime_spec import (
     VELOCITY,
     MAGNETIC_IGRF14,
     MAGNETIC_WMM,
+    SENSOR_ACCELEROMETER,
     SENSOR_AUTONOMOUS_STAR_TRACKER,
     SENSOR_COARSE_SUN_SENSOR,
     SENSOR_FINE_EARTH_SENSOR,
@@ -151,6 +152,8 @@ def prepare_sensors(
             fov[i] = record.fov_half_angles
         elif isinstance(record, StarTracker):
             fov[i] = record.fov_half_angle, record.earth_limb_margin
+        elif not isinstance(record, Receiver):  # pyright: ignore[reportUnnecessaryIsInstance] -- guards a record type added later.
+            raise TypeError(f"unknown sensor record {type(record).__name__}")
     if np.any(code == SENSOR_MAGNETOMETER) and environment.magnetic_field is None:
         raise ValueError("magnetometer requires an environment magnetic model")
     if (
@@ -398,7 +401,11 @@ def sample_sensors(
     illumination = 0.0
     field = np.zeros(3)
     specific = np.zeros(3)
-    if p.ephemeris_segments.size and (2 in code or 3 in code or 4 in code):
+    if p.ephemeris_segments.size and (
+        SENSOR_AUTONOMOUS_STAR_TRACKER in code
+        or SENSOR_COARSE_SUN_SENSOR in code
+        or SENSOR_FINE_SUN_SENSOR in code
+    ):
         sun_position = 1000.0 * ephemeris_position(
             BODY_SUN,
             utc_jd_to_tdb_jd(jd),
@@ -425,7 +432,7 @@ def sample_sensors(
             p.ephemeris_times,
             p.ephemeris_data,
         ) - pos
-    if 1 in code:
+    if SENSOR_MAGNETOMETER in code:
         if p.magnetic_kind == MAGNETIC_IGRF14:
             field = igrf14_field_inertial_tesla(
                 pos, jd, p.magnetic_times, p.magnetic_g, p.magnetic_h
@@ -445,7 +452,7 @@ def sample_sensors(
                 p.magnetic_static_h,
                 p.magnetic_include_static,
             )
-    if 7 in code:
+    if SENSOR_ACCELEROMETER in code:
         gravity = gravity_acceleration_inertial_m_s2(pos, jd, p.mu, p.radius, p.zonals)
         specific = _derivative(y, jd, p, None, ignore_thruster_force)[10:13] - gravity
         if p.third_body:
@@ -641,7 +648,7 @@ def sample_sensors(
             if scaled:
                 b = _scaled_bias(b, scale[i], a)
             v = gnss_measurement(pos, vel, b, c, True, True, draw)
-        else:
+        elif kind == SENSOR_ACCELEROMETER:
             a = vector_measurement(
                 specific, q, ori, mis, b[:3], c[:3, :3], s[0], False, False
             )
@@ -656,6 +663,8 @@ def sample_sensors(
             v = vector_measurement(
                 specific, q, ori, mis, b[:3], c[:3, :3], s[0], True, True, draw
             )
+        else:
+            raise ValueError("unknown sensor kind")
         clean[offset : offset + a.size] = a
         reading[offset : offset + v.size] = v
 

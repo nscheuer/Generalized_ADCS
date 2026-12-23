@@ -63,6 +63,10 @@ bool estimator_sensor(const omni::hardware::Sensor &sensor, est::Sensor &entry, 
         } else if constexpr (std::is_same_v<T, omni::hardware::sensors::FineEarthSensor>) {
           field = "fine_earth_sensor_reading";
           entry.fov = {device.fov_half_angles[0], device.fov_half_angles[1]};
+        } else {
+          static_assert(std::is_same_v<T, omni::hardware::sensors::GNSS> ||
+                            std::is_same_v<T, omni::hardware::sensors::Accelerometer>,
+                        "unknown sensor kind: say whether the attitude estimators read it");
         }
         if constexpr (std::is_same_v<T, omni::hardware::sensors::GNSS> ||
                       std::is_same_v<T, omni::hardware::sensors::Accelerometer>)
