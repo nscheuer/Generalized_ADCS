@@ -853,14 +853,6 @@ pub(super) fn build_sampler_and_runtime(
     };
     let mut sampler =
         SimulationSampler::with_process(specs, counts, estimate, process, epoch, seed, nees);
-    sampler.report_first_skip = Some(Box::new(|sensor, time| {
-        Python::attach(|py| {
-            py.import("GenADCS.backends.shared.skipped_updates")?
-                .call_method1("warn_first_skip", (sensor, time))
-                .map(|_| ())
-        })
-        .map_err(|err| err.to_string())
-    }));
     if runtime_py.hasattr("onboard_inputs")? {
         let inputs = runtime_py.getattr("onboard_inputs")?;
         if !inputs.is_none() {

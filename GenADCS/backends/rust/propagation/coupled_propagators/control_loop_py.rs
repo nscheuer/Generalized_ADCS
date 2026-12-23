@@ -49,7 +49,7 @@ use pyo3::types::{PyDict, PyTuple};
 
 use super::control_loop::{mask, CommandSession, ControlLoopContext, SessionUpdate};
 use super::process_model::ProcessModel;
-use super::sensor_sampling::{estimate_state_from_py, estimator_model_for, process_model_for};
+use super::sensor_sampling_py::{estimate_state_from_py, estimator_model_for, process_model_for};
 use super::simulation_sampling::ModelSatellite;
 use super::simulation_sampling::{EstimateState, SimulationSampler};
 use super::Runtime;
@@ -1280,7 +1280,7 @@ pub(super) fn build_control_loop_context(
             } else if let Some(k) = objects.iter().position(|o| o.as_ptr() == est.as_ptr()) {
                 mode_slot.push(1 + k);
             } else {
-                mode_saturation.push(super::sensor_sampling::saturation_for(Some(&est))?);
+                mode_saturation.push(super::sensor_sampling_py::saturation_for(Some(&est))?);
                 // The mode estimator's own model satellite: its sensors name
                 // the bias blocks and its inertia is the nominal inertia.
                 match estimator_model_for(_py, &est, estimator_models)? {

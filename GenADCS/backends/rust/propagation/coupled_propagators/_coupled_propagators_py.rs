@@ -10,8 +10,8 @@ use super::control_loop_py::{
 };
 use super::dynamics_py::{numbers, py_array};
 use super::member_threads::run_members;
-use super::progress_output::write_progress;
-use super::sensor_sampling::{
+use super::progress_output_py::write_progress;
+use super::sensor_sampling_py::{
     attach_orbit_estimator, build_sampler_and_runtime, run_estimators, sampler_to_pydict,
 };
 use super::simulation_sampling::SimulationSampler;
@@ -184,6 +184,16 @@ fn gcd(mut a: usize, mut b: usize) -> usize {
     a
 }
 
+/// Emit the first-skipped-measurement warning recorded natively during the
+/// loop, once Python is back in control.
+fn warn_first_skip(py: Python<'_>, first_skip: Option<(usize, f64)>) -> PyResult<()> {
+    if let Some((sensor, time)) = first_skip {
+        py.import("GenADCS.backends.shared.skipped_updates")?
+            .call_method1("warn_first_skip", (sensor, time))?;
+    }
+    Ok(())
+}
+
 /// Run coupled orbit and attitude propagation from UTC Julian date for tf seconds.
 #[pyfunction]
 #[pyo3(signature=(y,jd,dt,tf,record_every,sensor_every,runtime,sensors,environment,seed=0,estimator=None,nees=false,adaptive=false,rtol=1e-9,atol=None,max_step=0.0,min_step=1e-6,progress=false,progress_chunk_steps=500,adcs=None,obc=None,ctrl_log_flags=0,mu=crate::earth_constants::EARTH_MU_M3_S2,model_runtime=None,model_adcs=None,estimator_models=None))]
@@ -342,6 +352,7 @@ pub(super) fn simulate_coupled(
         traj.map(|(times, states)| (times, states, sampler, ctrl_ctx))
     });
     let (times, states, sampler, ctrl_ctx) = result.map_err(integration_error)?;
+    warn_first_skip(py, sampler.first_skip)?;
     let width = states.first().map_or(0, Vec::len);
     let array = Array2::from_shape_vec(
         (states.len(), width),
@@ -660,6 +671,9 @@ pub(super) fn simulate_constellation_coupled(
     });
 
     let (times, members) = result.map_err(integration_error)?;
+    for member in &members {
+        warn_first_skip(py, member.sampler.first_skip)?;
+    }
     let out = pyo3::types::PyList::empty(py);
     for member in members {
         let states = member.recorded;

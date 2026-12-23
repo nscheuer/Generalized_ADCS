@@ -97,10 +97,15 @@ fn optional_attr<'py>(
 /// Whether the loop samples the sensors: there are sensors or something that
 /// acts on the samples.
 fn takes_samples(
+    flight: &Bound<'_, PyAny>,
     adcs: &Bound<'_, PyAny>,
     estimator: &Bound<'_, PyAny>,
     obc: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<bool> {
+    // The flight view carries _wheel_speed_config when wheel momentum is
+    // measured; sampling must run even with no sensors/estimator/controller.
+    let has_wheel_speed = flight.hasattr("_wheel_speed_config")?
+        && !flight.getattr("_wheel_speed_config")?.is_none();
     let has_sensor = !adcs.getattr("sensors")?.is_none() && adcs.getattr("sensors")?.len()? > 0;
     let has_ctrl = optional_attr(adcs, "controller")?.is_some();
     let has_adcs_sm = optional_attr(adcs, "state_machine")?.is_some();
@@ -109,7 +114,7 @@ fn takes_samples(
         Some(obc) => !obc.getattr("state_machine")?.is_none(),
         None => false,
     };
-    Ok(has_sensor || !estimator.is_none() || has_ctrl || has_adcs_sm || has_obc)
+    Ok(has_wheel_speed || has_sensor || !estimator.is_none() || has_ctrl || has_adcs_sm || has_obc)
 }
 
 /// Inputs that the coupled and the split native loops share.
@@ -471,7 +476,7 @@ pub fn simulate(
         return Err(PyValueError::new_err("ResultsFormat.N must be positive"));
     }
     let obc = optional_attr(&satellite, "obc")?;
-    let sampled = takes_samples(&adcs, &estimator, obc.as_ref())?;
+    let sampled = takes_samples(&satellite, &adcs, &estimator, obc.as_ref())?;
     let orbit = state.getattr("orbit")?;
     let epoch_jd: f64 = orbit.getattr("julian_date")?.extract()?;
     let nees = format.getattr("normalized_estimation_error_squared")?;

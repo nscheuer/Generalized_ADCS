@@ -265,7 +265,7 @@ fn completed_sensor_histories_transfer_their_buffers_to_numpy() {
 
     pyo3::Python::initialize();
     pyo3::Python::attach(|py| {
-        let output = crate::sensor_sampling::sampler_to_pydict(py, s).unwrap();
+        let output = crate::sensor_sampling_py::sampler_to_pydict(py, s).unwrap();
         for (name, ptr) in [("gnss_clean", clean), ("gnss_reading", reading)] {
             let field = output.bind(py).cast::<pyo3::types::PyDict>().unwrap().get_item(name).unwrap().unwrap();
             let array = field.cast::<numpy::PyArray2<f64>>().unwrap();

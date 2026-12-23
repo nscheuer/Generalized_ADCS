@@ -32,7 +32,7 @@
 #include "../helpers/math/time/time_grid.hpp"
 #include "attitude_propagators/simulation_sampling.hpp"
 #include "control_loop.hpp"
-#include "coupled_propagators/runtime_python.hpp"
+#include "coupled_propagators/runtime_python_py.hpp"
 #include "orbital_propagators/tle.hpp"
 #include "uncoupled.hpp"
 
@@ -51,6 +51,14 @@ namespace py = pybind11;
 
 namespace {
 namespace hardware = omni::hardware;
+
+// Emit the first-skipped-measurement warning recorded natively during the
+// loop, once Python is back in control.
+void warn_first_skip(const omni::propagation::Runtime &runtime) {
+  if (runtime.first_skip)
+    py::module_::import("GenADCS.backends.shared.skipped_updates")
+        .attr("warn_first_skip")(runtime.first_skip->first, runtime.first_skip->second);
+}
 hardware::Sensor as_sensor(py::handle value) {
   namespace sensors = hardware::sensors;
   // Check the derived sensor before its base to preserve its concrete type.
@@ -1215,12 +1223,17 @@ void bind_uncoupled(py::module_ &module) {
                                      ? 0
                                      : adcs.attr("N").cast<int>();
         const auto [orbit_estimator, use_estimated_orbit] = orbit_option(adcs);
-        py::gil_scoped_release release;
-        return omni::propagation::simulate_coupled(
-            initial, initial_julian_date, dt, tf, record_every, native_runtime, std::move(sensors),
-            estimator, sensor_every, seed, std::move(fields), adaptive, rtol, atol, max_step,
-            min_step, progress, progress_chunk_steps, &ctrl_ctx, orbit_estimator,
-            use_estimated_orbit, check_interrupted);
+        omni::propagation::SeparateSimulation result;
+        {
+          py::gil_scoped_release release;
+          result = omni::propagation::simulate_coupled(
+              initial, initial_julian_date, dt, tf, record_every, native_runtime,
+              std::move(sensors), estimator, sensor_every, seed, std::move(fields), adaptive, rtol,
+              atol, max_step, min_step, progress, progress_chunk_steps, &ctrl_ctx,
+              orbit_estimator, use_estimated_orbit, check_interrupted);
+        }
+        warn_first_skip(native_runtime);
+        return result;
       },
       py::arg("initial"), py::arg("initial_julian_date"), py::arg("dt"), py::arg("tf"),
       py::arg("record_every"), py::arg("runtime"), py::arg("adcs"), py::arg("seed"),
@@ -1290,10 +1303,16 @@ void bind_uncoupled(py::module_ &module) {
           std::tie(m.orbit_estimator, m.use_estimated_orbit) = orbit_option(adcs);
           members.push_back(std::move(m));
         }
-        py::gil_scoped_release release;
-        return omni::propagation::simulate_constellation_coupled(
-            members, initial_julian_date, dt, tf, record_every, std::move(fields), progress,
-            progress_chunk_steps, check_interrupted, threads);
+        std::vector<omni::propagation::SeparateSimulation> results;
+        {
+          py::gil_scoped_release release;
+          results = omni::propagation::simulate_constellation_coupled(
+              members, initial_julian_date, dt, tf, record_every, std::move(fields), progress,
+              progress_chunk_steps, check_interrupted, threads);
+        }
+        for (const auto &member : members)
+          warn_first_skip(member.runtime);
+        return results;
       },
       py::arg("initials"), py::arg("initial_julian_date"), py::arg("dt"), py::arg("tf"),
       py::arg("record_every"), py::arg("runtimes"), py::arg("adcss"), py::arg("seeds"),

@@ -1073,13 +1073,12 @@ pub struct SimulationSampler {
     sensor_chol3: Vec<[[f64; 3]; 3]>,
     expected_missing: Vec<f64>,
     pub orbit: Option<OrbitSampler>,
-    /// Called at the first reading a filter could not use in the run, with
-    /// the sensor index and the time. Python sets it to raise a warning.
-    pub report_first_skip: Option<FirstSkipHook>,
+    /// First reading a filter could not use in the run, as (sensor index,
+    /// time). Recorded natively; the `*_py` layer raises the Python
+    /// warning once after the loop.
+    pub first_skip: Option<(usize, f64)>,
 }
 
-/// See [`SimulationSampler::report_first_skip`].
-pub type FirstSkipHook = Box<dyn Fn(usize, f64) -> Result<(), String> + Send + Sync>;
 
 impl SimulationSampler {
     /// A sampler without a process model (constant-rate prediction). The
@@ -1193,7 +1192,7 @@ impl SimulationSampler {
             scratch_readings_flat,
             expected_missing: vec![0.0; expected_width],
             orbit: None,
-            report_first_skip: None,
+            first_skip: None,
         }
     }
 
@@ -1743,11 +1742,10 @@ impl SimulationSampler {
                 update?;
             }
             if !skipped_before {
-                // Once per run; the counts hold the rest.
-                if let (Some(sensor), Some(report)) =
-                    (self.first_skipped(), self.report_first_skip.as_ref())
-                {
-                    report(sensor, time)?;
+                // Once per run; the counts hold the rest. Recorded here;
+                // the `*_py` layer warns after the loop, off the hot path.
+                if let Some(sensor) = self.first_skipped() {
+                    self.first_skip = Some((sensor, time));
                 }
             }
         }
