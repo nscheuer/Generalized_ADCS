@@ -13,6 +13,7 @@ from GenADCS.backends.shared._runtime_spec import (
     RATES,
     POSITION,
     VELOCITY,
+    MAGNETIC_CHAOS8,
     MAGNETIC_IGRF14,
     MAGNETIC_WMM,
     SENSOR_ACCELEROMETER,
@@ -441,7 +442,7 @@ def sample_sensors(
             field = wmm_field_inertial_tesla(
                 pos, jd, p.magnetic_times[0], p.magnetic_g, p.magnetic_h
             )
-        else:
+        elif p.magnetic_kind == MAGNETIC_CHAOS8:
             field = chaos8_field_inertial_tesla(
                 pos,
                 jd,
@@ -452,6 +453,8 @@ def sample_sensors(
                 p.magnetic_static_h,
                 p.magnetic_include_static,
             )
+        else:
+            raise ValueError("unknown magnetic field kind")
     if SENSOR_ACCELEROMETER in code:
         gravity = gravity_acceleration_inertial_m_s2(pos, jd, p.mu, p.radius, p.zonals)
         specific = _derivative(y, jd, p, None, ignore_thruster_force)[10:13] - gravity
@@ -795,7 +798,7 @@ def attitude_references(
             field = wmm_field_inertial_tesla(
                 pos, jd, p.magnetic_times[0], p.magnetic_g, p.magnetic_h
             )
-        else:
+        elif p.magnetic_kind == MAGNETIC_CHAOS8:
             field = chaos8_field_inertial_tesla(
                 pos,
                 jd,
@@ -806,6 +809,8 @@ def attitude_references(
                 p.magnetic_static_h,
                 p.magnetic_include_static,
             )
+        else:
+            raise ValueError("unknown magnetic field kind")
     return np.vstack((field, sun, -pos, np.array((illumination, 0.0, 0.0))))
 
 

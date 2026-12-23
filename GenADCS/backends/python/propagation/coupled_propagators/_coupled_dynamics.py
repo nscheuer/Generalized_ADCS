@@ -383,7 +383,7 @@ def _environment_conditions(
                     p.atmosphere_altitude_km,
                     p.atmosphere_log_density,
                 )
-            else:
+            elif p.atmosphere_kind == ATMOSPHERE_NRLMSISE00:
                 f107, f107a, ap = space_weather_indices(
                     epoch_jd,
                     p.sw_start_jd,
@@ -394,6 +394,8 @@ def _environment_conditions(
                     p.sw_fallback,
                 )
                 density = nrlmsise00_density(position, epoch_jd, f107, f107a, ap)
+            else:
+                raise ValueError("drag requires NRLMSISE00 or SMADAtmosphere")
             relative_velocity = velocity - co_rotating_atmosphere_velocity(position, epoch_jd)
         if need_illumination or need_moon:
             tdb_jd = utc_jd_to_tdb_jd(epoch_jd)

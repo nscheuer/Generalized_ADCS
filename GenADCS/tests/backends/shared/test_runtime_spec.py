@@ -299,6 +299,71 @@ def test_unknown_sensor_kind_and_record_raise():
             sensor_sampling.prepare_sensors([object()], environment)
 
 
+def _plain(function: Any) -> Any:
+    """The Python body of a compiled kernel."""
+    return getattr(function, "py_func", function)
+
+
+def test_unknown_magnetic_and_atmosphere_kinds_raise_in_the_kernels():
+    """A model kind without a branch is an error, not another model's field or density."""
+    from types import SimpleNamespace
+
+    from GenADCS.backends.python.environment import Earth, Environment
+    from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import runtime as estimator
+    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import sensor_sampling
+    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.gnss import GNSS
+    from GenADCS.backends.python.propagation.coupled_propagators import _coupled_dynamics
+
+    unknown = 99
+    position, velocity = np.array([7.0e6, 0.0, 0.0]), np.array([0.0, 7.5e3, 0.0])
+    state = np.concatenate(([1.0, 0.0, 0.0, 0.0], np.zeros(3), position, velocity))
+    empty = np.empty((0, 5), np.int64)
+
+    config = sensor_sampling.prepare_sensors(
+        [GNSS(np.eye(6), np.zeros(6))], Environment(planetary_body=Earth())
+    )
+    config.code[0] = spec.SENSOR_MAGNETOMETER
+    model = cast(Any, SimpleNamespace(ephemeris_segments=empty, magnetic_kind=unknown))
+    with pytest.raises(ValueError, match="unknown magnetic field kind"):
+        _plain(sensor_sampling.sample_sensors)(
+            state, 2451545.0, model, config, np.zeros(6), np.zeros(6)
+        )
+    with pytest.raises(ValueError, match="unknown magnetic field kind"):
+        _plain(sensor_sampling.attitude_references)(position, 2451545.0, model, config)
+
+    drag = SimpleNamespace(
+        drag_force=True,
+        drag_torque=False,
+        srp_force=False,
+        srp_torque=False,
+        third_body=False,
+        residual_dipole=False,
+        dipole_commands=np.zeros(0),
+        magnetic_kind=spec.MAGNETIC_NONE,
+        atmosphere_kind=unknown,
+    )
+    conditions = _plain(vars(_coupled_dynamics)["_environment_conditions"])
+    # No atmosphere with drag is as much an error as an unknown one, as in C++.
+    for kind in (unknown, spec.ATMOSPHERE_NONE):
+        drag.atmosphere_kind = kind
+        with pytest.raises(ValueError, match="drag requires NRLMSISE00 or SMADAtmosphere"):
+            conditions(position, velocity, 2451545.0, drag)
+
+    inputs = _plain(estimator.estimator_inputs)
+    filter_drag = SimpleNamespace(atmosphere_kind=unknown)
+    with pytest.raises(ValueError, match="drag requires NRLMSISE00 or SMADAtmosphere"):
+        inputs((np.array([1, estimator.DRAG]),), state, 2451545.0, filter_drag, np.zeros(0))
+    filter_dipole = SimpleNamespace(mtq_axes=np.zeros((0, 3)), magnetic_kind=unknown)
+    with pytest.raises(ValueError, match="unknown magnetic field kind"):
+        inputs(
+            (np.array([1, estimator.RESIDUAL_DIPOLE]),),
+            state,
+            2451545.0,
+            filter_dipole,
+            np.zeros(0),
+        )
+
+
 def test_magnetic_kind_names_every_model_and_rejects_others():
     """Every backend takes the compiled field kind from this one table."""
     from GenADCS.backends.shared.magnetic_setup import magnetic_kind

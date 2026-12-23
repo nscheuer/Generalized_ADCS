@@ -117,9 +117,15 @@ void SensorSampler::sample(const Vector &y, double time, std::uint64_t tick,
                                                            omni::environment::kSunRadiusM)) > 0;
   }
   if (counts[MAGNETOMETER]) {
-    field = array(r.igrf    ? r.igrf->field_inertial_tesla(y.segment<3>(POSITION), jd)
-                  : r.chaos ? r.chaos->field_inertial_tesla(y.segment<3>(POSITION), jd)
-                            : r.wmm->field_inertial_tesla(y.segment<3>(POSITION), jd));
+    if (r.igrf) {
+      field = array(r.igrf->field_inertial_tesla(y.segment<3>(POSITION), jd));
+    } else if (r.chaos) {
+      field = array(r.chaos->field_inertial_tesla(y.segment<3>(POSITION), jd));
+    } else if (r.wmm) {
+      field = array(r.wmm->field_inertial_tesla(y.segment<3>(POSITION), jd));
+    } else {
+      throw std::invalid_argument("unknown magnetic field kind");
+    }
   }
   if (counts[ACCELEROMETER]) {
     Vector dy;

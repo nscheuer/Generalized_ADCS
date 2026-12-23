@@ -413,6 +413,8 @@ void SimulationSampler::ensure_magnetic_model() {
     runtime_.chaos = std::make_unique<omni::environment::CHAOS8>(runtime_.magnetic_include_static);
   } else if (runtime_.magnetic_kind == hardware::MAGNETIC_WMM) {
     runtime_.wmm = std::make_unique<omni::environment::WMM>();
+  } else {
+    throw std::invalid_argument("unknown magnetic field kind");
   }
 }
 const est::detail::BatchedUKFDiagnostics &SimulationSampler::diagnostics() {
@@ -532,12 +534,16 @@ est::ProcessEnvironment estimator_environment(const Runtime &runtime,
     env.segment<3>(3) = vel - omni::environment::co_rotating_atmosphere_velocity(pos, jd);
     if (runtime.smad) {
       env[12] = runtime.smad->density(pos, jd);
-    } else {
+    } else if (runtime.atmosphere_kind == hardware::ATMOSPHERE_NRLMSISE00 ||
+               runtime.atmosphere_kind == hardware::ATMOSPHERE_NONE) {
+      // With no atmosphere configured the runtime supplies 150/150/4.
       std::array<double, 7> history;
       history.fill(-1.);
       const auto indices = runtime.space_weather.at(jd);
       env[12] = omni::environment::nrlmsise_density(pos, jd, indices.f107, indices.f107a,
                                                     indices.ap, true, history);
+    } else {
+      throw std::invalid_argument("drag requires NRLMSISE00 or SMADAtmosphere");
     }
   }
   if (flags & est::kSrp) {
