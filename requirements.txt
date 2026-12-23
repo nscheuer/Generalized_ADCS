@@ -6,16 +6,17 @@
 # known-good set, and additionally carries docs and C++-add-on build tooling
 # that the runtime package does not need.
 #
-# These pins need Python >= 3.12: numpy 2.5.4, scipy 1.18.1 and Sphinx 9.1.1
-# declare Requires-Python >=3.12 on PyPI. The package itself (pyproject.toml
-# requires-python) still installs on 3.10+.
+# These pins need Python 3.15: numpy 2.5.5 and scipy 1.18.1 declare
+# Requires-Python >=3.12 and Sphinx 9.2.0 declares >=3.13, and the cp315
+# wheels of numpy/numba/scipy/matplotlib are the newest available. The
+# package itself (pyproject.toml requires-python) is pinned to 3.15.
 #
 # Keep it consistent with pyproject.toml: the two silently drifting apart is
 # how `rich` ended up undeclared, which made `pip install .` produce a package
 # that could not be imported (fixed in 0.1.8).
 asciichartpy==1.5.25
 certifi==2026.10.23
-cmake==4.4.4
+cmake==4.5.1
 colorama==0.4.6
 contourpy==1.4.0
 cycler==0.12.1
@@ -31,32 +32,32 @@ jplephem==2.24
 kiwisolver==1.5.1
 lark==1.3.1
 matplotlib==3.11.2
-myst-parser==5.1.0
-numpy==2.5.4
+myst-parser==5.2.1
+numpy==2.5.5
 numba==0.68.1
 numdifftools==0.11.2
 packaging==26.3
-pandas==3.1.0
+pandas==3.1.2
 pillow==13.0.0
 pluggy==1.7.0
-ppigrf==2.1.0
+ppigrf==2.2.0
 pybind11==3.1.0
 Pygments==2.21.0
 pyparsing==3.3.3
-pytest==8.4.2
-pytest-xdist==3.8.0
+pytest==9.2.0
+pytest-xdist==3.9.0
 python-dateutil==3.0.0
 pytz==2026.6
-pyvista==0.49.2
+pyvista==0.49.3
 PyYAML==6.0.3
 rich==15.0.0
 scipy==1.18.1
 sgp4==2.27
 six==1.17.0
 skyfield==1.55
-Sphinx==9.1.1
-squaternion==2025.3.2
+Sphinx==9.2.0
+squaternion==2026.11.10
 setuptools==84.2.1
-tqdm==4.70.1
+tqdm==4.70.2
 tzdata==2026.6
 wheel==0.48.0

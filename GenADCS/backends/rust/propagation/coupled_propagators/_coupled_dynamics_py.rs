@@ -4,7 +4,7 @@ use numpy::ToPyArray;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-pub(super) fn numbers(py: Python<'_>, value: &PyAny) -> PyResult<Vec<f64>> {
+pub(super) fn numbers(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
     let values: Vec<f64> = py
         .import("numpy")?
         .call_method1("asarray", (value,))?
@@ -17,7 +17,7 @@ pub(super) fn numbers(py: Python<'_>, value: &PyAny) -> PyResult<Vec<f64>> {
     Ok(values)
 }
 
-fn matrix3(py: Python<'_>, value: &PyAny) -> PyResult<[[f64; 3]; 3]> {
+fn matrix3(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<[[f64; 3]; 3]> {
     let rows: Vec<Vec<f64>> = py
         .import("numpy")?
         .call_method1("asarray", (value,))?
@@ -38,7 +38,7 @@ fn matrix3(py: Python<'_>, value: &PyAny) -> PyResult<[[f64; 3]; 3]> {
     ])
 }
 
-fn rows3(py: Python<'_>, value: &PyAny) -> PyResult<Vec<[f64; 3]>> {
+fn rows3(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Vec<[f64; 3]>> {
     let rows: Vec<Vec<f64>> = py
         .import("numpy")?
         .call_method1("asarray", (value,))?
@@ -53,13 +53,13 @@ fn rows3(py: Python<'_>, value: &PyAny) -> PyResult<Vec<[f64; 3]>> {
         .collect()
 }
 
-pub(super) fn py_array(py: Python<'_>, values: &[f64]) -> PyObject {
-    values.to_pyarray(py).into_py(py)
+pub(super) fn py_array(py: Python<'_>, values: &[f64]) -> Py<PyAny> {
+    values.to_pyarray(py).into_any().unbind()
 }
 
 fn space_weather_from_py(
     py: Python<'_>,
-    value: &PyAny,
+    value: &Bound<'_, PyAny>,
 ) -> PyResult<atmosphere_native::SpaceWeatherIndices> {
     let mut indices = atmosphere_native::SpaceWeatherIndices::default();
     if !value.hasattr("sw_pinned")? {
@@ -76,16 +76,16 @@ fn space_weather_from_py(
     indices.pinned = raw("sw_pinned")?
         .try_into()
         .map_err(|_| PyValueError::new_err("sw_pinned must contain three values"))?;
-    indices.fallback = numbers(py, value.getattr("sw_fallback")?)?
+    indices.fallback = numbers(py, &value.getattr("sw_fallback")?)?
         .try_into()
         .map_err(|_| PyValueError::new_err("sw_fallback must contain three values"))?;
-    let f107 = numbers(py, value.getattr("sw_f107")?)?;
+    let f107 = numbers(py, &value.getattr("sw_f107")?)?;
     if !f107.is_empty() {
         let record = atmosphere_native::SpaceWeather::new(
             value.getattr("sw_start_jd")?.extract()?,
             f107,
-            numbers(py, value.getattr("sw_f107a")?)?,
-            numbers(py, value.getattr("sw_ap")?)?,
+            numbers(py, &value.getattr("sw_f107a")?)?,
+            numbers(py, &value.getattr("sw_ap")?)?,
         )
         .map_err(PyValueError::new_err)?;
         indices.record = Some(std::sync::Arc::new(record));
@@ -94,21 +94,21 @@ fn space_weather_from_py(
 }
 
 impl Runtime {
-    pub(super) fn from_py(py: Python<'_>, value: &PyAny) -> PyResult<Self> {
+    pub(super) fn from_py(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Self> {
         Self::from_py_with_ephemerides(py, value, &mut Default::default())
     }
 
     pub(super) fn from_py_with_ephemerides(
         py: Python<'_>,
-        value: &PyAny,
+        value: &Bound<'_, PyAny>,
         ephemerides: &mut ephemeris_native::EphemerisCache,
     ) -> PyResult<Self> {
-        let normals = rows3(py, value.getattr("normals")?)?;
-        let arms = rows3(py, value.getattr("arms")?)?;
-        let areas = numbers(py, value.getattr("areas")?)?;
-        let drag_coefficients = numbers(py, value.getattr("drag_coefficients")?)?;
-        let optical_coefficients = rows3(py, value.getattr("optical_coefficients")?)?;
-        let dipole_values = numbers(py, value.getattr("dipole")?)?;
+        let normals = rows3(py, &value.getattr("normals")?)?;
+        let arms = rows3(py, &value.getattr("arms")?)?;
+        let areas = numbers(py, &value.getattr("areas")?)?;
+        let drag_coefficients = numbers(py, &value.getattr("drag_coefficients")?)?;
+        let optical_coefficients = rows3(py, &value.getattr("optical_coefficients")?)?;
+        let dipole_values = numbers(py, &value.getattr("dipole")?)?;
         let dipole: [f64; 3] = dipole_values
             .try_into()
             .map_err(|_| PyValueError::new_err("dipole must be a finite 3-vector"))?;
@@ -121,8 +121,8 @@ impl Runtime {
             Ok(kind) => match kind.extract::<i32>()? {
                 ATMOSPHERE_SMAD => atmosphere_native::NativeAtmosphere::Smad(
                     atmosphere_native::SmadTable::from_tables(
-                        numbers(py, value.getattr("atmosphere_altitude_km")?)?,
-                        numbers(py, value.getattr("atmosphere_density")?)?,
+                        numbers(py, &value.getattr("atmosphere_altitude_km")?)?,
+                        numbers(py, &value.getattr("atmosphere_density")?)?,
                     )
                     .map_err(PyValueError::new_err)?,
                 ),
@@ -159,7 +159,7 @@ impl Runtime {
             Ok(values) => {
                 let force: bool = value.getattr("sentman_force")?.extract()?;
                 let torque: bool = value.getattr("sentman_torque")?.extract()?;
-                let values = numbers(py, values)?;
+                let values = numbers(py, &values)?;
                 if values.len() != 4 {
                     return Err(PyValueError::new_err(
                         "sentman_parameters must have 4 values",
@@ -179,9 +179,9 @@ impl Runtime {
             Err(_) => None,
         };
 
-        let mtq_axes = rows3(py, value.getattr("mtq_axes")?)?;
-        let mtq_max_dipole = numbers(py, value.getattr("mtq_max_dipole")?)?;
-        let dipole_commands = numbers(py, value.getattr("dipole_commands")?)?;
+        let mtq_axes = rows3(py, &value.getattr("mtq_axes")?)?;
+        let mtq_max_dipole = numbers(py, &value.getattr("mtq_max_dipole")?)?;
+        let dipole_commands = numbers(py, &value.getattr("dipole_commands")?)?;
         let magnetic =
             if residual_dipole || !dipole_commands.is_empty() {
                 let kind: i32 = value.getattr("magnetic_kind")?.extract()?;
@@ -200,14 +200,14 @@ impl Runtime {
                 None
             };
 
-        let wheel_axes = rows3(py, value.getattr("wheel_axes")?)?;
-        let wheel_inertias = numbers(py, value.getattr("wheel_inertias")?)?;
-        let inverse_bus_inertia = matrix3(py, value.getattr("inverse_bus_inertia")?)?;
-        let wheel_commands = numbers(py, value.getattr("wheel_commands")?)?;
-        let wheel_max_momentum = numbers(py, value.getattr("wheel_max_momentum")?)?;
-        let thruster_axes = rows3(py, value.getattr("thruster_axes")?)?;
-        let thruster_arms = rows3(py, value.getattr("thruster_arms")?)?;
-        let thruster_thrust = numbers(py, value.getattr("thruster_thrust")?)?;
+        let wheel_axes = rows3(py, &value.getattr("wheel_axes")?)?;
+        let wheel_inertias = numbers(py, &value.getattr("wheel_inertias")?)?;
+        let inverse_bus_inertia = matrix3(py, &value.getattr("inverse_bus_inertia")?)?;
+        let wheel_commands = numbers(py, &value.getattr("wheel_commands")?)?;
+        let wheel_max_momentum = numbers(py, &value.getattr("wheel_max_momentum")?)?;
+        let thruster_axes = rows3(py, &value.getattr("thruster_axes")?)?;
+        let thruster_arms = rows3(py, &value.getattr("thruster_arms")?)?;
+        let thruster_thrust = numbers(py, &value.getattr("thruster_thrust")?)?;
         let thruster_enabled: Vec<bool> = py
             .import("numpy")?
             .call_method1("asarray", (value.getattr("thruster_enabled")?,))?
@@ -231,7 +231,7 @@ impl Runtime {
             ]);
         }
         let vector3 = |name: &str| -> PyResult<[f64; 3]> {
-            numbers(py, value.getattr(name)?)?
+            numbers(py, &value.getattr(name)?)?
                 .try_into()
                 .map_err(|_| PyValueError::new_err(format!("{name} must be a finite 3-vector")))
         };
@@ -249,7 +249,7 @@ impl Runtime {
             force_nominal,
             factors,
             profiles,
-            arms: rows3(py, value.getattr("disturbance_arms")?)?,
+            arms: rows3(py, &value.getattr("disturbance_arms")?)?,
             is_force: value
                 .getattr("disturbance_is_force")?
                 .call_method0("tolist")?
@@ -267,9 +267,9 @@ impl Runtime {
             mu: value.getattr("mu")?.extract()?,
             radius: value.getattr("radius")?.extract()?,
             mass: value.getattr("mass")?.extract()?,
-            inertia: matrix3(py, value.getattr("inertia")?)?,
-            inverse_inertia: matrix3(py, value.getattr("inverse_inertia")?)?,
-            zonals: numbers(py, value.getattr("zonals")?)?,
+            inertia: matrix3(py, &value.getattr("inertia")?)?,
+            inverse_inertia: matrix3(py, &value.getattr("inverse_inertia")?)?,
+            zonals: numbers(py, &value.getattr("zonals")?)?,
             normals,
             arms,
             areas,
@@ -310,10 +310,10 @@ impl Runtime {
 #[pyfunction]
 pub(super) fn derivative(
     py: Python<'_>,
-    y: &PyAny,
+    y: &Bound<'_, PyAny>,
     jd: f64,
-    runtime: &PyAny,
-) -> PyResult<PyObject> {
+    runtime: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let y = numbers(py, y)?;
     let runtime = Runtime::from_py(py, runtime)?;
     let result = derivative_vec(&y, jd, &runtime).map_err(PyValueError::new_err)?;
@@ -322,7 +322,7 @@ pub(super) fn derivative(
 
 /// Enforce wheel momentum limits (N m s) and adjust the body rate (rad/s).
 #[pyfunction]
-pub(super) fn project(py: Python<'_>, y: &PyAny, runtime: &PyAny) -> PyResult<PyObject> {
+pub(super) fn project(py: Python<'_>, y: &Bound<'_, PyAny>, runtime: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     let mut y = numbers(py, y)?;
     let runtime = Runtime::from_py(py, runtime)?;
     project_wheel_momentum(&mut y, &runtime).map_err(PyValueError::new_err)?;

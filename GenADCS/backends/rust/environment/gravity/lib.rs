@@ -24,7 +24,7 @@ include!("j6_py.rs");
 mod tests;
 
 #[pymodule]
-fn _gravity(py: Python<'_>, m: &PyModule) -> PyResult<()> {
+fn _gravity(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add(
         "EARTH_ZONAL_COEFFICIENTS",
         EARTH_ZONAL_COEFFICIENTS.to_pyarray(py),

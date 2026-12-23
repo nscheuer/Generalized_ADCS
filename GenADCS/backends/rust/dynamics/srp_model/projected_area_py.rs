@@ -24,14 +24,14 @@ fn vectors3(rows: Vec<Vec<f64>>, name: &str) -> PyResult<Vec<Vector3>> {
 #[pyo3(signature=(position_i,sun_position_i,q_b_from_i,normals_b,areas,optical_coefficients,illumination=1.0))]
 pub fn projected_area_srp_force(
     py: Python<'_>,
-    position_i: &PyAny,
-    sun_position_i: &PyAny,
-    q_b_from_i: &PyAny,
-    normals_b: &PyAny,
-    areas: &PyAny,
-    optical_coefficients: &PyAny,
+    position_i: &Bound<'_, PyAny>,
+    sun_position_i: &Bound<'_, PyAny>,
+    q_b_from_i: &Bound<'_, PyAny>,
+    normals_b: &Bound<'_, PyAny>,
+    areas: &Bound<'_, PyAny>,
+    optical_coefficients: &Bound<'_, PyAny>,
     illumination: f64,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let position = vec3(py, position_i, "position_i")?;
     let sun = vec3(py, sun_position_i, "sun_position_i")?;
     let quaternion = quat(py, q_b_from_i)?;
@@ -61,15 +61,15 @@ pub fn projected_area_srp_force(
 #[pyo3(signature=(position_i,sun_position_i,q_b_from_i,normals_b,arms_b,areas,optical_coefficients,illumination=1.0))]
 pub fn projected_area_srp_torque(
     py: Python<'_>,
-    position_i: &PyAny,
-    sun_position_i: &PyAny,
-    q_b_from_i: &PyAny,
-    normals_b: &PyAny,
-    arms_b: &PyAny,
-    areas: &PyAny,
-    optical_coefficients: &PyAny,
+    position_i: &Bound<'_, PyAny>,
+    sun_position_i: &Bound<'_, PyAny>,
+    q_b_from_i: &Bound<'_, PyAny>,
+    normals_b: &Bound<'_, PyAny>,
+    arms_b: &Bound<'_, PyAny>,
+    areas: &Bound<'_, PyAny>,
+    optical_coefficients: &Bound<'_, PyAny>,
     illumination: f64,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let position = vec3(py, position_i, "position_i")?;
     let sun = vec3(py, sun_position_i, "sun_position_i")?;
     let quaternion = quat(py, q_b_from_i)?;

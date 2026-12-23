@@ -10,12 +10,12 @@ use crate::simulation_config::SimulationConfig as SimulationConfigCore;
 #[pyclass]
 pub struct SimulationConfig {
     inner: SimulationConfigCore,
-    satellite: PyObject,
-    environment: PyObject,
-    state: PyObject,
-    propagator: PyObject,
-    solver: PyObject,
-    state_record: PyObject,
+    satellite: Py<PyAny>,
+    environment: Py<PyAny>,
+    state: Py<PyAny>,
+    propagator: Py<PyAny>,
+    solver: Py<PyAny>,
+    state_record: Py<PyAny>,
 }
 
 #[pymethods]
@@ -24,26 +24,26 @@ impl SimulationConfig {
     #[pyo3(signature = (satellite, environment, state, propagator, solver, backend="Python"))]
     fn new(
         py: Python<'_>,
-        satellite: PyObject,
-        environment: PyObject,
-        state: PyObject,
-        propagator: PyObject,
-        solver: PyObject,
+        satellite: Py<PyAny>,
+        environment: Py<PyAny>,
+        state: Py<PyAny>,
+        propagator: Py<PyAny>,
+        solver: Py<PyAny>,
         backend: &str,
     ) -> PyResult<Self> {
         crate::simulation_config::SimulationBackend::parse(backend)
             .map_err(PyValueError::new_err)?;
         let wheel_count = satellite
-            .as_ref(py)
+            .bind(py)
             .getattr("adcs")?
             .getattr("reaction_wheels")?
             .len()?;
         let state_record = state
-            .as_ref(py)
+            .bind(py)
             .call_method1("to_record", (wheel_count,))?
-            .into_py(py);
+            .into_py_any(py)?;
         let julian_date = state
-            .as_ref(py)
+            .bind(py)
             .getattr("orbit")?
             .getattr("julian_date")?
             .extract::<f64>()?;
@@ -61,29 +61,29 @@ impl SimulationConfig {
     }
 
     #[getter]
-    fn satellite(&self, py: Python<'_>) -> PyObject { self.satellite.clone_ref(py) }
+    fn satellite(&self, py: Python<'_>) -> Py<PyAny> { self.satellite.clone_ref(py) }
     #[setter]
-    fn set_satellite(&mut self, value: PyObject) { self.satellite = value; }
+    fn set_satellite(&mut self, value: Py<PyAny>) { self.satellite = value; }
 
     #[getter]
-    fn environment(&self, py: Python<'_>) -> PyObject { self.environment.clone_ref(py) }
+    fn environment(&self, py: Python<'_>) -> Py<PyAny> { self.environment.clone_ref(py) }
     #[setter]
-    fn set_environment(&mut self, value: PyObject) { self.environment = value; }
+    fn set_environment(&mut self, value: Py<PyAny>) { self.environment = value; }
 
     #[getter]
-    fn state(&self, py: Python<'_>) -> PyObject { self.state.clone_ref(py) }
+    fn state(&self, py: Python<'_>) -> Py<PyAny> { self.state.clone_ref(py) }
     #[setter]
-    fn set_state(&mut self, value: PyObject) { self.state = value; }
+    fn set_state(&mut self, value: Py<PyAny>) { self.state = value; }
 
     #[getter]
-    fn propagator(&self, py: Python<'_>) -> PyObject { self.propagator.clone_ref(py) }
+    fn propagator(&self, py: Python<'_>) -> Py<PyAny> { self.propagator.clone_ref(py) }
     #[setter]
-    fn set_propagator(&mut self, value: PyObject) { self.propagator = value; }
+    fn set_propagator(&mut self, value: Py<PyAny>) { self.propagator = value; }
 
     #[getter]
-    fn solver(&self, py: Python<'_>) -> PyObject { self.solver.clone_ref(py) }
+    fn solver(&self, py: Python<'_>) -> Py<PyAny> { self.solver.clone_ref(py) }
     #[setter]
-    fn set_solver(&mut self, value: PyObject) { self.solver = value; }
+    fn set_solver(&mut self, value: Py<PyAny>) { self.solver = value; }
 
     #[getter]
     fn backend(&self) -> &str { &self.inner.backend }
@@ -94,7 +94,7 @@ impl SimulationConfig {
     }
 
     #[getter]
-    fn state_record(&self, py: Python<'_>) -> PyObject { self.state_record.clone_ref(py) }
+    fn state_record(&self, py: Python<'_>) -> Py<PyAny> { self.state_record.clone_ref(py) }
 
     /// Initial Julian date (UTC), read from state.orbit.julian_date at construction.
     #[getter]

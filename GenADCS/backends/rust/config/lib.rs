@@ -16,7 +16,7 @@ mod test_dynamics_config;
 mod test_simulation_config;
 
 #[pymodule]
-fn _config(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
+fn _config(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<DynamicsConfig>()?;
     m.add_class::<SimulationConfig>()?;
     Ok(())

@@ -1,9 +1,10 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::IntoPyObjectExt;
 
 use super::satellite_panel::SatellitePanel as NativeSatellitePanel;
 
-fn fixed_values<const N: usize>(py: Python<'_>, value: &PyAny, name: &str) -> PyResult<[f64; N]> {
+fn fixed_values<const N: usize>(py: Python<'_>, value: &Bound<'_, PyAny>, name: &str) -> PyResult<[f64; N]> {
     let values: Vec<f64> = py
         .import("numpy")?
         .call_method1("asarray", (value,))?
@@ -25,12 +26,11 @@ fn fixed_values<const N: usize>(py: Python<'_>, value: &PyAny, name: &str) -> Py
 /// that rotate the local +Z normal to the outward panel normal in body axes. eta_s, eta_d and eta_a
 /// are the specular, diffuse and absorbed fractions, and cd is the drag coefficient.
 #[pyclass(name = "SatellitePanel")]
-#[derive(Clone)]
 pub struct SatellitePanel {
     pub(super) inner: NativeSatellitePanel,
-    position_value: PyObject,
-    orientation_value: PyObject,
-    dimensions_value: PyObject,
+    position_value: Py<PyAny>,
+    orientation_value: Py<PyAny>,
+    dimensions_value: Py<PyAny>,
 }
 
 #[pymethods]
@@ -39,9 +39,9 @@ impl SatellitePanel {
     #[pyo3(signature = (position, orientation, dimensions, eta_s=0.0, eta_d=0.0, eta_a=1.0, cd=2.2))]
     fn new(
         py: Python<'_>,
-        position: &PyAny,
-        orientation: &PyAny,
-        dimensions: &PyAny,
+        position: &Bound<'_, PyAny>,
+        orientation: &Bound<'_, PyAny>,
+        dimensions: &Bound<'_, PyAny>,
         eta_s: f64,
         eta_d: f64,
         eta_a: f64,
@@ -58,46 +58,46 @@ impl SatellitePanel {
         inner.cd = cd;
         Ok(Self {
             inner,
-            position_value: position.into_py(py),
-            orientation_value: orientation.into_py(py),
-            dimensions_value: dimensions.into_py(py),
+            position_value: position.into_py_any(py)?,
+            orientation_value: orientation.into_py_any(py)?,
+            dimensions_value: dimensions.into_py_any(py)?,
         })
     }
 
     #[getter]
-    fn position(&self, py: Python<'_>) -> PyObject {
+    fn position(&self, py: Python<'_>) -> Py<PyAny> {
         self.position_value.clone_ref(py)
     }
     #[setter]
-    fn set_position(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
+    fn set_position(&mut self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
         if let Ok(v) = fixed_values(py, value, "position") {
             self.inner.position = v;
         }
-        self.position_value = value.into_py(py);
+        self.position_value = value.into_py_any(py)?;
         Ok(())
     }
     #[getter]
-    fn orientation(&self, py: Python<'_>) -> PyObject {
+    fn orientation(&self, py: Python<'_>) -> Py<PyAny> {
         self.orientation_value.clone_ref(py)
     }
     #[setter]
-    fn set_orientation(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
+    fn set_orientation(&mut self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
         if let Ok(v) = fixed_values(py, value, "orientation") {
             self.inner.orientation = v;
         }
-        self.orientation_value = value.into_py(py);
+        self.orientation_value = value.into_py_any(py)?;
         Ok(())
     }
     #[getter]
-    fn dimensions(&self, py: Python<'_>) -> PyObject {
+    fn dimensions(&self, py: Python<'_>) -> Py<PyAny> {
         self.dimensions_value.clone_ref(py)
     }
     #[setter]
-    fn set_dimensions(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
+    fn set_dimensions(&mut self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
         if let Ok(v) = fixed_values(py, value, "dimensions") {
             self.inner.dimensions = v;
         }
-        self.dimensions_value = value.into_py(py);
+        self.dimensions_value = value.into_py_any(py)?;
         Ok(())
     }
     #[getter]

@@ -80,7 +80,7 @@ impl Sgp4OrbitPropagatorPy {
     ) -> PyResult<(Vec<f64>, Vec<Vec<f64>>)> {
         let record = self.record.clone();
         let dt = self.dt;
-        py.allow_threads(move || {
+        py.detach(move || {
             if residual_s == 0.0 {
                 integrate_sgp4_native(y, julian_date, dt, tf, record_every, &record)
             } else {
@@ -111,7 +111,7 @@ fn sgp4_tle_gcrf(line1: &str, line2: &str, jd_utc: f64) -> PyResult<(i32, Vec<f6
 /// Parse two TLE lines into mean elements with a UTC Julian date epoch.
 #[pyfunction]
 #[pyo3(signature=(line1, line2, verify_checksum=true))]
-fn parse_tle(py: Python<'_>, line1: &str, line2: &str, verify_checksum: bool) -> PyResult<PyObject> {
+fn parse_tle(py: Python<'_>, line1: &str, line2: &str, verify_checksum: bool) -> PyResult<Py<PyAny>> {
     let t = tle::parse_tle(line1, line2, verify_checksum).map_err(value_error)?;
     let out = PyDict::new(py);
     out.set_item("satnum", t.satnum)?;
@@ -229,7 +229,7 @@ fn osculating_tle(
     .map_err(value_error)
 }
 
-pub(crate) fn register_sgp4(m: &PyModule) -> PyResult<()> {
+pub(crate) fn register_sgp4(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Sgp4OrbitPropagatorPy>()?;
     m.add_function(wrap_pyfunction!(sgp4_tle_teme, m)?)?;
     m.add_function(wrap_pyfunction!(sgp4_tle_gcrf, m)?)?;

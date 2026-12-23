@@ -4,7 +4,7 @@ use pyo3::types::PyModule;
 
 use super::kernels as k;
 
-fn arr<const N: usize>(py: Python<'_>, value: &PyAny) -> PyResult<[f64; N]> {
+fn arr<const N: usize>(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<[f64; N]> {
     let values: Vec<f64> = py
         .import("numpy")?
         .call_method1("asarray", (value, "float64"))?
@@ -14,7 +14,7 @@ fn arr<const N: usize>(py: Python<'_>, value: &PyAny) -> PyResult<[f64; N]> {
         .try_into()
         .map_err(|_| pyo3::exceptions::PyValueError::new_err(format!("expected {N} values")))
 }
-fn mat3(py: Python<'_>, value: &PyAny) -> PyResult<k::Mat3> {
+fn mat3(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<k::Mat3> {
     let rows: Vec<Vec<f64>> = py
         .import("numpy")?
         .call_method1("asarray", (value, "float64"))?
@@ -27,7 +27,7 @@ fn mat3(py: Python<'_>, value: &PyAny) -> PyResult<k::Mat3> {
     }
     Ok(std::array::from_fn(|i| std::array::from_fn(|j| rows[i][j])))
 }
-fn mat2(py: Python<'_>, value: &PyAny) -> PyResult<k::Mat2> {
+fn mat2(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<k::Mat2> {
     let rows: Vec<Vec<f64>> = py
         .import("numpy")?
         .call_method1("asarray", (value, "float64"))?
@@ -40,21 +40,21 @@ fn mat2(py: Python<'_>, value: &PyAny) -> PyResult<k::Mat2> {
     }
     Ok(std::array::from_fn(|i| std::array::from_fn(|j| rows[i][j])))
 }
-fn rows(py: Python<'_>, value: &PyAny) -> PyResult<Vec<Vec<f64>>> {
+fn rows(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Vec<Vec<f64>>> {
     py.import("numpy")?
         .call_method1("asarray", (value, "float64"))?
         .call_method0("tolist")?
         .extract()
 }
-fn out(py: Python<'_>, value: impl IntoPy<PyObject>) -> PyResult<PyObject> {
+fn out<'py>(py: Python<'py>, value: impl IntoPyObject<'py, Target = PyAny>) -> PyResult<Py<PyAny>> {
     Ok(py
         .import("numpy")?
         .call_method1("asarray", (value,))?
-        .into())
+        .unbind())
 }
 // Direct callers of the bindings supply their own standard-normal draws.
 // The sensor classes and simulation samplers manage their draws separately.
-fn required_draw<'a>(draw: Option<&'a PyAny>, sensor: &str) -> PyResult<&'a PyAny> {
+fn required_draw<'a>(draw: Option<&'a Bound<'a, PyAny>>, sensor: &str) -> PyResult<&'a Bound<'a, PyAny>> {
     draw.ok_or_else(|| {
         PyValueError::new_err(format!(
             "{sensor} requires noise_draw when noise is enabled"
@@ -64,9 +64,9 @@ fn required_draw<'a>(draw: Option<&'a PyAny>, sensor: &str) -> PyResult<&'a PyAn
 
 fn measurement_noise<T>(
     enabled: bool,
-    draw: Option<&PyAny>,
+    draw: Option<&Bound<'_, PyAny>>,
     sensor: &str,
-    parse: impl FnOnce(&PyAny) -> PyResult<T>,
+    parse: impl FnOnce(&Bound<'_, PyAny>) -> PyResult<T>,
 ) -> PyResult<k::MeasurementNoise<T>> {
     if enabled {
         Ok(k::MeasurementNoise::Draw(parse(required_draw(
@@ -87,17 +87,17 @@ fn measurement_noise<T>(
 #[pyo3(signature=(vector,attitude,orientation,misalignment,bias,noise_cholesky,saturation,with_bias,with_noise,noise_draw=None))]
 fn vector_measurement(
     py: Python<'_>,
-    vector: &PyAny,
-    attitude: &PyAny,
-    orientation: &PyAny,
-    misalignment: &PyAny,
-    bias: &PyAny,
-    noise_cholesky: &PyAny,
+    vector: &Bound<'_, PyAny>,
+    attitude: &Bound<'_, PyAny>,
+    orientation: &Bound<'_, PyAny>,
+    misalignment: &Bound<'_, PyAny>,
+    bias: &Bound<'_, PyAny>,
+    noise_cholesky: &Bound<'_, PyAny>,
     saturation: f64,
     with_bias: bool,
     with_noise: bool,
-    noise_draw: Option<&PyAny>,
-) -> PyResult<PyObject> {
+    noise_draw: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Py<PyAny>> {
     let noise = measurement_noise(with_noise, noise_draw, "Magnetometer/Accelerometer", |x| {
         arr(py, x)
     })?;
@@ -127,16 +127,16 @@ fn vector_measurement(
 #[pyo3(signature=(angular_velocity_body,orientation,misalignment,bias,noise_cholesky,saturation,with_bias,with_noise,noise_draw=None))]
 fn rate_measurement(
     py: Python<'_>,
-    angular_velocity_body: &PyAny,
-    orientation: &PyAny,
-    misalignment: &PyAny,
-    bias: &PyAny,
-    noise_cholesky: &PyAny,
+    angular_velocity_body: &Bound<'_, PyAny>,
+    orientation: &Bound<'_, PyAny>,
+    misalignment: &Bound<'_, PyAny>,
+    bias: &Bound<'_, PyAny>,
+    noise_cholesky: &Bound<'_, PyAny>,
     saturation: f64,
     with_bias: bool,
     with_noise: bool,
-    noise_draw: Option<&PyAny>,
-) -> PyResult<PyObject> {
+    noise_draw: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Py<PyAny>> {
     let noise = measurement_noise(with_noise, noise_draw, "Gyroscope", |x| arr(py, x))?;
     out(
         py,
@@ -164,12 +164,12 @@ fn rate_measurement(
 #[pyfunction]
 fn earthshine_measurement(
     py: Python<'_>,
-    sun_from_earth: &PyAny,
-    position: &PyAny,
-    attitude: &PyAny,
-    orientation: &PyAny,
-    misalignment: &PyAny,
-    normal: &PyAny,
+    sun_from_earth: &Bound<'_, PyAny>,
+    position: &Bound<'_, PyAny>,
+    attitude: &Bound<'_, PyAny>,
+    orientation: &Bound<'_, PyAny>,
+    misalignment: &Bound<'_, PyAny>,
+    normal: &Bound<'_, PyAny>,
     sensitivity: f64,
     albedo: f64,
     earth_radius: f64,
@@ -198,18 +198,18 @@ fn earthshine_measurement(
 #[pyo3(signature=(sun_inertial,attitude,orientation,misalignment,normal,sensitivity,bias,noise_std,saturation,with_bias,with_noise,noise_draw=None,earthshine=0.0))]
 fn scalar_sun_measurement(
     py: Python<'_>,
-    sun_inertial: &PyAny,
-    attitude: &PyAny,
-    orientation: &PyAny,
-    misalignment: &PyAny,
-    normal: &PyAny,
+    sun_inertial: &Bound<'_, PyAny>,
+    attitude: &Bound<'_, PyAny>,
+    orientation: &Bound<'_, PyAny>,
+    misalignment: &Bound<'_, PyAny>,
+    normal: &Bound<'_, PyAny>,
     sensitivity: f64,
     bias: f64,
     noise_std: f64,
     saturation: f64,
     with_bias: bool,
     with_noise: bool,
-    noise_draw: Option<&PyAny>,
+    noise_draw: Option<&Bound<'_, PyAny>>,
     earthshine: f64,
 ) -> PyResult<f64> {
     let noise = measurement_noise(with_noise, noise_draw, "CoarseSunSensor", |x| {
@@ -243,16 +243,16 @@ fn scalar_sun_measurement(
 #[pyo3(signature=(direction_inertial,attitude,orientation,misalignment,bias,noise_cholesky,with_bias,with_noise,noise_draw=None))]
 fn fine_direction_measurement(
     py: Python<'_>,
-    direction_inertial: &PyAny,
-    attitude: &PyAny,
-    orientation: &PyAny,
-    misalignment: &PyAny,
-    bias: &PyAny,
-    noise_cholesky: &PyAny,
+    direction_inertial: &Bound<'_, PyAny>,
+    attitude: &Bound<'_, PyAny>,
+    orientation: &Bound<'_, PyAny>,
+    misalignment: &Bound<'_, PyAny>,
+    bias: &Bound<'_, PyAny>,
+    noise_cholesky: &Bound<'_, PyAny>,
     with_bias: bool,
     with_noise: bool,
-    noise_draw: Option<&PyAny>,
-) -> PyResult<PyObject> {
+    noise_draw: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Py<PyAny>> {
     let noise = measurement_noise(
         with_noise,
         noise_draw,
@@ -283,14 +283,14 @@ fn fine_direction_measurement(
 #[pyo3(signature=(position_inertial,velocity_inertial,bias,noise_cholesky,with_bias,with_noise,noise_draw=None))]
 fn gnss_measurement(
     py: Python<'_>,
-    position_inertial: &PyAny,
-    velocity_inertial: &PyAny,
-    bias: &PyAny,
-    noise_cholesky: &PyAny,
+    position_inertial: &Bound<'_, PyAny>,
+    velocity_inertial: &Bound<'_, PyAny>,
+    bias: &Bound<'_, PyAny>,
+    noise_cholesky: &Bound<'_, PyAny>,
     with_bias: bool,
     with_noise: bool,
-    noise_draw: Option<&PyAny>,
-) -> PyResult<PyObject> {
+    noise_draw: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Py<PyAny>> {
     let noise = measurement_noise(with_noise, noise_draw, "GNSS", |x| {
         let draw: Vec<f64> = x.extract()?;
         draw.try_into()
@@ -333,13 +333,13 @@ fn gnss_measurement(
 #[pyo3(signature=(attitude,orientation,misalignment,noise_cholesky,with_noise,noise_draw=None))]
 fn star_tracker_measurement(
     py: Python<'_>,
-    attitude: &PyAny,
-    orientation: &PyAny,
-    misalignment: &PyAny,
-    noise_cholesky: &PyAny,
+    attitude: &Bound<'_, PyAny>,
+    orientation: &Bound<'_, PyAny>,
+    misalignment: &Bound<'_, PyAny>,
+    noise_cholesky: &Bound<'_, PyAny>,
     with_noise: bool,
-    noise_draw: Option<&PyAny>,
-) -> PyResult<PyObject> {
+    noise_draw: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Py<PyAny>> {
     let noise = measurement_noise(with_noise, noise_draw, "AutonomousStarTracker", |x| {
         arr(py, x)
     })?;
@@ -363,9 +363,9 @@ fn star_tracker_measurement(
 #[pyo3(signature=(noise_cholesky,noise_draw=None))]
 fn small_rotation_noise_quaternion_from_cholesky(
     py: Python<'_>,
-    noise_cholesky: &PyAny,
-    noise_draw: Option<&PyAny>,
-) -> PyResult<PyObject> {
+    noise_cholesky: &Bound<'_, PyAny>,
+    noise_draw: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Py<PyAny>> {
     let draw = required_draw(noise_draw, "AutonomousStarTracker rotation noise")?;
     out(
         py,
@@ -381,9 +381,9 @@ fn small_rotation_noise_quaternion_from_cholesky(
 #[pyfunction]
 fn star_tracker_residual(
     py: Python<'_>,
-    measured_attitude: &PyAny,
-    estimated_attitude: &PyAny,
-) -> PyResult<PyObject> {
+    measured_attitude: &Bound<'_, PyAny>,
+    estimated_attitude: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     out(
         py,
         k::star_tracker_residual(arr(py, measured_attitude)?, arr(py, estimated_attitude)?),
@@ -394,7 +394,7 @@ fn star_tracker_residual(
 /// For p = delta_mrp it is 4 / (1 + |p|^2)^2 ((1 + |p|^2) I - 2 p p^T), the derivative of
 /// 2 vec(q(p)).
 #[pyfunction]
-fn star_tracker_mrp_jacobian(py: Python<'_>, delta_mrp: &PyAny) -> PyResult<PyObject> {
+fn star_tracker_mrp_jacobian(py: Python<'_>, delta_mrp: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     out(py, k::star_tracker_mrp_jacobian(arr(py, delta_mrp)?))
 }
 /// Attitude information M^T C^-1 M (1/rad^2, body axes) of one star tracker reading.
@@ -404,10 +404,10 @@ fn star_tracker_mrp_jacobian(py: Python<'_>, delta_mrp: &PyAny) -> PyResult<PyOb
 #[pyfunction]
 fn star_tracker_information(
     py: Python<'_>,
-    noise_covariance: &PyAny,
-    orientation: &PyAny,
-    misalignment: &PyAny,
-) -> PyResult<PyObject> {
+    noise_covariance: &Bound<'_, PyAny>,
+    orientation: &Bound<'_, PyAny>,
+    misalignment: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     out(
         py,
         k::star_tracker_information(
@@ -426,13 +426,13 @@ fn star_tracker_information(
 #[pyfunction]
 fn magnetometer_information(
     py: Python<'_>,
-    field_inertial: &PyAny,
-    attitude: &PyAny,
-    orientation: &PyAny,
-    misalignment: &PyAny,
-    noise_covariance: &PyAny,
-    field_covariance: &PyAny,
-) -> PyResult<PyObject> {
+    field_inertial: &Bound<'_, PyAny>,
+    attitude: &Bound<'_, PyAny>,
+    orientation: &Bound<'_, PyAny>,
+    misalignment: &Bound<'_, PyAny>,
+    noise_covariance: &Bound<'_, PyAny>,
+    field_covariance: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     out(
         py,
         k::magnetometer_information(
@@ -453,11 +453,11 @@ fn magnetometer_information(
 #[pyfunction]
 fn coarse_sun_available(
     py: Python<'_>,
-    sun_inertial: &PyAny,
-    attitude: &PyAny,
-    orientation: &PyAny,
-    misalignment: &PyAny,
-    normal: &PyAny,
+    sun_inertial: &Bound<'_, PyAny>,
+    attitude: &Bound<'_, PyAny>,
+    orientation: &Bound<'_, PyAny>,
+    misalignment: &Bound<'_, PyAny>,
+    normal: &Bound<'_, PyAny>,
     fov_half_angle: f64,
     enabled: bool,
     sun_visible: bool,
@@ -481,14 +481,14 @@ fn coarse_sun_available(
 #[pyfunction]
 fn coarse_sun_information(
     py: Python<'_>,
-    sun_inertial: &PyAny,
-    attitude: &PyAny,
-    orientation: &PyAny,
-    misalignment: &PyAny,
-    normal: &PyAny,
+    sun_inertial: &Bound<'_, PyAny>,
+    attitude: &Bound<'_, PyAny>,
+    orientation: &Bound<'_, PyAny>,
+    misalignment: &Bound<'_, PyAny>,
+    normal: &Bound<'_, PyAny>,
     sensitivity: f64,
     noise_variance: f64,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     out(
         py,
         k::coarse_sun_information(
@@ -509,11 +509,11 @@ fn coarse_sun_information(
 #[pyfunction]
 fn fine_direction_available(
     py: Python<'_>,
-    direction_inertial: &PyAny,
-    attitude: &PyAny,
-    orientation: &PyAny,
-    misalignment: &PyAny,
-    fov_half_angles: &PyAny,
+    direction_inertial: &Bound<'_, PyAny>,
+    attitude: &Bound<'_, PyAny>,
+    orientation: &Bound<'_, PyAny>,
+    misalignment: &Bound<'_, PyAny>,
+    fov_half_angles: &Bound<'_, PyAny>,
     enabled: bool,
     visible: bool,
 ) -> PyResult<bool> {
@@ -528,7 +528,7 @@ fn fine_direction_available(
     ))
 }
 
-pub fn register(module: &PyModule) -> PyResult<()> {
+pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(vector_measurement, module)?)?;
     module.add_function(wrap_pyfunction!(rate_measurement, module)?)?;
     module.add_function(wrap_pyfunction!(scalar_sun_measurement, module)?)?;

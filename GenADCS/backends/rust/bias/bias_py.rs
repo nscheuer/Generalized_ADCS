@@ -2,18 +2,19 @@
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::IntoPyObjectExt;
 use pyo3::types::PyTuple;
 
 use crate::bias::{Bias as CoreBias, BIAS_STREAM};
 
-fn numpy_array(py: Python<'_>, values: &[f64], shape: &[usize]) -> PyResult<PyObject> {
+fn numpy_array(py: Python<'_>, values: &[f64], shape: &[usize]) -> PyResult<Py<PyAny>> {
     let numpy = py.import("numpy")?;
     let array = numpy.call_method1("asarray", (values.to_vec(),))?;
-    let shape = PyTuple::new(py, shape);
-    Ok(array.call_method1("reshape", (shape,))?.into())
+    let shape = PyTuple::new(py, shape)?;
+    Ok(array.call_method1("reshape", (shape,))?.unbind())
 }
 
-fn array_values(py: Python<'_>, value: &PyAny) -> PyResult<(Vec<f64>, Vec<usize>)> {
+fn array_values(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<(Vec<f64>, Vec<usize>)> {
     let numpy = py.import("numpy")?;
     let array = numpy.call_method1("atleast_1d", (value,))?;
     let array = numpy.call_method1("asarray", (array, "float64"))?;
@@ -27,24 +28,24 @@ fn array_values(py: Python<'_>, value: &PyAny) -> PyResult<(Vec<f64>, Vec<usize>
 
 fn broadcast_arrays(
     py: Python<'_>,
-    values: &[&PyAny],
+    values: &[&Bound<'_, PyAny>],
     vector_only: bool,
 ) -> PyResult<(Vec<Vec<f64>>, Vec<usize>)> {
     let numpy = py.import("numpy")?;
-    let normalized: Vec<PyObject> = values
+    let normalized: Vec<Py<PyAny>> = values
         .iter()
         .map(|value| numpy.call_method1("atleast_1d", (*value,)).map(Into::into))
         .collect::<PyResult<_>>()?;
     if vector_only {
         for value in &normalized {
-            if value.as_ref(py).getattr("ndim")?.extract::<usize>()? > 1 {
+            if value.bind(py).getattr("ndim")?.extract::<usize>()? > 1 {
                 return Err(PyValueError::new_err(
                     "bias parameters must be scalar or one-dimensional",
                 ));
             }
         }
     }
-    let tuple = PyTuple::new(py, normalized.iter().map(|value| value.as_ref(py)));
+    let tuple = PyTuple::new(py, normalized.iter().map(|value| value.bind(py)))?;
     let arrays = numpy.getattr("broadcast_arrays")?.call1(tuple)?;
     let mut output = Vec::with_capacity(values.len());
     let mut output_shape = Vec::new();
@@ -86,30 +87,33 @@ impl PyBias {
     #[pyo3(signature = (bias=None, std_bias=None, bounds=None, *, drift_rate=None, scale_factor_error=None))]
     fn new(
         py: Python<'_>,
-        bias: Option<PyObject>,
-        std_bias: Option<PyObject>,
-        bounds: Option<PyObject>,
-        drift_rate: Option<PyObject>,
-        scale_factor_error: Option<PyObject>,
+        bias: Option<Py<PyAny>>,
+        std_bias: Option<Py<PyAny>>,
+        bounds: Option<Py<PyAny>>,
+        drift_rate: Option<Py<PyAny>>,
+        scale_factor_error: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
-        let zero = 0.0_f64.into_py(py);
+        let zero = 0.0_f64.into_bound_py_any(py)?.unbind();
         let bias = bias.unwrap_or_else(|| zero.clone_ref(py));
         let std_bias = std_bias.unwrap_or_else(|| zero.clone_ref(py));
         let drift_rate = drift_rate.unwrap_or_else(|| zero.clone_ref(py));
         let scale_factor_error = scale_factor_error.unwrap_or_else(|| zero.clone_ref(py));
         let (lower, upper) = match bounds {
-            Some(bounds) => bounds.as_ref(py).extract::<(PyObject, PyObject)>()?,
-            None => (f64::NEG_INFINITY.into_py(py), f64::INFINITY.into_py(py)),
+            Some(bounds) => bounds.bind(py).extract::<(Py<PyAny>, Py<PyAny>)>()?,
+            None => (
+                f64::NEG_INFINITY.into_bound_py_any(py)?.unbind(),
+                f64::INFINITY.into_bound_py_any(py)?.unbind(),
+            ),
         };
         let (arrays, shape) = broadcast_arrays(
             py,
             &[
-                bias.as_ref(py),
-                std_bias.as_ref(py),
-                lower.as_ref(py),
-                upper.as_ref(py),
-                drift_rate.as_ref(py),
-                scale_factor_error.as_ref(py),
+                bias.bind(py),
+                std_bias.bind(py),
+                lower.bind(py),
+                upper.bind(py),
+                drift_rate.bind(py),
+                scale_factor_error.bind(py),
             ],
             true,
         )?;
@@ -128,12 +132,12 @@ impl PyBias {
     }
 
     #[getter(bias)]
-    fn bias_value(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn bias_value(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         numpy_array(py, &self.inner.bias, &self.inner.shape)
     }
 
     #[setter]
-    fn set_bias(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
+    fn set_bias(&mut self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let (values, shape) = array_values(py, value)?;
         if values.len() != self.inner.bias.len() {
             return Err(PyValueError::new_err(
@@ -146,12 +150,12 @@ impl PyBias {
     }
 
     #[getter]
-    fn std_bias(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn std_bias(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         numpy_array(py, &self.inner.std_bias, &self.inner.shape)
     }
 
     #[setter]
-    fn set_std_bias(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
+    fn set_std_bias(&mut self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let (values, shape) = array_values(py, value)?;
         if values.len() != self.inner.std_bias.len() {
             return Err(PyValueError::new_err(
@@ -164,12 +168,12 @@ impl PyBias {
     }
 
     #[getter]
-    fn estimated_std_bias(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn estimated_std_bias(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         numpy_array(py, &self.inner.estimated_std_bias, &self.inner.shape)
     }
 
     #[setter]
-    fn set_estimated_std_bias(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
+    fn set_estimated_std_bias(&mut self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let (values, shape) = array_values(py, value)?;
         if values.len() != self.inner.estimated_std_bias.len() {
             return Err(PyValueError::new_err(
@@ -182,12 +186,12 @@ impl PyBias {
     }
 
     #[getter]
-    fn drift_rate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn drift_rate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         numpy_array(py, &self.inner.drift_rate, &self.inner.shape)
     }
 
     #[setter]
-    fn set_drift_rate(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
+    fn set_drift_rate(&mut self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let (values, _) = array_values(py, value)?;
         self.inner = self
             .inner
@@ -198,12 +202,12 @@ impl PyBias {
     }
 
     #[getter]
-    fn scale_factor_error(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn scale_factor_error(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         numpy_array(py, &self.inner.scale_factor_error, &self.inner.shape)
     }
 
     #[setter]
-    fn set_scale_factor_error(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
+    fn set_scale_factor_error(&mut self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let (values, _) = array_values(py, value)?;
         self.inner = self
             .inner
@@ -224,16 +228,16 @@ impl PyBias {
     }
 
     #[getter]
-    fn bounds(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn bounds(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let lower = numpy_array(py, &self.inner.lower_bound, &self.inner.shape)?;
         let upper = numpy_array(py, &self.inner.upper_bound, &self.inner.shape)?;
-        Ok(PyTuple::new(py, [lower, upper]).into())
+        Ok(PyTuple::new(py, [lower, upper])?.into_any().unbind())
     }
 
     #[setter]
-    fn set_bounds(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
-        let (lower, upper) = value.extract::<(PyObject, PyObject)>()?;
-        let (arrays, _) = broadcast_arrays(py, &[lower.as_ref(py), upper.as_ref(py)], false)?;
+    fn set_bounds(&mut self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let (lower, upper) = value.extract::<(Py<PyAny>, Py<PyAny>)>()?;
+        let (arrays, _) = broadcast_arrays(py, &[lower.bind(py), upper.bind(py)], false)?;
         let mut arrays = arrays.into_iter();
         let lower = arrays.next().unwrap();
         let upper = arrays.next().unwrap();
@@ -273,13 +277,13 @@ impl PyBias {
     /// Return the diagonal process noise covariance of the random walk over dt seconds: std_bias
     /// squared times dt.
     #[pyo3(signature = (dt=1.0))]
-    fn process_covariance(&self, py: Python<'_>, dt: f64) -> PyResult<PyObject> {
+    fn process_covariance(&self, py: Python<'_>, dt: f64) -> PyResult<Py<PyAny>> {
         matrix_array(py, self.inner.process_covariance(dt).map_err(core_error)?)
     }
 
     /// Return the diagonal continuous-time process noise power spectral density of the random walk,
     /// with entries std_bias squared.
-    fn process_psd(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn process_psd(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         matrix_array(py, self.inner.process_psd())
     }
 
@@ -289,7 +293,7 @@ impl PyBias {
         &mut self,
         py: Python<'_>,
         elapsed_seconds: f64,
-        standard_normal_draw: Option<&PyAny>,
+        standard_normal_draw: Option<&Bound<'_, PyAny>>,
         seed: u64,
         stream: u32,
     ) -> PyResult<()> {
@@ -310,7 +314,7 @@ impl PyBias {
         &mut self,
         py: Python<'_>,
         j2000: f64,
-        rng: Option<PyObject>,
+        rng: Option<Py<PyAny>>,
         seed: u64,
         stream: u32,
     ) -> PyResult<()> {
@@ -328,9 +332,9 @@ impl PyBias {
         }
         let rng = rng.unwrap();
         let draws = rng
-            .as_ref(py)
+            .bind(py)
             .call_method1("standard_normal", (self.inner.bias.len(),))?;
-        let (normals, _) = array_values(py, draws)?;
+        let (normals, _) = array_values(py, &draws)?;
         self.inner
             .update_bias_with_normals(j2000, &normals)
             .map_err(core_error)
@@ -339,10 +343,10 @@ impl PyBias {
     /// Return the current bias: a float for a one-component model, otherwise an array. j2000 is not
     /// used.
     #[pyo3(name = "get_bias")]
-    fn current_bias(&self, py: Python<'_>, j2000: f64) -> PyResult<PyObject> {
+    fn current_bias(&self, py: Python<'_>, j2000: f64) -> PyResult<Py<PyAny>> {
         let _ = j2000;
         if self.inner.bias.len() == 1 {
-            Ok(self.inner.bias[0].into_py(py))
+            Ok(self.inner.bias[0].into_bound_py_any(py)?.unbind())
         } else {
             numpy_array(py, self.inner.get_bias(j2000), &self.inner.shape)
         }
@@ -354,10 +358,10 @@ impl PyBias {
     fn apply(
         &self,
         py: Python<'_>,
-        value: &PyAny,
+        value: &Bound<'_, PyAny>,
         dt: f64,
-        rng: Option<PyObject>,
-    ) -> PyResult<PyObject> {
+        rng: Option<Py<PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
         let _ = (dt, rng);
         // Unlike scalar parameters, a one-channel measurement is still a vector.
         let array = py
@@ -374,9 +378,9 @@ impl PyBias {
     }
 }
 
-fn matrix_array(py: Python<'_>, matrix: Vec<Vec<f64>>) -> PyResult<PyObject> {
+fn matrix_array(py: Python<'_>, matrix: Vec<Vec<f64>>) -> PyResult<Py<PyAny>> {
     Ok(py
         .import("numpy")?
         .call_method1("asarray", (matrix,))?
-        .into())
+        .unbind())
 }

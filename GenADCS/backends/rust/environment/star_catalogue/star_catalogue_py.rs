@@ -2,23 +2,24 @@
 use crate::star_catalogue::{CatalogueSource, StarCatalogue, STAR_EARTH_RADIUS_M};
 use pyo3::exceptions::{PyIOError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::IntoPyObjectExt;
 use pyo3::types::PyDict;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-fn floats(py: Python<'_>, x: &PyAny) -> PyResult<Vec<f64>> {
+fn floats(py: Python<'_>, x: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
     py.import("numpy")?
         .call_method1("asarray", (x, "float64"))?
         .call_method0("ravel")?
         .extract()
 }
-fn integers(py: Python<'_>, x: &PyAny) -> PyResult<Vec<i64>> {
+fn integers(py: Python<'_>, x: &Bound<'_, PyAny>) -> PyResult<Vec<i64>> {
     py.import("numpy")?
         .call_method1("asarray", (x, "int64"))?
         .call_method0("ravel")?
         .extract()
 }
-fn rows(py: Python<'_>, x: &PyAny) -> PyResult<Vec<[f64; 3]>> {
+fn rows(py: Python<'_>, x: &Bound<'_, PyAny>) -> PyResult<Vec<[f64; 3]>> {
     let flat = floats(py, x)?;
     if flat.len() % 3 != 0 {
         return Err(PyValueError::new_err(
@@ -27,21 +28,21 @@ fn rows(py: Python<'_>, x: &PyAny) -> PyResult<Vec<[f64; 3]>> {
     }
     Ok(flat.chunks(3).map(|c| [c[0], c[1], c[2]]).collect())
 }
-fn vector(py: Python<'_>, x: &PyAny, name: &str) -> PyResult<[f64; 3]> {
+fn vector(py: Python<'_>, x: &Bound<'_, PyAny>, name: &str) -> PyResult<[f64; 3]> {
     floats(py, x)?
         .try_into()
         .map_err(|_| PyValueError::new_err(format!("{name} must be a finite 3-vector")))
 }
-fn optional_vector(py: Python<'_>, x: Option<&PyAny>, name: &str) -> PyResult<[f64; 3]> {
+fn optional_vector(py: Python<'_>, x: Option<&Bound<'_, PyAny>>, name: &str) -> PyResult<[f64; 3]> {
     match x {
         Some(v) if !v.is_none() => vector(py, v, name),
         _ => Ok([0.0; 3]),
     }
 }
-fn array<T: numpy::Element>(py: Python<'_>, values: Vec<T>) -> PyObject {
-    numpy::PyArray1::from_vec(py, values).into_py(py)
+fn array<T: numpy::Element>(py: Python<'_>, values: Vec<T>) -> Py<PyAny> {
+    numpy::PyArray1::from_vec(py, values).into_any().unbind()
 }
-fn indices(py: Python<'_>, values: Vec<usize>) -> PyObject {
+fn indices(py: Python<'_>, values: Vec<usize>) -> Py<PyAny> {
     array(py, values.into_iter().map(|k| k as i64).collect::<Vec<_>>())
 }
 
@@ -56,11 +57,11 @@ pub fn package_bright_star_path(py: Python<'_>) -> PyResult<PathBuf> {
 
 /// Native catalogue from any object with `directions`, `vmag` and `ids`
 /// arrays (a StarCatalogue of any backend), keeping its `source` tag.
-pub fn star_catalogue_from_py(py: Python<'_>, value: &PyAny) -> PyResult<StarCatalogue> {
+pub fn star_catalogue_from_py(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<StarCatalogue> {
     let mut catalogue = StarCatalogue::new(
-        rows(py, value.getattr("directions")?)?,
-        floats(py, value.getattr("vmag")?)?,
-        Some(integers(py, value.getattr("ids")?)?),
+        rows(py, &value.getattr("directions")?)?,
+        floats(py, &value.getattr("vmag")?)?,
+        Some(integers(py, &value.getattr("ids")?)?),
         None,
     )
     .map_err(PyValueError::new_err)?;
@@ -96,9 +97,9 @@ impl PyStarCatalogue {
     #[pyo3(signature=(directions, vmag, ids=None, names=None))]
     fn new(
         py: Python<'_>,
-        directions: &PyAny,
-        vmag: &PyAny,
-        ids: Option<&PyAny>,
+        directions: &Bound<'_, PyAny>,
+        vmag: &Bound<'_, PyAny>,
+        ids: Option<&Bound<'_, PyAny>>,
         names: Option<Vec<String>>,
     ) -> PyResult<Self> {
         let ids = ids
@@ -118,10 +119,10 @@ impl PyStarCatalogue {
     #[pyo3(signature=(ra, dec, vmag, ids=None, names=None))]
     fn from_ra_dec(
         py: Python<'_>,
-        ra: &PyAny,
-        dec: &PyAny,
-        vmag: &PyAny,
-        ids: Option<&PyAny>,
+        ra: &Bound<'_, PyAny>,
+        dec: &Bound<'_, PyAny>,
+        vmag: &Bound<'_, PyAny>,
+        ids: Option<&Bound<'_, PyAny>>,
         names: Option<Vec<String>>,
     ) -> PyResult<Self> {
         let ids = ids
@@ -177,16 +178,16 @@ impl PyStarCatalogue {
         self.inner.len()
     }
     #[getter]
-    fn directions(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn directions(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let flat: Vec<f64> = self.inner.directions().iter().flatten().copied().collect();
         array(py, flat).call_method1(py, "reshape", (self.inner.len(), 3))
     }
     #[getter]
-    fn vmag(&self, py: Python<'_>) -> PyObject {
+    fn vmag(&self, py: Python<'_>) -> Py<PyAny> {
         array(py, self.inner.vmag().to_vec())
     }
     #[getter]
-    fn ids(&self, py: Python<'_>) -> PyObject {
+    fn ids(&self, py: Python<'_>) -> Py<PyAny> {
         array(py, self.inner.ids().to_vec())
     }
     #[getter]
@@ -198,15 +199,15 @@ impl PyStarCatalogue {
         }
     }
     #[getter]
-    fn ra(&self, py: Python<'_>) -> PyObject {
+    fn ra(&self, py: Python<'_>) -> Py<PyAny> {
         array(py, self.inner.ra())
     }
     #[getter]
-    fn dec(&self, py: Python<'_>) -> PyObject {
+    fn dec(&self, py: Python<'_>) -> Py<PyAny> {
         array(py, self.inner.dec())
     }
     #[getter]
-    fn source(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn source(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let source = PyDict::new(py);
         match self.inner.source {
             CatalogueSource::Custom => return Ok(py.None()),
@@ -216,7 +217,7 @@ impl PyStarCatalogue {
                 source.set_item("max_vmag", limit)?;
             }
         }
-        Ok(source.into_py(py))
+        Ok(source.into_py_any(py)?)
     }
     /// Return the indices of the stars within radius (rad) of direction, an inertial vector,
     /// brightest first. max_vmag limits the visual magnitude.
@@ -224,10 +225,10 @@ impl PyStarCatalogue {
     fn stars_in_cone(
         &self,
         py: Python<'_>,
-        direction: &PyAny,
+        direction: &Bound<'_, PyAny>,
         radius: f64,
         max_vmag: Option<f64>,
-    ) -> PyResult<PyObject> {
+    ) -> PyResult<Py<PyAny>> {
         let found = self
             .inner
             .stars_in_cone(vector(py, direction, "direction")?, radius, max_vmag)
@@ -246,7 +247,7 @@ impl PyStarCatalogue {
         dec_min: f64,
         dec_max: f64,
         max_vmag: Option<f64>,
-    ) -> PyResult<PyObject> {
+    ) -> PyResult<Py<PyAny>> {
         let found = self
             .inner
             .stars_in_region(ra_min, ra_max, dec_min, dec_max, max_vmag)
@@ -264,7 +265,7 @@ impl PyStarCatalogue {
         dec_min: f64,
         dec_max: f64,
         max_vmag: Option<f64>,
-    ) -> PyResult<PyObject> {
+    ) -> PyResult<Py<PyAny>> {
         self.stars_in_region(py, ra_min, ra_max, dec_min, dec_max, max_vmag)
     }
     /// Return the indices of the stars within fov_half_angle (rad) of boresight, an inertial
@@ -275,12 +276,12 @@ impl PyStarCatalogue {
     fn visible_stars(
         &self,
         py: Python<'_>,
-        boresight: &PyAny,
+        boresight: &Bound<'_, PyAny>,
         fov_half_angle: f64,
-        position: Option<&PyAny>,
-        moon: Option<&PyAny>,
+        position: Option<&Bound<'_, PyAny>>,
+        moon: Option<&Bound<'_, PyAny>>,
         earth_radius: f64,
-    ) -> PyResult<PyObject> {
+    ) -> PyResult<Py<PyAny>> {
         let found = self
             .inner
             .visible_stars(
@@ -298,10 +299,10 @@ impl PyStarCatalogue {
     fn count_visible_stars(
         &self,
         py: Python<'_>,
-        boresight: &PyAny,
+        boresight: &Bound<'_, PyAny>,
         fov_half_angle: f64,
-        position: Option<&PyAny>,
-        moon: Option<&PyAny>,
+        position: Option<&Bound<'_, PyAny>>,
+        moon: Option<&Bound<'_, PyAny>>,
         earth_radius: f64,
     ) -> PyResult<usize> {
         Ok(self

@@ -2,7 +2,7 @@ Formatting and lint
 ===================
 
 Run the same checks as the pull request job from the repository root.
-Use a Python 3.12 environment and the stable Rust toolchain with the
+Use a Python 3.15 environment and the stable Rust toolchain with the
 Clippy and rustfmt components installed.
 
 .. code-block:: bash

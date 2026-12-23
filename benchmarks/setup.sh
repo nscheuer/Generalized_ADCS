@@ -6,7 +6,7 @@
 #     bash benchmarks/setup.sh
 #     bash benchmarks/setup.sh genadcs3-python basilisk
 #
-# Needs: python3 (>= 3.10) with venv, git, and for the 3.0 native backends the
+# Needs: python3 (3.15) with venv, git, and for the 3.0 native backends the
 # toolchain the build recipes expect:
 #     sudo apt install clang ninja-build libeigen3-dev sccache
 #     rustup (cargo), cargo install just

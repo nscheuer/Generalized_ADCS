@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::IntoPyObjectExt;
 use pyo3::types::{PyDict, PyTuple};
 
 use super::controllers::{Controller, NoController};
@@ -17,12 +18,12 @@ use super::state_machine::{
     DeviceMaskSpec, GOAL_NONE, GOAL_PARAM_WIDTH,
 };
 
-fn parse_mask(val: &PyAny) -> PyResult<DeviceMaskSpec> {
+fn parse_mask(val: &Bound<'_, PyAny>) -> PyResult<DeviceMaskSpec> {
     let mut map = BTreeMap::new();
     if val.is_none() {
         return Ok(map);
     }
-    let dict = val.downcast::<PyDict>()?;
+    let dict = val.cast::<PyDict>()?;
     for (k, v) in dict.iter() {
         map.insert(k.extract::<String>()?, v.extract::<bool>()?);
     }
@@ -37,7 +38,6 @@ fn parse_mask(val: &PyAny) -> PyResult<DeviceMaskSpec> {
 /// example a device name or a class name) to True (switch on) or False (switch off); devices that
 /// are not named keep their state. MagSpin with a QuaternionGoal raises ValueError.
 #[pyclass(name = "ADCSMode")]
-#[derive(Clone)]
 pub struct PyADCSMode {
     pub(crate) inner: NativeADCSMode,
     goal_py: Py<PyAny>,
@@ -67,11 +67,11 @@ impl PyADCSMode {
                 .import("GenADCS.backends.rust.hardware.ADCS_subsystem.goals")?
                 .getattr("NoGoal")?
                 .call0()?
-                .into_py(py),
+                .into_py_any(py)?,
         };
         let ctrl_py = match controller {
             Some(c) => {
-                let c_ref = c.as_ref(py);
+                let c_ref = c.bind(py);
                 let is_ctrl = c_ref.extract::<PyRef<PyNoController>>().is_ok()
                     || c_ref.extract::<PyRef<PyBDot>>().is_ok()
                     || c_ref.extract::<PyRef<PyBCross>>().is_ok()
@@ -86,7 +86,7 @@ impl PyADCSMode {
                     ));
                 }
                 if c_ref.extract::<PyRef<PyMagSpin>>().is_ok()
-                    && goal_py.as_ref(py).get_type().name()? == "QuaternionGoal"
+                    && goal_py.bind(py).get_type().name()? == "QuaternionGoal"
                 {
                     return Err(PyValueError::new_err(
                         "MagSpin is a vector-pointing controller and cannot be used with QuaternionGoal",
@@ -94,11 +94,11 @@ impl PyADCSMode {
                 }
                 c
             }
-            None => Py::new(py, PyNoController::new())?.into_py(py),
+            None => Py::new(py, PyNoController::new())?.into_py_any(py)?,
         };
         let estimator_py = match estimator {
             Some(e) => {
-                let e_ref = e.as_ref(py);
+                let e_ref = e.bind(py);
                 if !e_ref.is_none() && e_ref.extract::<PyRef<PyAttitudeEstimator>>().is_err() {
                     return Err(PyTypeError::new_err(
                         "ADCSMode estimator must be an AttitudeEstimator instance",
@@ -120,8 +120,8 @@ impl PyADCSMode {
             [0.0; GOAL_PARAM_WIDTH],
             "NoGoal".to_string(),
             Some(c_native),
-            parse_mask(sensors)?,
-            parse_mask(actuators)?,
+            parse_mask(&sensors)?,
+            parse_mask(&actuators)?,
         )
         .map_err(PyValueError::new_err)?
         .with_estimator(None, reset_estimator);
@@ -130,8 +130,8 @@ impl PyADCSMode {
             goal_py,
             controller_py: ctrl_py,
             estimator_py,
-            sensors_py: sensors.into_py(py),
-            actuators_py: actuators.into_py(py),
+            sensors_py: sensors.into_py_any(py)?,
+            actuators_py: actuators.into_py_any(py)?,
         })
     }
 
@@ -198,8 +198,9 @@ impl PyADCSStateMachine {
             .import("GenADCS.backends.shared.mission")?
             .call_method1("adcs_timeline", (timeline,))?;
         let mut native_tl = Vec::new();
-        for item in timeline.iter()? {
-            let tup = item?.downcast::<PyTuple>()?;
+        for item in timeline.try_iter()? {
+            let item = item?;
+            let tup = item.cast::<PyTuple>()?;
             if tup.len() != 2 {
                 return Err(PyValueError::new_err(
                     "ADCS timeline entries must be (time, mode_or_goal)",
@@ -227,7 +228,7 @@ impl PyADCSStateMachine {
         Ok(Self {
             inner,
             modes_py: modes,
-            timeline_py: timeline.into_py(py),
+            timeline_py: timeline.into_py_any(py)?,
         })
     }
 
@@ -237,8 +238,8 @@ impl PyADCSStateMachine {
     }
 
     #[getter]
-    fn modes<'py>(&self, py: Python<'py>) -> &'py PyTuple {
-        PyTuple::new(py, &self.modes_py)
+    fn modes(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(PyTuple::new(py, &self.modes_py)?.into_any().unbind())
     }
 
     #[getter]
@@ -247,7 +248,7 @@ impl PyADCSStateMachine {
     }
 }
 
-pub fn register(module: &PyModule) -> PyResult<()> {
+pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyADCSMode>()?;
     module.add_class::<PyADCSStateMachine>()?;
     Ok(())

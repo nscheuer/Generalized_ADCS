@@ -13,7 +13,7 @@ impl MagneticFieldModel {
     }
 
     /// Raise NotImplementedError: the base class has no field. Use IGRF14, WMM or CHAOS8.
-    fn field_inertial_tesla(&self, position_inertial_m: &PyAny, epoch_jd: f64) -> PyResult<()> {
+    fn field_inertial_tesla(&self, position_inertial_m: &Bound<'_, PyAny>, epoch_jd: f64) -> PyResult<()> {
         // The arguments carry the Python backend's names. This base class reads none.
         let _ = (position_inertial_m, epoch_jd);
         Err(pyo3::exceptions::PyNotImplementedError::new_err(
@@ -24,8 +24,8 @@ impl MagneticFieldModel {
     /// Raise NotImplementedError: the base class has no field. Use IGRF14, WMM or CHAOS8.
     fn field_and_rate_inertial_tesla(
         &self,
-        position_inertial_m: &PyAny,
-        velocity_inertial_m_s: &PyAny,
+        position_inertial_m: &Bound<'_, PyAny>,
+        velocity_inertial_m_s: &Bound<'_, PyAny>,
         epoch_jd: f64,
     ) -> PyResult<()> {
         let _ = (position_inertial_m, velocity_inertial_m_s, epoch_jd);
@@ -35,7 +35,7 @@ impl MagneticFieldModel {
     }
 
     /// Raise NotImplementedError: the base class has no field. Use IGRF14, WMM or CHAOS8.
-    fn field(&self, position_inertial_m: &PyAny, epoch_jd: f64) -> PyResult<()> {
+    fn field(&self, position_inertial_m: &Bound<'_, PyAny>, epoch_jd: f64) -> PyResult<()> {
         let _ = (position_inertial_m, epoch_jd);
         Err(pyo3::exceptions::PyNotImplementedError::new_err(
             "Choose a magnetic field model",
@@ -51,12 +51,12 @@ impl MagneticFieldModel {
 #[pyo3(signature = (position_inertial_m, epoch_jd, g, h, nmax))]
 pub(super) fn magnetic_field_inertial_tesla(
     py: Python<'_>,
-    position_inertial_m: &PyAny,
+    position_inertial_m: &Bound<'_, PyAny>,
     epoch_jd: f64,
-    g: &PyAny,
-    h: &PyAny,
+    g: &Bound<'_, PyAny>,
+    h: &Bound<'_, PyAny>,
     nmax: i64,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let nmax = usize::try_from(nmax)
         .map_err(|_| PyValueError::new_err("nmax must be nonnegative"))?;
     let position = vec3_from_py(py, position_inertial_m)?;
@@ -69,7 +69,7 @@ pub(super) fn magnetic_field_inertial_tesla(
     Ok(py_vec3(py, field))
 }
 
-fn coefficients_from_py(py: Python<'_>, value: &PyAny) -> PyResult<Vec<Vec<f64>>> {
+fn coefficients_from_py(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Vec<Vec<f64>>> {
     let numpy_array = py
         .import("numpy")?
         .call_method1("asarray", (value,))?

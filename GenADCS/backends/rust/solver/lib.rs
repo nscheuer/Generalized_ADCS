@@ -14,7 +14,7 @@ pub use coupled_solver::CoupledSolverConfig;
 pub use solver::{SolverConfig, SolverMode};
 
 #[pymodule]
-fn _solver(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
+fn _solver(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<solver_py::PySolver>()?;
     m.add_class::<coupled_solver_py::PyCoupledSolver>()?;
     m.add_class::<attitude_solver_py::PyAttitudeSolver>()?;

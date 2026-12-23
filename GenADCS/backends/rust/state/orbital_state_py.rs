@@ -3,6 +3,7 @@ use crate::orbital_state::BodyPositionError;
 use crate::state_types::{KeplerianElements, Vector3};
 use pyo3::exceptions::{PyKeyError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::IntoPyObjectExt;
 use std::collections::HashMap;
 
 /// Orbital state: GCRF position and velocity or Keplerian elements, an epoch and an optional
@@ -31,8 +32,8 @@ impl OrbitalState {
     #[pyo3(signature = (_position, _velocity, julian_date, ephemeris=None))]
     fn new(
         py: Python<'_>,
-        _position: Option<&PyAny>,
-        _velocity: Option<&PyAny>,
+        _position: Option<&Bound<'_, PyAny>>,
+        _velocity: Option<&Bound<'_, PyAny>>,
         julian_date: f64,
         ephemeris: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
@@ -44,8 +45,8 @@ impl OrbitalState {
     #[pyo3(signature = (position, velocity, julian_date, ephemeris=None))]
     pub fn from_cartesian(
         py: Python<'_>,
-        position: &PyAny,
-        velocity: &PyAny,
+        position: &Bound<'_, PyAny>,
+        velocity: &Bound<'_, PyAny>,
         julian_date: f64,
         ephemeris: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
@@ -134,29 +135,29 @@ impl OrbitalState {
         core.to_tle(satellite_number, class).map_err(PyValueError::new_err)
     }
     #[getter(_position)]
-    fn get_position(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn get_position(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         option_vec3(py, self.position)
     }
     #[setter(_position)]
-    fn set_position(&mut self, py: Python<'_>, value: Option<&PyAny>) -> PyResult<()> {
+    fn set_position(&mut self, py: Python<'_>, value: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
         self.position = optional_vec3(py, value, "position")?;
         Ok(())
     }
     #[getter(_velocity)]
-    fn get_velocity(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn get_velocity(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         option_vec3(py, self.velocity)
     }
     #[setter(_velocity)]
-    fn set_velocity(&mut self, py: Python<'_>, value: Option<&PyAny>) -> PyResult<()> {
+    fn set_velocity(&mut self, py: Python<'_>, value: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
         self.velocity = optional_vec3(py, value, "velocity")?;
         Ok(())
     }
     #[getter]
-    pub fn position(&self, py: Python<'_>) -> PyResult<PyObject> {
+    pub fn position(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         array(py, self.cartesian_vectors()?.0)
     }
     #[getter]
-    pub fn velocity(&self, py: Python<'_>) -> PyResult<PyObject> {
+    pub fn velocity(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         array(py, self.cartesian_vectors()?.1)
     }
     /// Return (semi_major_axis, eccentricity, inclination, ascending_node, argument_of_periapsis,
@@ -177,25 +178,27 @@ impl OrbitalState {
         self.julian_date = value;
     }
     #[getter]
-    fn ephemeris(&self, py: Python<'_>) -> PyObject {
+    fn ephemeris(&self, py: Python<'_>) -> Py<PyAny> {
         self.ephemeris
             .as_ref()
-            .map_or_else(|| py.None(), |v| v.clone_ref(py).into_py(py))
+            .map_or_else(|| py.None(), |v| v.clone_ref(py))
     }
     #[setter]
     fn set_ephemeris(&mut self, value: Option<Py<PyAny>>) {
         self.ephemeris = value;
     }
     #[getter(_keplerian_elements)]
-    fn get_keplerian_elements(&self, py: Python<'_>) -> PyObject {
-        self.keplerian_elements
-            .map_or_else(|| py.None(), |values| values.into_py(py))
+    fn get_keplerian_elements(&self, py: Python<'_>) -> Py<PyAny> {
+        match &self.keplerian_elements {
+            Some(values) => values.clone().into_py_any(py).expect("keplerian elements convert"),
+            None => py.None(),
+        }
     }
     /// Return the Earth-centered position (m) of a celestial body at the state epoch. body is sun,
     /// earth, moon or an integer body id. The UTC julian_date is converted to TDB for the ephemeris
     /// query and the result from km to m. Results are cached until julian_date or ephemeris
     /// changes.
-    fn body_position(&mut self, py: Python<'_>, body: &PyAny) -> PyResult<PyObject> {
+    fn body_position(&mut self, py: Python<'_>, body: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let key = format!(
             "{}:{}",
             body.get_type().str()?.to_str()?,
@@ -217,7 +220,7 @@ impl OrbitalState {
             ));
         }
         if let Some(value) = self.body_positions.get(&key) {
-            return Ok(value.clone_ref(py).into_py(py));
+            return Ok(value.clone_ref(py));
         }
         let ephemeris = self
             .ephemeris
@@ -236,8 +239,8 @@ impl OrbitalState {
         let position = self
             .core()
             .body_position(body_id, |id, tdb_jd| {
-                let value = ephemeris.as_ref(py).call_method1("position", (id, tdb_jd))?;
-                vector3(py, value, "body position")
+                let value = ephemeris.bind(py).call_method1("position", (id, tdb_jd))?;
+                vector3(py, &value, "body position")
             })
             .map_err(|error| match error {
                 BodyPositionError::Epoch(message) => PyValueError::new_err(message),
@@ -248,34 +251,34 @@ impl OrbitalState {
         Ok(result)
     }
     #[getter]
-    fn sun_position(&mut self, py: Python<'_>) -> PyResult<PyObject> {
-        self.body_position(py, pyo3::types::PyString::new(py, "sun"))
+    fn sun_position(&mut self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.body_position(py, &pyo3::types::PyString::new(py, "sun"))
     }
     #[getter]
-    fn earth_position(&mut self, py: Python<'_>) -> PyResult<PyObject> {
-        self.body_position(py, pyo3::types::PyString::new(py, "earth"))
+    fn earth_position(&mut self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.body_position(py, &pyo3::types::PyString::new(py, "earth"))
     }
     #[getter]
-    fn moon_position(&mut self, py: Python<'_>) -> PyResult<PyObject> {
-        self.body_position(py, pyo3::types::PyString::new(py, "moon"))
+    fn moon_position(&mut self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.body_position(py, &pyo3::types::PyString::new(py, "moon"))
     }
     /// Create the native state from a Python-backend OrbitalState: its vectors or Keplerian
     /// elements, epoch and ephemeris.
     #[staticmethod]
-    pub fn from_python(py: Python<'_>, state: &PyAny) -> PyResult<Self> {
+    pub fn from_python(py: Python<'_>, state: &Bound<'_, PyAny>) -> PyResult<Self> {
         let elements = state.getattr("_keplerian_elements")?;
         let jd = state.getattr("julian_date")?.extract::<f64>()?;
         let ephem = state.getattr("ephemeris")?;
         let ephem = if ephem.is_none() {
             None
         } else {
-            Some(ephem.into_py(py))
+            Some(ephem.into_py_any(py)?)
         };
         let mut orbit = if elements.is_none() {
             Self::build(
                 py,
-                Some(state.getattr("_position")?),
-                Some(state.getattr("_velocity")?),
+                Some(&state.getattr("_position")?),
+                Some(&state.getattr("_velocity")?),
                 jd,
                 ephem,
                 None,
@@ -294,14 +297,14 @@ impl OrbitalState {
     }
     /// Return a Python-backend OrbitalState with the same vectors or Keplerian elements, epoch and
     /// ephemeris.
-    pub fn to_python(&self, py: Python<'_>) -> PyResult<PyObject> {
+    pub fn to_python(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let cls = py
             .import("GenADCS.backends.python.state")?
             .getattr("OrbitalState")?;
         let ephem = self
             .ephemeris
             .as_ref()
-            .map_or_else(|| py.None(), |v| v.clone_ref(py).into_py(py));
+            .map_or_else(|| py.None(), |v| v.clone_ref(py));
         if let Some(e) = self.keplerian_elements {
             Ok(cls
                 .call_method1(
@@ -340,8 +343,8 @@ impl OrbitalState {
 
     fn build(
         py: Python<'_>,
-        p: Option<&PyAny>,
-        v: Option<&PyAny>,
+        p: Option<&Bound<'_, PyAny>>,
+        v: Option<&Bound<'_, PyAny>>,
         jd: f64,
         ephemeris: Option<Py<PyAny>>,
         elements: Option<KeplerianElements>,
@@ -365,10 +368,10 @@ impl OrbitalState {
         })
     }
 }
-fn optional_vec3(py: Python<'_>, value: Option<&PyAny>, name: &str) -> PyResult<Option<Vector3>> {
+fn optional_vec3(py: Python<'_>, value: Option<&Bound<'_, PyAny>>, name: &str) -> PyResult<Option<Vector3>> {
     value.map(|v| vector3(py, v, name)).transpose()
 }
-fn option_vec3(py: Python<'_>, value: Option<Vector3>) -> PyResult<PyObject> {
+fn option_vec3(py: Python<'_>, value: Option<Vector3>) -> PyResult<Py<PyAny>> {
     match value {
         Some(v) => array(py, v),
         None => Ok(py.None()),

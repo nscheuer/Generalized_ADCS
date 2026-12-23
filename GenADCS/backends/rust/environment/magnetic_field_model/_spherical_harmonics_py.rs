@@ -3,13 +3,14 @@
 use numpy::ToPyArray;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::IntoPyObjectExt;
 
 use super::_spherical_harmonics;
 
 /// Return the Schmidt semi-normalization factors as an array of shape (nmax + 1, nmax + 1) indexed
 /// (n, m).
 #[pyfunction]
-pub(super) fn _schmidt_table(py: Python<'_>, nmax: usize) -> PyResult<PyObject> {
+pub(super) fn _schmidt_table(py: Python<'_>, nmax: usize) -> PyResult<Py<PyAny>> {
     let table = _spherical_harmonics::schmidt_table(nmax);
     Ok(py
         .import("numpy")?
@@ -21,7 +22,7 @@ pub(super) fn _schmidt_table(py: Python<'_>, nmax: usize) -> PyResult<PyObject> 
 /// epochs of the file and the Gauss coefficient arrays g and h in nT with the Schmidt factors
 /// folded in. g and h have shape (epochs, nmax + 1, nmax + 1) and are indexed (epoch, n, m).
 #[pyfunction]
-pub(super) fn read_shc(py: Python<'_>, path: &str, nmin: usize, nmax: usize) -> PyResult<PyObject> {
+pub(super) fn read_shc(py: Python<'_>, path: &str, nmin: usize, nmax: usize) -> PyResult<Py<PyAny>> {
     let contents = std::fs::read_to_string(path)
         .map_err(|error| PyValueError::new_err(format!("could not read SHC file: {error}")))?;
     let coefficients =
@@ -37,10 +38,10 @@ pub(super) fn read_shc(py: Python<'_>, path: &str, nmin: usize, nmax: usize) -> 
     let h = numpy
         .call_method1("asarray", (coefficients.h,))?
         .call_method1("reshape", (shape,))?;
-    Ok((epochs, g, h).into_py(py))
+    Ok((epochs, g, h).into_py_any(py)?)
 }
 
-pub(super) fn vec3_from_py(py: Python<'_>, value: &PyAny) -> PyResult<[f64; 3]> {
+pub(super) fn vec3_from_py(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<[f64; 3]> {
     let values: Vec<f64> = py
         .import("numpy")?
         .call_method1("asarray", (value,))?
@@ -56,6 +57,6 @@ pub(super) fn vec3_from_py(py: Python<'_>, value: &PyAny) -> PyResult<[f64; 3]> 
     Ok(vector)
 }
 
-pub(super) fn py_vec3(py: Python<'_>, value: [f64; 3]) -> PyObject {
-    value.to_pyarray(py).into_py(py)
+pub(super) fn py_vec3(py: Python<'_>, value: [f64; 3]) -> Py<PyAny> {
+    value.to_pyarray(py).into_any().unbind()
 }

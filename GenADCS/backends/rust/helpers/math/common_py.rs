@@ -1,4 +1,4 @@
-fn vals(py: Python<'_>, x: &PyAny, name: &str) -> PyResult<Vec<f64>> {
+fn vals(py: Python<'_>, x: &Bound<'_, PyAny>, name: &str) -> PyResult<Vec<f64>> {
     let a = py
         .import("numpy")?
         .call_method1("asarray", (x,))?
@@ -16,12 +16,12 @@ fn vals(py: Python<'_>, x: &PyAny, name: &str) -> PyResult<Vec<f64>> {
     }
     Ok(v)
 }
-fn fixed<const N: usize>(py: Python<'_>, x: &PyAny, name: &str) -> PyResult<[f64; N]> {
+fn fixed<const N: usize>(py: Python<'_>, x: &Bound<'_, PyAny>, name: &str) -> PyResult<[f64; N]> {
     vals(py, x, name)?
         .try_into()
         .map_err(|_| PyValueError::new_err(format!("{name} must be a finite {N}-vector")))
 }
-fn mat3(py: Python<'_>, x: &PyAny, name: &str) -> PyResult<M> {
+fn mat3(py: Python<'_>, x: &Bound<'_, PyAny>, name: &str) -> PyResult<M> {
     let a = py
         .import("numpy")?
         .call_method1("asarray", (x,))?
@@ -40,11 +40,11 @@ fn mat3(py: Python<'_>, x: &PyAny, name: &str) -> PyResult<M> {
     }
     Ok(M::from_row_slice(&flat))
 }
-fn pyvec(py: Python<'_>, x: impl IntoPy<PyObject>) -> PyResult<PyObject> {
-    Ok(py.import("numpy")?.call_method1("asarray", (x,))?.into())
+fn pyvec<'py>(py: Python<'py>, x: impl IntoPyObject<'py, Target = PyAny>) -> PyResult<Py<PyAny>> {
+    Ok(py.import("numpy")?.call_method1("asarray", (x,))?.unbind())
 }
-fn pymat(py: Python<'_>, matrix: &M) -> PyObject {
-    matrix.to_pyarray(py).into_py(py)
+fn pymat(py: Python<'_>, matrix: &M) -> Py<PyAny> {
+    matrix.to_pyarray(py).into_any().unbind()
 }
 fn qnormalize(q: [f64; 4]) -> PyResult<[f64; 4]> {
     qnormalize_native(q).map_err(PyValueError::new_err)
@@ -52,9 +52,9 @@ fn qnormalize(q: [f64; 4]) -> PyResult<[f64; 4]> {
 fn qinv(q: [f64; 4]) -> PyResult<[f64; 4]> {
     qinv_native(q).map_err(PyValueError::new_err)
 }
-fn quatarg(py: Python<'_>, x: &PyAny) -> PyResult<[f64; 4]> {
+fn quatarg(py: Python<'_>, x: &Bound<'_, PyAny>) -> PyResult<[f64; 4]> {
     if x.hasattr("hamilton_components")? {
-        fixed(py, x.getattr("hamilton_components")?, "quaternion")
+        fixed(py, &x.getattr("hamilton_components")?, "quaternion")
     } else {
         fixed(py, x, "quaternion")
     }

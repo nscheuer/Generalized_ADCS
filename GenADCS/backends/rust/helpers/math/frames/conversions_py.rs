@@ -3,11 +3,11 @@
 use super::*;
 use pyo3::exceptions::PyValueError;
 
-fn optional_fixed3(py: Python<'_>, value: Option<&PyAny>, name: &str) -> PyResult<Option<V>> {
+fn optional_fixed3(py: Python<'_>, value: Option<&Bound<'_, PyAny>>, name: &str) -> PyResult<Option<V>> {
     value.map(|value| vec3(py, value, name)).transpose()
 }
 
-fn optional_q(py: Python<'_>, value: Option<&PyAny>) -> PyResult<Option<[f64; 4]>> {
+fn optional_q(py: Python<'_>, value: Option<&Bound<'_, PyAny>>) -> PyResult<Option<[f64; 4]>> {
     value
         .map(|value| {
             let values: Vec<f64> = py
@@ -44,10 +44,10 @@ pub(super) fn frame_rotation(
     jd_tt: Option<f64>,
     xp: f64,
     yp: f64,
-    position_gcrf: Option<&PyAny>,
-    velocity_gcrf: Option<&PyAny>,
-    q_body_from_gcrf: Option<&PyAny>,
-) -> PyResult<PyObject> {
+    position_gcrf: Option<&Bound<'_, PyAny>>,
+    velocity_gcrf: Option<&Bound<'_, PyAny>>,
+    q_body_from_gcrf: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Py<PyAny>> {
     let position = optional_fixed3(py, position_gcrf, "position_gcrf")?;
     let velocity = optional_fixed3(py, velocity_gcrf, "velocity_gcrf")?;
     let quaternion = optional_q(py, q_body_from_gcrf)?;
@@ -72,17 +72,17 @@ pub(super) fn frame_rotation(
 #[pyo3(signature=(vector,source,target,*,jd_ut1=None,jd_tt=None,xp=0.0,yp=0.0,position_gcrf=None,velocity_gcrf=None,q_body_from_gcrf=None))]
 pub(super) fn convert_vector(
     py: Python<'_>,
-    vector: &PyAny,
+    vector: &Bound<'_, PyAny>,
     source: &str,
     target: &str,
     jd_ut1: Option<f64>,
     jd_tt: Option<f64>,
     xp: f64,
     yp: f64,
-    position_gcrf: Option<&PyAny>,
-    velocity_gcrf: Option<&PyAny>,
-    q_body_from_gcrf: Option<&PyAny>,
-) -> PyResult<PyObject> {
+    position_gcrf: Option<&Bound<'_, PyAny>>,
+    velocity_gcrf: Option<&Bound<'_, PyAny>>,
+    q_body_from_gcrf: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Py<PyAny>> {
     let position = optional_fixed3(py, position_gcrf, "position_gcrf")?;
     let velocity = optional_fixed3(py, velocity_gcrf, "velocity_gcrf")?;
     let quaternion = optional_q(py, q_body_from_gcrf)?;
@@ -104,7 +104,7 @@ pub(super) fn convert_vector(
 /// Convert an ECEF position (m) to WGS84 geodetic latitude (deg), longitude (deg) and height above
 /// the ellipsoid (km).
 #[pyfunction]
-pub(super) fn ecef_to_geodetic(py: Python<'_>, position_ecef_m: &PyAny) -> PyResult<PyObject> {
+pub(super) fn ecef_to_geodetic(py: Python<'_>, position_ecef_m: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     let position = vec3(py, position_ecef_m, "position_ecef_m")?;
     pyarr(
         py,
@@ -119,12 +119,12 @@ pub(super) fn ecef_to_geodetic(py: Python<'_>, position_ecef_m: &PyAny) -> PyRes
 #[pyo3(signature=(position_gcrf_m,jd_ut1,jd_tt,xp=0.0,yp=0.0))]
 pub(super) fn gcrf_position_to_geodetic(
     py: Python<'_>,
-    position_gcrf_m: &PyAny,
+    position_gcrf_m: &Bound<'_, PyAny>,
     jd_ut1: f64,
     jd_tt: f64,
     xp: f64,
     yp: f64,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let position = vec3(py, position_gcrf_m, "position_gcrf_m")?;
     pyarr(
         py,

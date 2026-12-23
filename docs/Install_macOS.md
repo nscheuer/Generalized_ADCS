@@ -1,7 +1,7 @@
 # Install on macOS
 
 These steps follow the [Local Build guide](source/local_build.rst). Python
-3.10 or newer is required; use a Python installation separate from the system
+3.15 is required; use a Python installation separate from the system
 Python. The first native build can take several minutes.
 
 ## Prerequisites

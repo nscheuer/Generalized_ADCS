@@ -37,6 +37,6 @@ mod test_obc_conditions;
 mod test_obc_timed_transitions;
 
 #[pymodule]
-fn _obc_subsystem(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
+fn _obc_subsystem(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     obc_py::register(m)
 }

@@ -99,7 +99,7 @@ mod test_process_model;
 #[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/attitude_estimator/test_rk4_transition.rs"]
 mod test_rk4_transition;
 
-pub fn register(module: &pyo3::types::PyModule) -> pyo3::PyResult<()> {
+pub fn register(module: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyResult<()> {
     attitude_mekf_py::register(module)?;
     attitude_ekf_py::register(module)?;
     attitude_sequential_ukf_py::register(module)?;

@@ -79,7 +79,8 @@ mod test_gyroscope;
 #[path = "../../../../../tests/backends/rust/hardware/ADCS_subsystem/sensors/test_magnetometer.rs"]
 mod test_magnetometer;
 
-pub fn register(module: &pyo3::types::PyModule) -> pyo3::PyResult<()> {
+pub fn register(module: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyResult<()> {
+    use pyo3::types::PyModuleMethods;
     kernels_py::register(module)?;
     module.add_class::<PySensor>()?;
     module.add_class::<PyAccelerometer>()?;

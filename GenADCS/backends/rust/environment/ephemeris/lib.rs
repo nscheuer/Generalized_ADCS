@@ -13,7 +13,7 @@ include!("native.rs");
 mod tests;
 
 #[pymodule]
-fn _ephemeris(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
+fn _ephemeris(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("BODY_SUN", 0)?;
     m.add("BODY_EARTH", 1)?;
     m.add("BODY_MOON", 2)?;

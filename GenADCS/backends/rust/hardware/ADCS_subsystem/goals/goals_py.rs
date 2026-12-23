@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use ephemeris_native::NativeEphemeris;
-use numpy::{PyReadonlyArray1, PyReadonlyArray2, ToPyArray};
+use numpy::{PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods, ToPyArray};
 use pyo3::exceptions::{PyIOError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBool;
@@ -50,23 +50,24 @@ pub fn altitude_km(py: Python<'_>, alt_km: f64, alt: Option<f64>) -> PyResult<f6
     if alt_km != 0.0 {
         return Err(PyTypeError::new_err("give alt_km only, not also alt"));
     }
+    let category = py.get_type::<pyo3::exceptions::PyDeprecationWarning>();
     PyErr::warn(
         py,
-        py.get_type::<pyo3::exceptions::PyDeprecationWarning>(),
-        "alt is now called alt_km (still in kilometres); alt will be removed later",
+        category.as_any(),
+        c"alt is now called alt_km (still in kilometres); alt will be removed later",
         1,
     )?;
     Ok(alt)
 }
 
-fn extract_mu(runtime: Option<&PyAny>) -> PyResult<f64> {
+fn extract_mu(runtime: Option<&Bound<'_, PyAny>>) -> PyResult<f64> {
     match runtime {
         None => Ok(DEFAULT_MU),
         Some(rt) => rt.getattr("mu")?.extract::<f64>(),
     }
 }
 
-fn extract_state(py: Python<'_>, state: &PyAny) -> PyResult<Vec<f64>> {
+fn extract_state(py: Python<'_>, state: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
     let array = py
         .import("numpy")?
         .call_method1("asarray", (state, "float64"))?;
@@ -78,7 +79,7 @@ fn extract_state(py: Python<'_>, state: &PyAny) -> PyResult<Vec<f64>> {
 
 fn extract_vec<const N: usize>(
     py: Python<'_>,
-    value: &PyAny,
+    value: &Bound<'_, PyAny>,
     err_msg: &str,
 ) -> PyResult<[f64; N]> {
     let array = py
@@ -95,7 +96,7 @@ fn extract_vec<const N: usize>(
     Ok(std::array::from_fn(|i| view[i]))
 }
 
-fn extract_mat2x3(py: Python<'_>, value: &PyAny) -> PyResult<[[f64; 3]; 2]> {
+fn extract_mat2x3(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<[[f64; 3]; 2]> {
     let err_msg = "inertial_vectors and body_vectors must each have shape (2, 3)";
     let array = py
         .import("numpy")?
@@ -116,21 +117,21 @@ fn extract_mat2x3(py: Python<'_>, value: &PyAny) -> PyResult<[[f64; 3]; 2]> {
 fn eval_goal_py(
     py: Python<'_>,
     goal: &dyn Goal,
-    state: &PyAny,
+    state: &Bound<'_, PyAny>,
     epoch_jd: f64,
-    runtime: Option<&PyAny>,
-) -> PyResult<(PyObject, PyObject)> {
+    runtime: Option<&Bound<'_, PyAny>>,
+) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
     let state_vec = extract_state(py, state)?;
     let mu = extract_mu(runtime)?;
     let (q_opt, r_opt): GoalReference = goal
         .reference(&state_vec, epoch_jd, mu)
         .map_err(PyValueError::new_err)?;
     let q_py = match q_opt {
-        Some(q) => q.to_pyarray(py).into_py(py),
+        Some(q) => q.to_pyarray(py).into_any().unbind(),
         None => py.None(),
     };
     let r_py = match r_opt {
-        Some(r) => r.to_pyarray(py).into_py(py),
+        Some(r) => r.to_pyarray(py).into_any().unbind(),
         None => py.None(),
     };
     Ok((q_py, r_py))
@@ -171,10 +172,10 @@ impl PyNoGoal {
     fn reference(
         &self,
         py: Python<'_>,
-        state: &PyAny,
+        state: &Bound<'_, PyAny>,
         epoch_jd: f64,
-        runtime: Option<&PyAny>,
-    ) -> PyResult<(PyObject, PyObject)> {
+        runtime: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
         eval_goal_py(py, &self.inner, state, epoch_jd, runtime)
     }
 
@@ -182,10 +183,10 @@ impl PyNoGoal {
     fn __call__(
         &self,
         py: Python<'_>,
-        state: &PyAny,
+        state: &Bound<'_, PyAny>,
         epoch_jd: f64,
-        runtime: Option<&PyAny>,
-    ) -> PyResult<(PyObject, PyObject)> {
+        runtime: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
         eval_goal_py(py, &self.inner, state, epoch_jd, runtime)
     }
 }
@@ -205,8 +206,8 @@ impl PyQuaternionGoal {
     #[pyo3(signature = (quaternion, rate=None))]
     fn new(
         py: Python<'_>,
-        quaternion: &PyAny,
-        rate: Option<&PyAny>,
+        quaternion: &Bound<'_, PyAny>,
+        rate: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<(Self, PyGoal)> {
         let q = extract_vec::<4>(py, quaternion, "quaternion must be a finite 4-element vector")?;
         let r = match rate {
@@ -222,13 +223,13 @@ impl PyQuaternionGoal {
     }
 
     #[getter]
-    fn quaternion(&self, py: Python<'_>) -> PyObject {
-        self.inner.quaternion.to_pyarray(py).into_py(py)
+    fn quaternion(&self, py: Python<'_>) -> Py<PyAny> {
+        self.inner.quaternion.to_pyarray(py).into_any().unbind()
     }
 
     #[getter]
-    fn rate(&self, py: Python<'_>) -> PyObject {
-        self.inner.rate.to_pyarray(py).into_py(py)
+    fn rate(&self, py: Python<'_>) -> Py<PyAny> {
+        self.inner.rate.to_pyarray(py).into_any().unbind()
     }
 
     /// Return (q_ref, w_ref) for a spacecraft state and time. state starts with the attitude
@@ -241,10 +242,10 @@ impl PyQuaternionGoal {
     fn reference(
         &self,
         py: Python<'_>,
-        state: &PyAny,
+        state: &Bound<'_, PyAny>,
         epoch_jd: f64,
-        runtime: Option<&PyAny>,
-    ) -> PyResult<(PyObject, PyObject)> {
+        runtime: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
         eval_goal_py(py, &self.inner, state, epoch_jd, runtime)
     }
 
@@ -252,10 +253,10 @@ impl PyQuaternionGoal {
     fn __call__(
         &self,
         py: Python<'_>,
-        state: &PyAny,
+        state: &Bound<'_, PyAny>,
         epoch_jd: f64,
-        runtime: Option<&PyAny>,
-    ) -> PyResult<(PyObject, PyObject)> {
+        runtime: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
         eval_goal_py(py, &self.inner, state, epoch_jd, runtime)
     }
 }
@@ -271,15 +272,15 @@ pub struct PyAngularRateGoal {
 #[pymethods]
 impl PyAngularRateGoal {
     #[new]
-    fn new(py: Python<'_>, rate: &PyAny) -> PyResult<(Self, PyGoal)> {
+    fn new(py: Python<'_>, rate: &Bound<'_, PyAny>) -> PyResult<(Self, PyGoal)> {
         let r = extract_vec::<3>(py, rate, "rate must be a finite 3-element vector")?;
         let inner = NativeAngularRateGoal::new(r).map_err(PyValueError::new_err)?;
         Ok((Self { inner }, PyGoal))
     }
 
     #[getter]
-    fn rate(&self, py: Python<'_>) -> PyObject {
-        self.inner.rate.to_pyarray(py).into_py(py)
+    fn rate(&self, py: Python<'_>) -> Py<PyAny> {
+        self.inner.rate.to_pyarray(py).into_any().unbind()
     }
 
     /// Return (q_ref, w_ref) for a spacecraft state and time. state starts with the attitude
@@ -292,10 +293,10 @@ impl PyAngularRateGoal {
     fn reference(
         &self,
         py: Python<'_>,
-        state: &PyAny,
+        state: &Bound<'_, PyAny>,
         epoch_jd: f64,
-        runtime: Option<&PyAny>,
-    ) -> PyResult<(PyObject, PyObject)> {
+        runtime: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
         eval_goal_py(py, &self.inner, state, epoch_jd, runtime)
     }
 
@@ -303,10 +304,10 @@ impl PyAngularRateGoal {
     fn __call__(
         &self,
         py: Python<'_>,
-        state: &PyAny,
+        state: &Bound<'_, PyAny>,
         epoch_jd: f64,
-        runtime: Option<&PyAny>,
-    ) -> PyResult<(PyObject, PyObject)> {
+        runtime: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
         eval_goal_py(py, &self.inner, state, epoch_jd, runtime)
     }
 }
@@ -328,10 +329,10 @@ impl PyVectorGoal {
     #[pyo3(signature = (inertial_vector, body_axis=None, *, inertial_roll=None, body_roll=None, constrain_roll=false))]
     fn new(
         py: Python<'_>,
-        inertial_vector: &PyAny,
-        body_axis: Option<&PyAny>,
-        inertial_roll: Option<&PyAny>,
-        body_roll: Option<&PyAny>,
+        inertial_vector: &Bound<'_, PyAny>,
+        body_axis: Option<&Bound<'_, PyAny>>,
+        inertial_roll: Option<&Bound<'_, PyAny>>,
+        body_roll: Option<&Bound<'_, PyAny>>,
         constrain_roll: bool,
     ) -> PyResult<(Self, PyGoal)> {
         let iv = extract_vec::<3>(
@@ -354,25 +355,25 @@ impl PyVectorGoal {
     }
 
     #[getter]
-    fn inertial_vector(&self, py: Python<'_>) -> PyObject {
-        self.inner.inertial_vector.to_pyarray(py).into_py(py)
+    fn inertial_vector(&self, py: Python<'_>) -> Py<PyAny> {
+        self.inner.inertial_vector.to_pyarray(py).into_any().unbind()
     }
 
     #[getter]
-    fn body_axis(&self, py: Python<'_>) -> PyObject {
-        self.inner.body_axis.to_pyarray(py).into_py(py)
+    fn body_axis(&self, py: Python<'_>) -> Py<PyAny> {
+        self.inner.body_axis.to_pyarray(py).into_any().unbind()
     }
 
     #[getter]
-    fn inertial_roll(&self, py: Python<'_>) -> Option<PyObject> {
+    fn inertial_roll(&self, py: Python<'_>) -> Option<Py<PyAny>> {
         self.inner
             .inertial_roll
-            .map(|v| v.to_pyarray(py).into_py(py))
+            .map(|v| v.to_pyarray(py).into_any().unbind())
     }
 
     #[getter]
-    fn body_roll(&self, py: Python<'_>) -> Option<PyObject> {
-        self.inner.body_roll.map(|v| v.to_pyarray(py).into_py(py))
+    fn body_roll(&self, py: Python<'_>) -> Option<Py<PyAny>> {
+        self.inner.body_roll.map(|v| v.to_pyarray(py).into_any().unbind())
     }
 
     #[getter]
@@ -390,10 +391,10 @@ impl PyVectorGoal {
     fn reference(
         &self,
         py: Python<'_>,
-        state: &PyAny,
+        state: &Bound<'_, PyAny>,
         epoch_jd: f64,
-        runtime: Option<&PyAny>,
-    ) -> PyResult<(PyObject, PyObject)> {
+        runtime: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
         eval_goal_py(py, &self.inner, state, epoch_jd, runtime)
     }
 
@@ -401,10 +402,10 @@ impl PyVectorGoal {
     fn __call__(
         &self,
         py: Python<'_>,
-        state: &PyAny,
+        state: &Bound<'_, PyAny>,
         epoch_jd: f64,
-        runtime: Option<&PyAny>,
-    ) -> PyResult<(PyObject, PyObject)> {
+        runtime: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
         eval_goal_py(py, &self.inner, state, epoch_jd, runtime)
     }
 }
@@ -424,8 +425,8 @@ impl PyTwoVectorGoal {
     #[new]
     fn new(
         py: Python<'_>,
-        inertial_vectors: &PyAny,
-        body_vectors: &PyAny,
+        inertial_vectors: &Bound<'_, PyAny>,
+        body_vectors: &Bound<'_, PyAny>,
     ) -> PyResult<(Self, PyGoal)> {
         let iv = extract_mat2x3(py, inertial_vectors)?;
         let bv = extract_mat2x3(py, body_vectors)?;
@@ -434,23 +435,23 @@ impl PyTwoVectorGoal {
     }
 
     #[getter]
-    fn inertial_first(&self, py: Python<'_>) -> PyObject {
-        self.inner.inertial_first.to_pyarray(py).into_py(py)
+    fn inertial_first(&self, py: Python<'_>) -> Py<PyAny> {
+        self.inner.inertial_first.to_pyarray(py).into_any().unbind()
     }
 
     #[getter]
-    fn inertial_second(&self, py: Python<'_>) -> PyObject {
-        self.inner.inertial_second.to_pyarray(py).into_py(py)
+    fn inertial_second(&self, py: Python<'_>) -> Py<PyAny> {
+        self.inner.inertial_second.to_pyarray(py).into_any().unbind()
     }
 
     #[getter]
-    fn body_first(&self, py: Python<'_>) -> PyObject {
-        self.inner.body_first.to_pyarray(py).into_py(py)
+    fn body_first(&self, py: Python<'_>) -> Py<PyAny> {
+        self.inner.body_first.to_pyarray(py).into_any().unbind()
     }
 
     #[getter]
-    fn body_second(&self, py: Python<'_>) -> PyObject {
-        self.inner.body_second.to_pyarray(py).into_py(py)
+    fn body_second(&self, py: Python<'_>) -> Py<PyAny> {
+        self.inner.body_second.to_pyarray(py).into_any().unbind()
     }
 
     /// Return (q_ref, w_ref) for a spacecraft state and time. state starts with the attitude
@@ -463,10 +464,10 @@ impl PyTwoVectorGoal {
     fn reference(
         &self,
         py: Python<'_>,
-        state: &PyAny,
+        state: &Bound<'_, PyAny>,
         epoch_jd: f64,
-        runtime: Option<&PyAny>,
-    ) -> PyResult<(PyObject, PyObject)> {
+        runtime: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
         eval_goal_py(py, &self.inner, state, epoch_jd, runtime)
     }
 
@@ -474,10 +475,10 @@ impl PyTwoVectorGoal {
     fn __call__(
         &self,
         py: Python<'_>,
-        state: &PyAny,
+        state: &Bound<'_, PyAny>,
         epoch_jd: f64,
-        runtime: Option<&PyAny>,
-    ) -> PyResult<(PyObject, PyObject)> {
+        runtime: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
         eval_goal_py(py, &self.inner, state, epoch_jd, runtime)
     }
 }
@@ -501,7 +502,7 @@ macro_rules! define_py_simple_orbit_goal {
             #[pyo3(signature = (boresight=None, constrain_roll=false))]
             fn new(
                 py: Python<'_>,
-                boresight: Option<&PyAny>,
+                boresight: Option<&Bound<'_, PyAny>>,
                 constrain_roll: bool,
             ) -> PyResult<(Self, PyGoal)> {
                 let b = match boresight {
@@ -518,8 +519,8 @@ macro_rules! define_py_simple_orbit_goal {
             }
 
             #[getter]
-            fn _boresight(&self, py: Python<'_>) -> PyObject {
-                self.inner.boresight().to_pyarray(py).into_py(py)
+            fn _boresight(&self, py: Python<'_>) -> Py<PyAny> {
+                self.inner.boresight().to_pyarray(py).into_any().unbind()
             }
 
             #[getter]
@@ -538,10 +539,10 @@ macro_rules! define_py_simple_orbit_goal {
             fn reference(
                 &self,
                 py: Python<'_>,
-                state: &PyAny,
+                state: &Bound<'_, PyAny>,
                 epoch_jd: f64,
-                runtime: Option<&PyAny>,
-            ) -> PyResult<(PyObject, PyObject)> {
+                runtime: Option<&Bound<'_, PyAny>>,
+            ) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
                 eval_goal_py(py, &self.inner, state, epoch_jd, runtime)
             }
 
@@ -549,10 +550,10 @@ macro_rules! define_py_simple_orbit_goal {
             fn __call__(
                 &self,
                 py: Python<'_>,
-                state: &PyAny,
+                state: &Bound<'_, PyAny>,
                 epoch_jd: f64,
-                runtime: Option<&PyAny>,
-            ) -> PyResult<(PyObject, PyObject)> {
+                runtime: Option<&Bound<'_, PyAny>>,
+            ) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
                 eval_goal_py(py, &self.inner, state, epoch_jd, runtime)
             }
         }
@@ -612,7 +613,7 @@ impl PySunGoal {
     #[pyo3(signature = (boresight=None, constrain_roll=false, *, roll_reference="along_track"))]
     fn new(
         py: Python<'_>,
-        boresight: Option<&PyAny>,
+        boresight: Option<&Bound<'_, PyAny>>,
         constrain_roll: bool,
         roll_reference: &str,
     ) -> PyResult<(Self, PyGoal)> {
@@ -637,8 +638,8 @@ impl PySunGoal {
     }
 
     #[getter]
-    fn _boresight(&self, py: Python<'_>) -> PyObject {
-        self.inner.boresight().to_pyarray(py).into_py(py)
+    fn _boresight(&self, py: Python<'_>) -> Py<PyAny> {
+        self.inner.boresight().to_pyarray(py).into_any().unbind()
     }
 
     #[getter]
@@ -656,10 +657,10 @@ impl PySunGoal {
     fn reference(
         &self,
         py: Python<'_>,
-        state: &PyAny,
+        state: &Bound<'_, PyAny>,
         epoch_jd: f64,
-        runtime: Option<&PyAny>,
-    ) -> PyResult<(PyObject, PyObject)> {
+        runtime: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
         eval_goal_py(py, &self.inner, state, epoch_jd, runtime)
     }
 
@@ -667,10 +668,10 @@ impl PySunGoal {
     fn __call__(
         &self,
         py: Python<'_>,
-        state: &PyAny,
+        state: &Bound<'_, PyAny>,
         epoch_jd: f64,
-        runtime: Option<&PyAny>,
-    ) -> PyResult<(PyObject, PyObject)> {
+        runtime: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
         eval_goal_py(py, &self.inner, state, epoch_jd, runtime)
     }
 }
@@ -678,10 +679,10 @@ impl PySunGoal {
 fn eval_field_goal_py(
     py: Python<'_>,
     goal: &super::bfield_goal_base::MagneticFieldGoal,
-    state: &PyAny,
+    state: &Bound<'_, PyAny>,
     epoch_jd: f64,
-    runtime: Option<&PyAny>,
-) -> PyResult<(PyObject, PyObject)> {
+    runtime: Option<&Bound<'_, PyAny>>,
+) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
     let rt = runtime
         .filter(|r| !r.is_none())
         .ok_or_else(|| PyValueError::new_err(MISSING_FIELD_MODEL))?;
@@ -701,11 +702,11 @@ fn eval_field_goal_py(
         .reference_with(model.as_ref(), &state_vec, epoch_jd, mu)
         .map_err(PyValueError::new_err)?;
     let q_py = match q_opt {
-        Some(q) => q.to_pyarray(py).into_py(py),
+        Some(q) => q.to_pyarray(py).into_any().unbind(),
         None => py.None(),
     };
     let r_py = match r_opt {
-        Some(r) => r.to_pyarray(py).into_py(py),
+        Some(r) => r.to_pyarray(py).into_any().unbind(),
         None => py.None(),
     };
     Ok((q_py, r_py))
@@ -730,7 +731,7 @@ macro_rules! define_py_magnetic_field_goal {
             #[pyo3(signature = (boresight=None, constrain_roll=false))]
             fn new(
                 py: Python<'_>,
-                boresight: Option<&PyAny>,
+                boresight: Option<&Bound<'_, PyAny>>,
                 constrain_roll: bool,
             ) -> PyResult<(Self, PyGoal)> {
                 let b = match boresight {
@@ -747,8 +748,8 @@ macro_rules! define_py_magnetic_field_goal {
             }
 
             #[getter]
-            fn _boresight(&self, py: Python<'_>) -> PyObject {
-                self.inner.boresight().to_pyarray(py).into_py(py)
+            fn _boresight(&self, py: Python<'_>) -> Py<PyAny> {
+                self.inner.boresight().to_pyarray(py).into_any().unbind()
             }
 
             #[getter]
@@ -762,10 +763,10 @@ macro_rules! define_py_magnetic_field_goal {
             fn reference(
                 &self,
                 py: Python<'_>,
-                state: &PyAny,
+                state: &Bound<'_, PyAny>,
                 epoch_jd: f64,
-                runtime: Option<&PyAny>,
-            ) -> PyResult<(PyObject, PyObject)> {
+                runtime: Option<&Bound<'_, PyAny>>,
+            ) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
                 eval_field_goal_py(py, &self.inner, state, epoch_jd, runtime)
             }
 
@@ -773,10 +774,10 @@ macro_rules! define_py_magnetic_field_goal {
             fn __call__(
                 &self,
                 py: Python<'_>,
-                state: &PyAny,
+                state: &Bound<'_, PyAny>,
                 epoch_jd: f64,
-                runtime: Option<&PyAny>,
-            ) -> PyResult<(PyObject, PyObject)> {
+                runtime: Option<&Bound<'_, PyAny>>,
+            ) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
                 eval_field_goal_py(py, &self.inner, state, epoch_jd, runtime)
             }
         }
@@ -805,7 +806,7 @@ define_py_magnetic_field_goal!(
     "field and to the velocity (along B x v)."
 );
 
-fn constrain_roll_flag(value: &PyAny) -> PyResult<bool> {
+fn constrain_roll_flag(value: &Bound<'_, PyAny>) -> PyResult<bool> {
     if !value.is_instance_of::<PyBool>() {
         return Err(PyTypeError::new_err("constrain_roll must be a bool"));
     }
@@ -834,8 +835,8 @@ impl PyCoordinateGoal {
         lat: f64,
         lon: f64,
         alt_km: f64,
-        boresight: Option<&PyAny>,
-        #[pyo3(from_py_with = "constrain_roll_flag")] constrain_roll: bool,
+        boresight: Option<&Bound<'_, PyAny>>,
+        #[pyo3(from_py_with = constrain_roll_flag)] constrain_roll: bool,
         alt: Option<f64>,
     ) -> PyResult<(Self, PyGoal)> {
         let alt_km = altitude_km(py, alt_km, alt)?;
@@ -855,8 +856,8 @@ impl PyCoordinateGoal {
     }
 
     #[getter]
-    fn _boresight(&self, py: Python<'_>) -> PyObject {
-        self.inner.boresight().to_pyarray(py).into_py(py)
+    fn _boresight(&self, py: Python<'_>) -> Py<PyAny> {
+        self.inner.boresight().to_pyarray(py).into_any().unbind()
     }
 
     #[getter]
@@ -880,8 +881,8 @@ impl PyCoordinateGoal {
     }
 
     #[getter]
-    fn target_ecef_m(&self, py: Python<'_>) -> PyObject {
-        self.inner.target_ecef_m.to_pyarray(py).into_py(py)
+    fn target_ecef_m(&self, py: Python<'_>) -> Py<PyAny> {
+        self.inner.target_ecef_m.to_pyarray(py).into_any().unbind()
     }
 
     /// Return (q_ref, w_ref) for a spacecraft state and time. state starts with the attitude
@@ -894,10 +895,10 @@ impl PyCoordinateGoal {
     fn reference(
         &self,
         py: Python<'_>,
-        state: &PyAny,
+        state: &Bound<'_, PyAny>,
         epoch_jd: f64,
-        runtime: Option<&PyAny>,
-    ) -> PyResult<(PyObject, PyObject)> {
+        runtime: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
         eval_goal_py(py, &self.inner, state, epoch_jd, runtime)
     }
 
@@ -905,10 +906,10 @@ impl PyCoordinateGoal {
     fn __call__(
         &self,
         py: Python<'_>,
-        state: &PyAny,
+        state: &Bound<'_, PyAny>,
         epoch_jd: f64,
-        runtime: Option<&PyAny>,
-    ) -> PyResult<(PyObject, PyObject)> {
+        runtime: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
         eval_goal_py(py, &self.inner, state, epoch_jd, runtime)
     }
 }
@@ -928,10 +929,9 @@ pub struct PyCoordinateFMCGoal {
     inner: NativeCoordinateFMCGoal,
 }
 
-fn fmc_number(value: &PyAny) -> PyResult<f64> {
-    if value.is_instance_of::<PyBool>()
-        || value.is_instance(value.py().import("numpy")?.getattr("bool_")?)?
-    {
+fn fmc_number(value: &Bound<'_, PyAny>) -> PyResult<f64> {
+    let bool_type = value.py().import("numpy")?.getattr("bool_")?;
+    if value.is_instance_of::<PyBool>() || value.is_instance(&bool_type)? {
         return Err(PyValueError::new_err("FMC parameters cannot be booleans"));
     }
     value.extract::<f64>()
@@ -946,9 +946,9 @@ impl PyCoordinateFMCGoal {
         lat: f64,
         lon: f64,
         alt_km: f64,
-        #[pyo3(from_py_with = "fmc_number")] fmc_level: f64,
-        #[pyo3(from_py_with = "fmc_number")] max_off_nadir_deg: f64,
-        #[pyo3(from_py_with = "constrain_roll_flag")] constrain_roll: bool,
+        #[pyo3(from_py_with = fmc_number)] fmc_level: f64,
+        #[pyo3(from_py_with = fmc_number)] max_off_nadir_deg: f64,
+        #[pyo3(from_py_with = constrain_roll_flag)] constrain_roll: bool,
         alt: Option<f64>,
     ) -> PyResult<(Self, PyGoal)> {
         let alt_km = altitude_km(py, alt_km, alt)?;
@@ -976,8 +976,8 @@ impl PyCoordinateFMCGoal {
     }
 
     #[getter]
-    fn target_ecef_m(&self, py: Python<'_>) -> PyObject {
-        self.inner.coordinate.target_ecef_m.to_pyarray(py).into_py(py)
+    fn target_ecef_m(&self, py: Python<'_>) -> Py<PyAny> {
+        self.inner.coordinate.target_ecef_m.to_pyarray(py).into_any().unbind()
     }
 
     #[getter]
@@ -1005,10 +1005,10 @@ impl PyCoordinateFMCGoal {
     fn reference(
         &self,
         py: Python<'_>,
-        state: &PyAny,
+        state: &Bound<'_, PyAny>,
         epoch_jd: f64,
-        runtime: Option<&PyAny>,
-    ) -> PyResult<(PyObject, PyObject)> {
+        runtime: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
         eval_goal_py(py, &self.inner, state, epoch_jd, runtime)
     }
 
@@ -1016,15 +1016,15 @@ impl PyCoordinateFMCGoal {
     fn __call__(
         &self,
         py: Python<'_>,
-        state: &PyAny,
+        state: &Bound<'_, PyAny>,
         epoch_jd: f64,
-        runtime: Option<&PyAny>,
-    ) -> PyResult<(PyObject, PyObject)> {
+        runtime: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
         eval_goal_py(py, &self.inner, state, epoch_jd, runtime)
     }
 }
 
-pub fn register(module: &pyo3::types::PyModule) -> PyResult<()> {
+pub fn register(module: &Bound<'_, pyo3::types::PyModule>) -> PyResult<()> {
     module.add_class::<PyGoal>()?;
     module.add_class::<PyNoGoal>()?;
     module.add_class::<PyQuaternionGoal>()?;

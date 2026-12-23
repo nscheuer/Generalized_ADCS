@@ -2,7 +2,7 @@ use super::coarse_sun_sensor::{CoarseSunSensor as Native, EARTH_RADIUS_M};
 use super::sensor_py::{bias_draw, bias_model, bias_model_object};
 use pyo3::{exceptions::PyValueError, prelude::*};
 
-fn arr<const N: usize>(py: Python<'_>, x: &PyAny, label: &str) -> PyResult<[f64; N]> {
+fn arr<const N: usize>(py: Python<'_>, x: &Bound<'_, PyAny>, label: &str) -> PyResult<[f64; N]> {
     let a = py
         .import("numpy")?
         .call_method1("asarray", (x, "float64"))?;
@@ -16,7 +16,7 @@ fn arr<const N: usize>(py: Python<'_>, x: &PyAny, label: &str) -> PyResult<[f64;
     v.try_into()
         .map_err(|_| PyValueError::new_err(format!("{label} must have {N} values")))
 }
-fn position(py: Python<'_>, x: Option<&PyAny>) -> PyResult<Option<[f64; 3]>> {
+fn position(py: Python<'_>, x: Option<&Bound<'_, PyAny>>) -> PyResult<Option<[f64; 3]>> {
     x.filter(|p| !p.is_none())
         .map(|p| arr(py, p, "position"))
         .transpose()
@@ -24,8 +24,8 @@ fn position(py: Python<'_>, x: Option<&PyAny>) -> PyResult<Option<[f64; 3]>> {
 fn checked<T>(x: Result<T, &'static str>) -> PyResult<T> {
     x.map_err(PyValueError::new_err)
 }
-fn out(py: Python<'_>, x: impl IntoPy<PyObject>) -> PyResult<PyObject> {
-    Ok(py.import("numpy")?.call_method1("asarray", (x,))?.into())
+fn out<'py>(py: Python<'py>, x: impl IntoPyObject<'py, Target = PyAny>) -> PyResult<Py<PyAny>> {
+    Ok(py.import("numpy")?.call_method1("asarray", (x,))?.unbind())
 }
 
 /// Photodiode with its normal in sensor axes.
@@ -58,14 +58,14 @@ impl PyCoarseSunSensor {
     #[pyo3(signature=(position, orientation, misalignment, normal, sensitivity, saturation_value, noise_variance, bias, fov_half_angle, estimate_bias=false, *, albedo=0.0, earth_radius=EARTH_RADIUS_M))]
     fn new(
         py: Python<'_>,
-        position: &PyAny,
-        orientation: &PyAny,
-        misalignment: &PyAny,
-        normal: &PyAny,
+        position: &Bound<'_, PyAny>,
+        orientation: &Bound<'_, PyAny>,
+        misalignment: &Bound<'_, PyAny>,
+        normal: &Bound<'_, PyAny>,
         sensitivity: f64,
         saturation_value: f64,
         noise_variance: f64,
-        bias: &PyAny,
+        bias: &Bound<'_, PyAny>,
         fov_half_angle: f64,
         estimate_bias: bool,
         albedo: f64,
@@ -98,19 +98,19 @@ impl PyCoarseSunSensor {
         Ok(Self { inner })
     }
     #[getter]
-    fn position(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn position(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         out(py, self.inner.position)
     }
     #[getter]
-    fn orientation(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn orientation(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         out(py, self.inner.orientation)
     }
     #[getter]
-    fn misalignment(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn misalignment(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         out(py, self.inner.misalignment)
     }
     #[getter]
-    fn normal(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn normal(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         out(py, self.inner.normal)
     }
     #[getter]
@@ -134,7 +134,7 @@ impl PyCoarseSunSensor {
         self.inner.bias
     }
     #[getter]
-    fn bias_model(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn bias_model(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         bias_model_object(py, &self.inner.bias_model)
     }
     /// Advance the sensor bias by elapsed_seconds (s) with optional standard normal draws.
@@ -143,7 +143,7 @@ impl PyCoarseSunSensor {
         &mut self,
         py: Python<'_>,
         elapsed_seconds: f64,
-        standard_normal_draw: Option<&PyAny>,
+        standard_normal_draw: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<()> {
         let draw = bias_draw(py, standard_normal_draw)?;
         self.inner
@@ -178,9 +178,9 @@ impl PyCoarseSunSensor {
     fn earthshine_measurement(
         &self,
         py: Python<'_>,
-        sun_inertial: &PyAny,
-        attitude: &PyAny,
-        position: &PyAny,
+        sun_inertial: &Bound<'_, PyAny>,
+        attitude: &Bound<'_, PyAny>,
+        position: &Bound<'_, PyAny>,
     ) -> PyResult<f64> {
         checked(self.inner.earthshine_measurement(
             arr(py, sun_inertial, "sun_inertial")?,
@@ -209,9 +209,9 @@ impl PyCoarseSunSensor {
     fn noiseless_biasfree_measurement(
         &self,
         py: Python<'_>,
-        sun_inertial: &PyAny,
-        attitude: &PyAny,
-        position: Option<&PyAny>,
+        sun_inertial: &Bound<'_, PyAny>,
+        attitude: &Bound<'_, PyAny>,
+        position: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<f64> {
         let sun = arr(py, sun_inertial, "sun_inertial")?;
         let attitude = arr(py, attitude, "attitude")?;
@@ -228,9 +228,9 @@ impl PyCoarseSunSensor {
     fn noiseless_biased_measurement(
         &self,
         py: Python<'_>,
-        sun_inertial: &PyAny,
-        attitude: &PyAny,
-        position: Option<&PyAny>,
+        sun_inertial: &Bound<'_, PyAny>,
+        attitude: &Bound<'_, PyAny>,
+        position: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<f64> {
         let sun = arr(py, sun_inertial, "sun_inertial")?;
         let attitude = arr(py, attitude, "attitude")?;
@@ -244,9 +244,9 @@ impl PyCoarseSunSensor {
     fn noisy_biasfree_measurement(
         &self,
         py: Python<'_>,
-        sun_inertial: &PyAny,
-        attitude: &PyAny,
-        position: Option<&PyAny>,
+        sun_inertial: &Bound<'_, PyAny>,
+        attitude: &Bound<'_, PyAny>,
+        position: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<f64> {
         let sun = arr(py, sun_inertial, "sun_inertial")?;
         let attitude = arr(py, attitude, "attitude")?;
@@ -260,9 +260,9 @@ impl PyCoarseSunSensor {
     fn noisy_biased_measurement(
         &self,
         py: Python<'_>,
-        sun_inertial: &PyAny,
-        attitude: &PyAny,
-        position: Option<&PyAny>,
+        sun_inertial: &Bound<'_, PyAny>,
+        attitude: &Bound<'_, PyAny>,
+        position: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<f64> {
         let sun = arr(py, sun_inertial, "sun_inertial")?;
         let attitude = arr(py, attitude, "attitude")?;
@@ -280,11 +280,11 @@ impl PyCoarseSunSensor {
     fn jacobian_relative_quaternion(
         &self,
         py: Python<'_>,
-        sun_inertial: &PyAny,
-        attitude: &PyAny,
-        delta_quaternion: &PyAny,
-        position: Option<&PyAny>,
-    ) -> PyResult<PyObject> {
+        sun_inertial: &Bound<'_, PyAny>,
+        attitude: &Bound<'_, PyAny>,
+        delta_quaternion: &Bound<'_, PyAny>,
+        position: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
         let sun = arr(py, sun_inertial, "sun_inertial")?;
         let attitude = arr(py, attitude, "attitude")?;
         let delta = arr(py, delta_quaternion, "delta_quaternion")?;
@@ -304,11 +304,11 @@ impl PyCoarseSunSensor {
     fn jacobian_relative_mrp(
         &self,
         py: Python<'_>,
-        sun_inertial: &PyAny,
-        attitude: &PyAny,
-        delta_mrp: &PyAny,
-        position: Option<&PyAny>,
-    ) -> PyResult<PyObject> {
+        sun_inertial: &Bound<'_, PyAny>,
+        attitude: &Bound<'_, PyAny>,
+        delta_mrp: &Bound<'_, PyAny>,
+        position: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
         let sun = arr(py, sun_inertial, "sun_inertial")?;
         let attitude = arr(py, attitude, "attitude")?;
         let delta = arr(py, delta_mrp, "delta_mrp")?;
@@ -323,11 +323,11 @@ impl PyCoarseSunSensor {
     fn jacobian_relative_angle_vector(
         &self,
         py: Python<'_>,
-        sun_inertial: &PyAny,
-        attitude: &PyAny,
-        delta_angle: &PyAny,
-        position: Option<&PyAny>,
-    ) -> PyResult<PyObject> {
+        sun_inertial: &Bound<'_, PyAny>,
+        attitude: &Bound<'_, PyAny>,
+        delta_angle: &Bound<'_, PyAny>,
+        position: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
         let sun = arr(py, sun_inertial, "sun_inertial")?;
         let attitude = arr(py, attitude, "attitude")?;
         let delta = arr(py, delta_angle, "delta_angle")?;
@@ -347,8 +347,8 @@ impl PyCoarseSunSensor {
     fn availability(
         &self,
         py: Python<'_>,
-        sun_inertial: &PyAny,
-        attitude: &PyAny,
+        sun_inertial: &Bound<'_, PyAny>,
+        attitude: &Bound<'_, PyAny>,
         sun_visible: bool,
     ) -> PyResult<bool> {
         Ok(self.inner.availability(
@@ -362,10 +362,10 @@ impl PyCoarseSunSensor {
     fn fisher_information_matrix(
         &self,
         py: Python<'_>,
-        sun_inertial: &PyAny,
-        attitude: &PyAny,
+        sun_inertial: &Bound<'_, PyAny>,
+        attitude: &Bound<'_, PyAny>,
         sun_visible: bool,
-    ) -> PyResult<PyObject> {
+    ) -> PyResult<Py<PyAny>> {
         out(
             py,
             self.inner.fisher_information_matrix(

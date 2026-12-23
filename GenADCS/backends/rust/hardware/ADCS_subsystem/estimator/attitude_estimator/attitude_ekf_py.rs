@@ -1,5 +1,6 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::IntoPyObjectExt;
 use pyo3::pyclass_init::PyClassInitializer;
 
 use super::attitude_ekf::{self, AttitudeEKF, Mat7};
@@ -10,7 +11,7 @@ use super::base_py::PyAttitudeEstimator;
 use super::handoff::EstimateHandoff;
 use super::handoff_py;
 
-fn vector<const N: usize>(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<[f64; N]> {
+fn vector<const N: usize>(py: Python<'_>, value: &Bound<'_, PyAny>, label: &str) -> PyResult<[f64; N]> {
     let arr = py
         .import("numpy")?
         .call_method1("asarray", (value, "float64"))?;
@@ -28,7 +29,7 @@ fn vector<const N: usize>(py: Python<'_>, value: &PyAny, label: &str) -> PyResul
 
 fn matrix<const R: usize, const C: usize>(
     py: Python<'_>,
-    value: &PyAny,
+    value: &Bound<'_, PyAny>,
     label: &str,
 ) -> PyResult<[[f64; C]; R]> {
     let arr = py
@@ -44,21 +45,21 @@ fn matrix<const R: usize, const C: usize>(
     Ok(std::array::from_fn(|i| std::array::from_fn(|j| rows[i][j])))
 }
 
-fn out(py: Python<'_>, value: impl IntoPy<PyObject>) -> PyResult<PyObject> {
+fn out<'py>(py: Python<'py>, value: impl IntoPyObject<'py, Target = PyAny>) -> PyResult<Py<PyAny>> {
     Ok(py
         .import("numpy")?
         .call_method1("asarray", (value,))?
         .into())
 }
 
-fn tuple3(py: Python<'_>, q: [f64; 4], w: [f64; 3], p: Mat7) -> PyResult<PyObject> {
+fn tuple3(py: Python<'_>, q: [f64; 4], w: [f64; 3], p: Mat7) -> PyResult<Py<PyAny>> {
     let a = out(py, q.to_vec())?;
     let b = out(py, w.to_vec())?;
     let c = out(py, p.to_vec())?;
-    Ok(pyo3::types::PyTuple::new(py, [a, b, c]).into())
+    Ok(pyo3::types::PyTuple::new(py, [a, b, c])?.into_any().unbind())
 }
 
-fn parse_psd(py: Python<'_>, acceleration_psd: &PyAny) -> PyResult<Mat3> {
+fn parse_psd(py: Python<'_>, acceleration_psd: &Bound<'_, PyAny>) -> PyResult<Mat3> {
     let arr = py
         .import("numpy")?
         .call_method1("asarray", (acceleration_psd, "float64"))?;
@@ -94,8 +95,8 @@ impl PyAttitudeEKF {
     fn export_estimate(
         slf: PyRef<'_, Self>,
         py: Python<'_>,
-        sensors: Option<&PyAny>,
-    ) -> PyResult<PyObject> {
+        sensors: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
         let _ = sensors;
         handoff_py::estimate_to_py(py, slf.inner.export_estimate())
     }
@@ -106,9 +107,9 @@ impl PyAttitudeEKF {
     fn import_estimate(
         slf: PyRef<'_, Self>,
         py: Python<'_>,
-        estimate: &PyAny,
-        sensors: Option<&PyAny>,
-    ) -> PyResult<PyObject> {
+        estimate: &Bound<'_, PyAny>,
+        sensors: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
         let estimate = handoff_py::estimate_from_py(py, estimate)?;
         let _ = sensors;
         let mut inner = slf.inner.clone();
@@ -125,22 +126,22 @@ impl PyAttitudeEKF {
         .with_options(inner.options.clone());
         let init = PyClassInitializer::from(PyAttitudeEstimator { inner: base })
             .add_subclass(Self { inner });
-        handoff_py::handoff_result(py, Py::new(py, init)?.into_py(py), report)
+        handoff_py::handoff_result(py, Py::new(py, init)?.into_py_any(py)?, report)
     }
 
     #[new]
     #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, record=None, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None, saturation_policy="discard", saturation_inflation=None))]
     fn new(
         py: Python<'_>,
-        quaternion: &PyAny,
-        rate: &PyAny,
-        covariance: &PyAny,
-        acceleration_psd: &PyAny,
-        record: Option<&PyAny>,
+        quaternion: &Bound<'_, PyAny>,
+        rate: &Bound<'_, PyAny>,
+        covariance: &Bound<'_, PyAny>,
+        acceleration_psd: &Bound<'_, PyAny>,
+        record: Option<&Bound<'_, PyAny>>,
         propagation: &str,
-        inertia: Option<&PyAny>,
-        disturbance_torques: Option<&PyAny>,
-        control_noise: Option<&PyAny>,
+        inertia: Option<&Bound<'_, PyAny>>,
+        disturbance_torques: Option<&Bound<'_, PyAny>>,
+        control_noise: Option<&Bound<'_, PyAny>>,
         saturation_policy: &str,
         saturation_inflation: Option<f64>,
     ) -> PyResult<(Self, PyAttitudeEstimator)> {
@@ -172,43 +173,43 @@ impl PyAttitudeEKF {
     }
 
     #[getter]
-    fn quaternion(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn quaternion(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         out(py, self.inner.quaternion.to_vec())
     }
     #[setter]
-    fn set_quaternion(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
+    fn set_quaternion(&mut self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
         self.inner.quaternion = vector(py, value, "quaternion")?;
         Ok(())
     }
     #[getter]
-    fn rate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn rate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         out(py, self.inner.rate.to_vec())
     }
     #[setter]
-    fn set_rate(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
+    fn set_rate(&mut self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
         self.inner.rate = vector(py, value, "rate")?;
         Ok(())
     }
     #[getter]
-    fn covariance(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn covariance(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         out(py, self.inner.covariance.to_vec())
     }
     #[setter]
-    fn set_covariance(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
+    fn set_covariance(&mut self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
         self.inner.covariance = matrix::<7, 7>(py, value, "covariance")?;
         Ok(())
     }
     #[getter]
-    fn acceleration_psd(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn acceleration_psd(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         out(py, self.inner.acceleration_psd.to_vec())
     }
     #[setter]
-    fn set_acceleration_psd(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
+    fn set_acceleration_psd(&mut self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
         self.inner.acceleration_psd = parse_psd(py, value)?;
         Ok(())
     }
     #[getter]
-    fn record(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn record(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         Ok(py
             .import("builtins")?
             .getattr("frozenset")?
@@ -216,13 +217,13 @@ impl PyAttitudeEKF {
             .into())
     }
     #[setter]
-    fn set_record(&mut self, value: &PyAny) -> PyResult<()> {
+    fn set_record(&mut self, value: &Bound<'_, PyAny>) -> PyResult<()> {
         self.inner.record = value.extract::<Vec<String>>()?;
         Ok(())
     }
     /// Return (quaternion, rate, covariance, acceleration_psd) of the configured initial estimate,
     /// with the 7 x 7 covariance, as independent arrays for one simulation run.
-    fn prepare(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn prepare(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let (q, w, p, a) = self.inner.prepare();
         let values = [
             out(py, q.to_vec())?,
@@ -230,7 +231,7 @@ impl PyAttitudeEKF {
             out(py, p.to_vec())?,
             out(py, a.to_vec())?,
         ];
-        Ok(pyo3::types::PyTuple::new(py, values).into())
+        Ok(pyo3::types::PyTuple::new(py, values)?.into_any().unbind())
     }
 }
 
@@ -240,17 +241,17 @@ impl PyAttitudeEKF {
 #[pyfunction]
 fn ekf_constant_rate_transition(
     py: Python<'_>,
-    quaternion: &PyAny,
-    rate: &PyAny,
+    quaternion: &Bound<'_, PyAny>,
+    rate: &Bound<'_, PyAny>,
     dt: f64,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let (q, f) = attitude_ekf::constant_rate_transition(
         vector(py, quaternion, "quaternion")?,
         vector(py, rate, "rate")?,
         dt,
     );
     let values = [out(py, q.to_vec())?, out(py, f.to_vec())?];
-    Ok(pyo3::types::PyTuple::new(py, values).into())
+    Ok(pyo3::types::PyTuple::new(py, values)?.into_any().unbind())
 }
 
 /// Propagate an EKF state over dt seconds at constant body rate and return (q, w, p). q is the
@@ -260,12 +261,12 @@ fn ekf_constant_rate_transition(
 #[pyfunction]
 fn ekf_predict(
     py: Python<'_>,
-    q: &PyAny,
-    w: &PyAny,
-    p: &PyAny,
-    acceleration_psd: &PyAny,
+    q: &Bound<'_, PyAny>,
+    w: &Bound<'_, PyAny>,
+    p: &Bound<'_, PyAny>,
+    acceleration_psd: &Bound<'_, PyAny>,
     dt: f64,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let state = attitude_ekf::predict(
         quaternion(py, q)?,
         vector(py, w, "rate")?,
@@ -284,13 +285,13 @@ fn ekf_predict(
 #[pyfunction]
 fn ekf_correct(
     py: Python<'_>,
-    q: &PyAny,
-    w: &PyAny,
-    p: &PyAny,
-    residual: &PyAny,
-    h: &PyAny,
-    covariance: &PyAny,
-) -> PyResult<PyObject> {
+    q: &Bound<'_, PyAny>,
+    w: &Bound<'_, PyAny>,
+    p: &Bound<'_, PyAny>,
+    residual: &Bound<'_, PyAny>,
+    h: &Bound<'_, PyAny>,
+    covariance: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let state = attitude_ekf::correct(
         quaternion(py, q)?,
         vector(py, w, "rate")?,
@@ -309,13 +310,13 @@ fn ekf_correct(
 #[pyfunction]
 fn ekf_correct_gyro(
     py: Python<'_>,
-    q: &PyAny,
-    w: &PyAny,
-    p: &PyAny,
-    measured_rate: &PyAny,
-    mounting: &PyAny,
-    covariance: &PyAny,
-) -> PyResult<PyObject> {
+    q: &Bound<'_, PyAny>,
+    w: &Bound<'_, PyAny>,
+    p: &Bound<'_, PyAny>,
+    measured_rate: &Bound<'_, PyAny>,
+    mounting: &Bound<'_, PyAny>,
+    covariance: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let state = attitude_ekf::correct_gyro(
         quaternion(py, q)?,
         vector(py, w, "rate")?,
@@ -335,13 +336,13 @@ fn ekf_correct_gyro(
 #[pyfunction]
 fn ekf_correct_star_tracker(
     py: Python<'_>,
-    q: &PyAny,
-    w: &PyAny,
-    p: &PyAny,
-    measured_quaternion: &PyAny,
-    mounting_quaternion: &PyAny,
-    covariance: &PyAny,
-) -> PyResult<PyObject> {
+    q: &Bound<'_, PyAny>,
+    w: &Bound<'_, PyAny>,
+    p: &Bound<'_, PyAny>,
+    measured_quaternion: &Bound<'_, PyAny>,
+    mounting_quaternion: &Bound<'_, PyAny>,
+    covariance: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let state = attitude_ekf::correct_star_tracker(
         quaternion(py, q)?,
         vector(py, w, "rate")?,
@@ -364,15 +365,15 @@ fn ekf_correct_star_tracker(
 #[pyo3(signature=(q, w, p, acceleration_psd, dt, readings, sensor_config, references=None))]
 fn ekf_step(
     py: Python<'_>,
-    q: &PyAny,
-    w: &PyAny,
-    p: &PyAny,
-    acceleration_psd: &PyAny,
+    q: &Bound<'_, PyAny>,
+    w: &Bound<'_, PyAny>,
+    p: &Bound<'_, PyAny>,
+    acceleration_psd: &Bound<'_, PyAny>,
     dt: f64,
-    readings: &PyAny,
-    sensor_config: &PyAny,
-    references: Option<&PyAny>,
-) -> PyResult<PyObject> {
+    readings: &Bound<'_, PyAny>,
+    sensor_config: &Bound<'_, PyAny>,
+    references: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Py<PyAny>> {
     let reading: Vec<f64> = py
         .import("numpy")?
         .call_method1("asarray", (readings, "float64"))?
@@ -397,10 +398,10 @@ fn ekf_step(
 #[pyfunction]
 fn ekf_tracker_residual(
     py: Python<'_>,
-    quaternion: &PyAny,
-    measured: &PyAny,
-    mounting_quaternion: &PyAny,
-) -> PyResult<PyObject> {
+    quaternion: &Bound<'_, PyAny>,
+    measured: &Bound<'_, PyAny>,
+    mounting_quaternion: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let mount: [f64; 4] = vector(py, mounting_quaternion, "mounting quaternion")?;
     let residual = attitude_ekf::tracker_residual(
         vector(py, quaternion, "quaternion")?,
@@ -414,10 +415,10 @@ fn ekf_tracker_residual(
 #[pyfunction]
 fn ekf_tracker_jacobian(
     py: Python<'_>,
-    quaternion: &PyAny,
-    residual: &PyAny,
-    mounting_quaternion: &PyAny,
-) -> PyResult<PyObject> {
+    quaternion: &Bound<'_, PyAny>,
+    residual: &Bound<'_, PyAny>,
+    mounting_quaternion: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let mount: [f64; 4] = vector(py, mounting_quaternion, "mounting quaternion")?;
     let h = attitude_ekf::tracker_jacobian(
         vector(py, quaternion, "quaternion")?,
@@ -427,7 +428,7 @@ fn ekf_tracker_jacobian(
     out(py, h.to_vec())
 }
 
-pub fn register(module: &PyModule) -> PyResult<()> {
+pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyAttitudeEKF>()?;
     module.add_function(wrap_pyfunction!(ekf_predict, module)?)?;
     module.add_function(wrap_pyfunction!(ekf_constant_rate_transition, module)?)?;

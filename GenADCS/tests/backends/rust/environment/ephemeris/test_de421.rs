@@ -1,4 +1,5 @@
 use super::*;
+use pyo3::IntoPyObjectExt;
 
 fn norm(v: [f64; 3]) -> f64 {
     v.iter().map(|x| x * x).sum::<f64>().sqrt()
@@ -50,9 +51,9 @@ fn packaged_de421_kernel_loads_and_returns_plausible_sun_state() {
 
 #[test]
 fn de421_python_bindings_match_scalar_vector_and_state_contracts() {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         let module = PyModule::new(py, "_ephemeris").unwrap();
-        _ephemeris(py, module).unwrap();
+        _ephemeris(py, &module).unwrap();
         let model = module.getattr("DE421").unwrap().call0().unwrap();
         let bodies: Vec<String> = model
             .getattr("available_bodies")
@@ -108,16 +109,16 @@ fn de421_resolves_names_and_ids_and_rejects_unknown_bodies() {
     assert_eq!(body_name_index("SUN").unwrap(), 10);
     assert_eq!(body_index_value(301), 9);
     assert!(body_name_index("not-a-body").is_err());
-    Python::with_gil(|py| {
-        let unknown = 123456i32.into_py(py);
-        assert!(body_index(unknown.as_ref(py)).is_err());
+    Python::attach(|py| {
+        let unknown = 123456i32.into_py_any(py).unwrap();
+        assert!(body_index(unknown.bind(py)).is_err());
     });
 }
 
 fn body_index_value(id: i32) -> usize {
-    Python::with_gil(|py| {
-        let value = id.into_py(py);
-        body_index(value.as_ref(py)).unwrap()
+    Python::attach(|py| {
+        let value = id.into_py_any(py).unwrap();
+        body_index(value.bind(py)).unwrap()
     })
 }
 

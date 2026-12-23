@@ -85,7 +85,7 @@ fn non_detection_moments(mean: f64, variance: f64, lower: f64) -> (f64, f64) {
     (m.expected, m.variance)
 }
 
-pub fn register(module: &PyModule) -> PyResult<()> {
+pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(censored_gaussian_moments, module)?)?;
     module.add_function(wrap_pyfunction!(censored_measurement_terms, module)?)?;
     module.add_function(wrap_pyfunction!(censored_measurement_update, module)?)?;

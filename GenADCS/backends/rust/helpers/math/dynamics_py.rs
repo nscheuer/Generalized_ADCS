@@ -1,4 +1,4 @@
-fn wheel_axes(py: Python<'_>, value: &PyAny, expected: usize) -> PyResult<Vec<[f64; 3]>> {
+fn wheel_axes(py: Python<'_>, value: &Bound<'_, PyAny>, expected: usize) -> PyResult<Vec<[f64; 3]>> {
     let rows: Vec<Vec<f64>> = py
         .import("numpy")?
         .call_method1("asarray", (value,))?
@@ -25,11 +25,11 @@ fn wheel_axes(py: Python<'_>, value: &PyAny, expected: usize) -> PyResult<Vec<[f
 #[pyfunction]
 fn relative_wheel_momentum_derivative(
     py: Python<'_>,
-    motor_torque: &PyAny,
-    angular_acceleration_b: &PyAny,
-    wheel_axes_b: &PyAny,
-    wheel_inertias: &PyAny,
-) -> PyResult<PyObject> {
+    motor_torque: &Bound<'_, PyAny>,
+    angular_acceleration_b: &Bound<'_, PyAny>,
+    wheel_axes_b: &Bound<'_, PyAny>,
+    wheel_inertias: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let torque = vals(py, motor_torque, "motor_torque")?;
     let alpha = fixed::<3>(py, angular_acceleration_b, "angular_acceleration_b")?;
     // tolist() alone would discard the width of an empty axes matrix.
@@ -56,14 +56,14 @@ fn relative_wheel_momentum_derivative(
 #[pyfunction]
 fn wheel_momentum_derivative(
     py: Python<'_>,
-    wheel_torque: &PyAny,
-    angular_acceleration_b: &PyAny,
-    wheel_axes_b: &PyAny,
-) -> PyResult<PyObject> {
+    wheel_torque: &Bound<'_, PyAny>,
+    angular_acceleration_b: &Bound<'_, PyAny>,
+    wheel_axes_b: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     PyErr::warn(
         py,
-        py.get_type::<pyo3::exceptions::PyDeprecationWarning>(),
-        "wheel_momentum_derivative assumes unit rotor inertia. Use relative_wheel_momentum_derivative with wheel_inertias.",
+        &py.get_type::<pyo3::exceptions::PyDeprecationWarning>(),
+        c"wheel_momentum_derivative assumes unit rotor inertia. Use relative_wheel_momentum_derivative with wheel_inertias.",
         1,
     )?;
     let torque = vals(py, wheel_torque, "wheel_torque")?;
@@ -81,10 +81,10 @@ fn wheel_momentum_derivative(
 #[pyfunction]
 fn rigid_body_angular_acceleration(
     py: Python<'_>,
-    angular_velocity_b: &PyAny,
-    torque_b: &PyAny,
-    inertia_b: &PyAny,
-) -> PyResult<PyObject> {
+    angular_velocity_b: &Bound<'_, PyAny>,
+    torque_b: &Bound<'_, PyAny>,
+    inertia_b: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let angular_velocity_b = fixed::<3>(py, angular_velocity_b, "angular_velocity")?;
     let torque = fixed::<3>(py, torque_b, "torque")?;
     let inertia = mat3(py, inertia_b, "inertia")?;
@@ -101,12 +101,12 @@ fn rigid_body_angular_acceleration(
 #[pyfunction]
 fn wheel_coupled_angular_acceleration(
     py: Python<'_>,
-    angular_velocity_b: &PyAny,
-    wheel_momentum: &PyAny,
-    wheel_axes_b: &PyAny,
-    torque_b: &PyAny,
-    bus_inertia_b: &PyAny,
-) -> PyResult<PyObject> {
+    angular_velocity_b: &Bound<'_, PyAny>,
+    wheel_momentum: &Bound<'_, PyAny>,
+    wheel_axes_b: &Bound<'_, PyAny>,
+    torque_b: &Bound<'_, PyAny>,
+    bus_inertia_b: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let angular_velocity_b = fixed::<3>(py, angular_velocity_b, "angular_velocity")?;
     let momentum = vals(py, wheel_momentum, "wheel_momentum")?;
     let wheel_axes_b = wheel_axes(py, wheel_axes_b, momentum.len())?;

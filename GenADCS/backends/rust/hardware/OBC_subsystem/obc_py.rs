@@ -5,7 +5,8 @@ use adcs_subsystem::goals::goals_py::altitude_km;
 use adcs_subsystem::goals::{Goal, NoGoal};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyLong, PyTuple};
+use pyo3::IntoPyObjectExt;
+use pyo3::types::{PyBool, PyDict, PyInt, PyIterator, PyTuple};
 
 use super::fdir::{
     ACEMonitor as NativeACEMonitor, AngularRateMonitor as NativeAngularRateMonitor,
@@ -26,11 +27,11 @@ use super::state_machine::{
     Trigger as NativeTrigger, Unavailable as NativeUnavailable,
 };
 
-fn parse_mask(val: &PyAny) -> PyResult<Option<HardwareMaskSpec>> {
+fn parse_mask(val: &Bound<'_, PyAny>) -> PyResult<Option<HardwareMaskSpec>> {
     if val.is_none() {
         return Ok(None);
     }
-    let dict = val.downcast::<PyDict>()?;
+    let dict = val.cast::<PyDict>()?;
     let mut map = BTreeMap::new();
     for (k, v) in dict.iter() {
         map.insert(k.extract::<String>()?, v.extract::<bool>()?);
@@ -46,14 +47,15 @@ fn parse_goal_placeholder(goal: Option<Py<PyAny>>) -> Option<Arc<dyn Goal + Send
 // checks the initial entries. Simulation preparation reads the getter again.
 fn parse_timeline(
     py: Python<'_>,
-    value: Option<PyObject>,
-) -> PyResult<(PyObject, Vec<TimelineEntry>)> {
+    value: Option<Py<PyAny>>,
+) -> PyResult<(Py<PyAny>, Vec<TimelineEntry>)> {
     let timeline = py
         .import("GenADCS.backends.shared.mission")?
         .call_method1("command_timeline", (value,))?;
     let mut out = Vec::new();
-    for item in timeline.iter()? {
-        let tup = item?.downcast::<PyTuple>()?;
+    for item in PyIterator::from_object(&timeline)? {
+        let item = item?;
+        let tup = item.cast::<PyTuple>()?;
         if tup.len() != 2 && tup.len() != 3 {
             return Err(PyValueError::new_err(
                 "timeline entries must be (time, command) or (time, command, goal)",
@@ -68,7 +70,7 @@ fn parse_timeline(
         };
         out.push((t, cmd, g));
     }
-    Ok((timeline.into_py(py), out))
+    Ok((timeline.into_py_any(py)?, out))
 }
 
 /// Base class of the FDIR monitors.
@@ -81,7 +83,6 @@ pub struct PyFDIRMonitor;
 /// unique in its FDIR. target_mode names the mode entered when the monitor trips; None selects the
 /// FDIR safe_mode.
 #[pyclass(name = "AngularRateMonitor", extends = PyFDIRMonitor)]
-#[derive(Clone)]
 pub struct PyAngularRateMonitor {
     pub(crate) inner: NativeAngularRateMonitor,
 }
@@ -123,7 +124,6 @@ impl PyAngularRateMonitor {
 /// (finite and positive) and a nonempty name that is unique in its FDIR. target_mode names the mode
 /// entered when the monitor trips; None selects the FDIR safe_mode.
 #[pyclass(name = "WheelSaturationMonitor", extends = PyFDIRMonitor)]
-#[derive(Clone)]
 pub struct PyWheelSaturationMonitor {
     pub(crate) inner: NativeWheelSaturationMonitor,
 }
@@ -165,7 +165,6 @@ impl PyWheelSaturationMonitor {
 /// modes restricts the monitor to the named OBC modes; None evaluates it in every mode. target_mode
 /// names the mode entered when the monitor trips; None selects the FDIR safe_mode.
 #[pyclass(name = "ACEMonitor", extends = PyFDIRMonitor)]
-#[derive(Clone)]
 pub struct PyACEMonitor {
     pub(crate) inner: NativeACEMonitor,
 }
@@ -207,11 +206,12 @@ impl PyACEMonitor {
     }
 
     #[getter]
-    fn modes<'py>(&self, py: Python<'py>) -> Option<&'py PyTuple> {
+    fn modes(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         self.inner
             .modes
             .as_ref()
-            .map(|modes| PyTuple::new(py, modes))
+            .map(|modes| PyTuple::new(py, modes).map(|t| t.into_any().unbind()))
+            .transpose()
     }
 }
 
@@ -221,7 +221,6 @@ impl PyACEMonitor {
 /// that is unique in its FDIR. target_mode names the mode entered when the monitor trips; None
 /// selects the FDIR safe_mode.
 #[pyclass(name = "CovarianceMonitor", extends = PyFDIRMonitor)]
-#[derive(Clone)]
 pub struct PyCovarianceMonitor {
     pub(crate) inner: NativeCovarianceMonitor,
 }
@@ -263,7 +262,6 @@ impl PyCovarianceMonitor {
 /// monitor without target_mode trips. Set inhibit_adcs_timeline to discard scheduled ADCS modes
 /// and goals while the fault is latched.
 #[pyclass(name = "FDIR")]
-#[derive(Clone)]
 pub struct PyFDIR {
     pub(crate) inner: NativeFDIR,
     monitors_py: Vec<Py<PyAny>>,
@@ -303,8 +301,8 @@ impl PyFDIR {
     }
 
     #[getter]
-    fn monitors<'py>(&self, py: Python<'py>) -> &'py PyTuple {
-        PyTuple::new(py, &self.monitors_py)
+    fn monitors(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(PyTuple::new(py, &self.monitors_py)?.into_any().unbind())
     }
 
     #[getter]
@@ -322,7 +320,7 @@ impl PyFDIR {
 #[pyclass(name = "Trigger", subclass)]
 pub struct PyTrigger;
 
-fn extract_trigger(t_ref: &PyAny) -> PyResult<NativeTrigger> {
+fn extract_trigger(t_ref: &Bound<'_, PyAny>) -> PyResult<NativeTrigger> {
     if let Ok(tc) = t_ref.extract::<PyRef<PyTelecommand>>() {
         Ok(NativeTrigger::Telecommand(tc.inner.clone()))
     } else if let Ok(fov) = t_ref.extract::<PyRef<PyInFOV>>() {
@@ -392,16 +390,16 @@ fn extract_trigger(t_ref: &PyAny) -> PyResult<NativeTrigger> {
 
 #[pymethods]
 impl PyTrigger {
-    fn __and__(slf: Py<PyAny>, py: Python<'_>, other: Py<PyAny>) -> PyResult<Py<PyAnd>> {
-        PyAnd::from_pair(py, slf, other)
+    fn __and__(slf: &Bound<'_, PyTrigger>, py: Python<'_>, other: Py<PyAny>) -> PyResult<Py<PyAnd>> {
+        PyAnd::from_pair(py, slf.clone().into_any().unbind(), other)
     }
 
-    fn __or__(slf: Py<PyAny>, py: Python<'_>, other: Py<PyAny>) -> PyResult<Py<PyOr>> {
-        PyOr::from_pair(py, slf, other)
+    fn __or__(slf: &Bound<'_, PyTrigger>, py: Python<'_>, other: Py<PyAny>) -> PyResult<Py<PyOr>> {
+        PyOr::from_pair(py, slf.clone().into_any().unbind(), other)
     }
 
-    fn __invert__(slf: Py<PyAny>, py: Python<'_>) -> PyResult<Py<PyNot>> {
-        PyNot::from_obj(py, slf)
+    fn __invert__(slf: &Bound<'_, PyTrigger>, py: Python<'_>) -> PyResult<Py<PyNot>> {
+        PyNot::from_obj(py, slf.clone().into_any().unbind())
     }
 }
 
@@ -414,8 +412,8 @@ impl PyTrigger {
 pub struct PyTelecommand {
     pub(crate) inner: NativeTelecommand,
     goal_py: Option<Py<PyAny>>,
-    sensors_py: PyObject,
-    actuators_py: PyObject,
+    sensors_py: Py<PyAny>,
+    actuators_py: Py<PyAny>,
 }
 
 #[pymethods]
@@ -432,8 +430,8 @@ impl PyTelecommand {
         let mission = py.import("GenADCS.backends.shared.mission")?;
         let sensors = mission.call_method1("freeze_mask", (sensors,))?;
         let actuators = mission.call_method1("freeze_mask", (actuators,))?;
-        let s_mask = parse_mask(sensors)?;
-        let a_mask = parse_mask(actuators)?;
+        let s_mask = parse_mask(&sensors)?;
+        let a_mask = parse_mask(&actuators)?;
         let g_native = parse_goal_placeholder(goal.as_ref().map(|g| g.clone_ref(py)));
         let inner = NativeTelecommand::new(command, g_native, s_mask, a_mask)
             .map_err(PyValueError::new_err)?;
@@ -441,8 +439,8 @@ impl PyTelecommand {
             Self {
                 inner,
                 goal_py: goal,
-                sensors_py: sensors.into_py(py),
-                actuators_py: actuators.into_py(py),
+                sensors_py: sensors.into_py_any(py)?,
+                actuators_py: actuators.into_py_any(py)?,
             },
             PyTrigger,
         ))
@@ -565,7 +563,6 @@ impl PyInFOV {
 /// Create the trigger. The source mode needs a duration; from a parent mode the duration of the
 /// parent is used, counted from the entry of the parent.
 #[pyclass(name = "Completion", extends = PyTrigger)]
-#[derive(Clone)]
 pub struct PyCompletion;
 
 #[pymethods]
@@ -581,7 +578,6 @@ impl PyCompletion {
 /// Create the trigger with duration in seconds (finite and positive). The clock starts when the
 /// source mode is entered.
 #[pyclass(name = "After", extends = PyTrigger)]
-#[derive(Clone)]
 pub struct PyAfter {
     pub(crate) inner: NativeAfter,
 }
@@ -605,7 +601,6 @@ impl PyAfter {
 /// Create the trigger. monitor is the name of the FDIR monitor it applies to; None applies to every
 /// monitor.
 #[pyclass(name = "FDIRTriggered", extends = PyTrigger)]
-#[derive(Clone)]
 pub struct PyFDIRTriggered {
     pub(crate) inner: NativeFDIRTriggered,
 }
@@ -630,11 +625,14 @@ impl PyFDIRTriggered {
 }
 
 // Accept a sequence (including triggers=...) and the existing Rust variadic form.
-fn trigger_items<'py>(first: &'py PyAny, rest: &'py PyTuple) -> PyResult<Vec<&'py PyAny>> {
+fn trigger_items<'py>(
+    first: &Bound<'py, PyAny>,
+    rest: &Bound<'py, PyTuple>,
+) -> PyResult<Vec<Bound<'py, PyAny>>> {
     if rest.is_empty() && !first.is_instance_of::<PyTrigger>() {
-        first.iter()?.collect()
+        first.try_iter()?.collect()
     } else {
-        Ok(std::iter::once(first).chain(rest.iter()).collect())
+        Ok(std::iter::once(first.clone()).chain(rest.iter()).collect())
     }
 }
 
@@ -644,7 +642,6 @@ fn trigger_items<'py>(first: &'py PyAny, rest: &'py PyTuple) -> PyResult<Vec<&'p
 /// arguments. A nested And is flattened. Telecommand, Completion and FDIRTriggered cannot be
 /// combined.
 #[pyclass(name = "And", extends = PyTrigger)]
-#[derive(Clone)]
 pub struct PyAnd {
     pub(crate) inner: NativeAnd,
     triggers_py: Vec<Py<PyAny>>,
@@ -655,7 +652,7 @@ impl PyAnd {
         let mut flat_native = Vec::new();
         let mut flat_py = Vec::new();
         for item in [a, b] {
-            let r = item.as_ref(py);
+            let r = item.bind(py);
             if let Ok(and_ref) = r.extract::<PyRef<PyAnd>>() {
                 flat_native.extend(and_ref.inner.triggers.clone());
                 for sub in &and_ref.triggers_py {
@@ -684,7 +681,7 @@ impl PyAnd {
 impl PyAnd {
     #[new]
     #[pyo3(signature = (triggers, *rest))]
-    fn new(py: Python<'_>, triggers: &PyAny, rest: &PyTuple) -> PyResult<(Self, PyTrigger)> {
+    fn new(py: Python<'_>, triggers: &Bound<'_, PyAny>, rest: &Bound<'_, PyTuple>) -> PyResult<(Self, PyTrigger)> {
         let mut flat_native = Vec::new();
         let mut flat_py = Vec::new();
         for item in trigger_items(triggers, rest)? {
@@ -694,8 +691,8 @@ impl PyAnd {
                     flat_py.push(sub.clone_ref(py));
                 }
             } else {
-                flat_native.push(extract_trigger(item)?);
-                flat_py.push(item.into_py(py));
+                flat_native.push(extract_trigger(&item)?);
+                flat_py.push(item.into_py_any(py)?);
             }
         }
         let inner = NativeAnd::new(flat_native).map_err(PyValueError::new_err)?;
@@ -709,8 +706,8 @@ impl PyAnd {
     }
 
     #[getter]
-    fn triggers<'py>(&self, py: Python<'py>) -> &'py PyTuple {
-        PyTuple::new(py, &self.triggers_py)
+    fn triggers(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(PyTuple::new(py, &self.triggers_py)?.into_any().unbind())
     }
 }
 
@@ -720,7 +717,6 @@ impl PyAnd {
 /// arguments. A nested Or is flattened. Telecommand, Completion and FDIRTriggered cannot be
 /// combined.
 #[pyclass(name = "Or", extends = PyTrigger)]
-#[derive(Clone)]
 pub struct PyOr {
     pub(crate) inner: NativeOr,
     triggers_py: Vec<Py<PyAny>>,
@@ -731,7 +727,7 @@ impl PyOr {
         let mut flat_native = Vec::new();
         let mut flat_py = Vec::new();
         for item in [a, b] {
-            let r = item.as_ref(py);
+            let r = item.bind(py);
             if let Ok(or_ref) = r.extract::<PyRef<PyOr>>() {
                 flat_native.extend(or_ref.inner.triggers.clone());
                 for sub in &or_ref.triggers_py {
@@ -760,7 +756,7 @@ impl PyOr {
 impl PyOr {
     #[new]
     #[pyo3(signature = (triggers, *rest))]
-    fn new(py: Python<'_>, triggers: &PyAny, rest: &PyTuple) -> PyResult<(Self, PyTrigger)> {
+    fn new(py: Python<'_>, triggers: &Bound<'_, PyAny>, rest: &Bound<'_, PyTuple>) -> PyResult<(Self, PyTrigger)> {
         let mut flat_native = Vec::new();
         let mut flat_py = Vec::new();
         for item in trigger_items(triggers, rest)? {
@@ -770,8 +766,8 @@ impl PyOr {
                     flat_py.push(sub.clone_ref(py));
                 }
             } else {
-                flat_native.push(extract_trigger(item)?);
-                flat_py.push(item.into_py(py));
+                flat_native.push(extract_trigger(&item)?);
+                flat_py.push(item.into_py_any(py)?);
             }
         }
         let inner = NativeOr::new(flat_native).map_err(PyValueError::new_err)?;
@@ -785,8 +781,8 @@ impl PyOr {
     }
 
     #[getter]
-    fn triggers<'py>(&self, py: Python<'py>) -> &'py PyTuple {
-        PyTuple::new(py, &self.triggers_py)
+    fn triggers(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(PyTuple::new(py, &self.triggers_py)?.into_any().unbind())
     }
 }
 
@@ -802,7 +798,7 @@ pub struct PyNot {
 
 impl PyNot {
     fn from_obj(py: Python<'_>, trigger: Py<PyAny>) -> PyResult<Py<PyNot>> {
-        let nat = extract_trigger(trigger.as_ref(py))?;
+        let nat = extract_trigger(trigger.bind(py))?;
         let inner = NativeNot::new(nat).map_err(PyValueError::new_err)?;
         Py::new(
             py,
@@ -821,7 +817,7 @@ impl PyNot {
 impl PyNot {
     #[new]
     fn new(py: Python<'_>, trigger: Py<PyAny>) -> PyResult<(Self, PyTrigger)> {
-        let nat = extract_trigger(trigger.as_ref(py))?;
+        let nat = extract_trigger(trigger.bind(py))?;
         let inner = NativeNot::new(nat).map_err(PyValueError::new_err)?;
         Ok((
             Self {
@@ -849,7 +845,7 @@ pub struct PyUnavailable {
 impl PyUnavailable {
     #[new]
     fn new(py: Python<'_>, trigger: Py<PyAny>) -> PyResult<(Self, PyTrigger)> {
-        let nat = extract_trigger(trigger.as_ref(py))?;
+        let nat = extract_trigger(trigger.bind(py))?;
         let inner = NativeUnavailable::new(nat).map_err(PyValueError::new_err)?;
         Ok((
             Self {
@@ -870,7 +866,6 @@ macro_rules! def_threshold_py {
     ($(#[doc = $doc:tt])* $pyname:ident, $cls_str:literal) => {
         $(#[doc = $doc])*
         #[pyclass(name = $cls_str, extends = PyTrigger)]
-        #[derive(Clone)]
         pub struct $pyname {
             pub(crate) inner: NativeThresholdTrigger,
         }
@@ -961,7 +956,6 @@ def_threshold_py!(
 ///
 /// Create the trigger. negate inverts the test.
 #[pyclass(name = "InEclipse", extends = PyTrigger)]
-#[derive(Clone)]
 pub struct PyInEclipse {
     pub(crate) inner: NativeInEclipse,
 }
@@ -1003,7 +997,6 @@ impl PyInEclipse {
 /// Create the trigger from trigger, a condition trigger, and duration in seconds (finite and
 /// positive).
 #[pyclass(name = "HoldFor", extends = PyTrigger)]
-#[derive(Clone)]
 pub struct PyHoldFor {
     pub(crate) inner: NativeHoldFor,
     trigger_py: Py<PyAny>,
@@ -1013,7 +1006,7 @@ pub struct PyHoldFor {
 impl PyHoldFor {
     #[new]
     fn new(py: Python<'_>, trigger: Py<PyAny>, duration: f64) -> PyResult<(Self, PyTrigger)> {
-        let native_tr = extract_trigger(trigger.as_ref(py))?;
+        let native_tr = extract_trigger(trigger.bind(py))?;
         let inner = NativeHoldFor::new(native_tr, duration).map_err(PyValueError::new_err)?;
         Ok((
             Self {
@@ -1039,7 +1032,6 @@ impl PyHoldFor {
 ///
 /// Create the trigger with time_s in elapsed seconds (finite and nonnegative).
 #[pyclass(name = "MissionTimeAfter", extends = PyTrigger)]
-#[derive(Clone)]
 pub struct PyMissionTimeAfter {
     pub(crate) inner: NativeMissionTimeAfter,
 }
@@ -1065,7 +1057,6 @@ impl PyMissionTimeAfter {
 /// tangent plane of the station is at least min_el_deg degrees; negate inverts the test. alt is the
 /// former name of alt_km and emits a DeprecationWarning.
 #[pyclass(name = "GroundStationElevationAbove", extends = PyTrigger)]
-#[derive(Clone)]
 pub struct PyGroundStationElevationAbove {
     pub(crate) inner: NativeGroundStationElevationAbove,
 }
@@ -1133,7 +1124,6 @@ impl PyGroundStationElevationAbove {
 /// Create the trigger with boresight, a nonzero 3-vector in body axes, and max_deg in degrees from
 /// 0 to 180.
 #[pyclass(name = "SunAngleBelow", extends = PyTrigger)]
-#[derive(Clone)]
 pub struct PySunAngleBelow {
     pub(crate) inner: NativeSunAngleBelow,
 }
@@ -1147,8 +1137,8 @@ impl PySunAngleBelow {
     }
 
     #[getter]
-    fn boresight<'py>(&self, py: Python<'py>) -> &'py PyTuple {
-        PyTuple::new(py, self.inner.boresight)
+    fn boresight(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(PyTuple::new(py, self.inner.boresight)?.into_any().unbind())
     }
 
     #[getter]
@@ -1163,7 +1153,6 @@ impl PySunAngleBelow {
 /// Create the trigger with boresight, a nonzero 3-vector in body axes, and min_deg in degrees from
 /// 0 to 180.
 #[pyclass(name = "SunAngleAbove", extends = PyTrigger)]
-#[derive(Clone)]
 pub struct PySunAngleAbove {
     pub(crate) inner: NativeSunAngleAbove,
 }
@@ -1177,8 +1166,8 @@ impl PySunAngleAbove {
     }
 
     #[getter]
-    fn boresight<'py>(&self, py: Python<'py>) -> &'py PyTuple {
-        PyTuple::new(py, self.inner.boresight)
+    fn boresight(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(PyTuple::new(py, self.inner.boresight)?.into_any().unbind())
     }
 
     #[getter]
@@ -1192,7 +1181,6 @@ impl PySunAngleAbove {
 ///
 /// Create the trigger with alt_m in m (finite and nonnegative).
 #[pyclass(name = "AltitudeBelow", extends = PyTrigger)]
-#[derive(Clone)]
 pub struct PyAltitudeBelow {
     pub(crate) inner: NativeThresholdTrigger,
 }
@@ -1217,7 +1205,6 @@ impl PyAltitudeBelow {
 ///
 /// Create the trigger with alt_m in m (finite and nonnegative).
 #[pyclass(name = "AltitudeAbove", extends = PyTrigger)]
-#[derive(Clone)]
 pub struct PyAltitudeAbove {
     pub(crate) inner: NativeThresholdTrigger,
 }
@@ -1242,7 +1229,6 @@ impl PyAltitudeAbove {
 ///
 /// Create the trigger with fraction as a ratio (finite and nonnegative).
 #[pyclass(name = "WheelSaturationBelow", extends = PyTrigger)]
-#[derive(Clone)]
 pub struct PyWheelSaturationBelow {
     pub(crate) inner: NativeThresholdTrigger,
 }
@@ -1267,7 +1253,6 @@ impl PyWheelSaturationBelow {
 ///
 /// Create the trigger with fraction as a ratio (finite and nonnegative).
 #[pyclass(name = "WheelSaturationAbove", extends = PyTrigger)]
-#[derive(Clone)]
 pub struct PyWheelSaturationAbove {
     pub(crate) inner: NativeThresholdTrigger,
 }
@@ -1292,7 +1277,6 @@ impl PyWheelSaturationAbove {
 ///
 /// Create the trigger with threshold in rad/s (finite and nonnegative).
 #[pyclass(name = "RateErrorBelow", extends = PyTrigger)]
-#[derive(Clone)]
 pub struct PyRateErrorBelow {
     pub(crate) inner: NativeThresholdTrigger,
 }
@@ -1317,7 +1301,6 @@ impl PyRateErrorBelow {
 ///
 /// Create the trigger with threshold in rad/s (finite and nonnegative).
 #[pyclass(name = "RateErrorAbove", extends = PyTrigger)]
-#[derive(Clone)]
 pub struct PyRateErrorAbove {
     pub(crate) inner: NativeThresholdTrigger,
 }
@@ -1342,7 +1325,6 @@ impl PyRateErrorAbove {
 ///
 /// Create the trigger. negate inverts the test.
 #[pyclass(name = "EstimatorValid", extends = PyTrigger)]
-#[derive(Clone)]
 pub struct PyEstimatorValid {
     pub(crate) inner: NativeEstimatorValid,
 }
@@ -1383,7 +1365,6 @@ impl PyEstimatorValid {
 ///
 /// Create the trigger. negate inverts the test.
 #[pyclass(name = "EstimatorFailed", extends = PyTrigger)]
-#[derive(Clone)]
 pub struct PyEstimatorFailed {
     pub(crate) inner: NativeEstimatorFailed,
 }
@@ -1426,11 +1407,10 @@ impl PyEstimatorFailed {
 /// the mode is left for auto_target after duration. bindings maps adcs to an ADCS mode name, a Goal
 /// or a pair of both, and sensors and actuators to hardware masks.
 #[pyclass(name = "Mode")]
-#[derive(Clone)]
 pub struct PyMode {
     pub(crate) inner: NativeMode,
     submodes_py: Vec<Py<PyMode>>,
-    bindings_py: PyObject,
+    bindings_py: Py<PyAny>,
 }
 
 #[pymethods]
@@ -1447,15 +1427,17 @@ impl PyMode {
         bindings: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
         let mission = py.import("GenADCS.backends.shared.mission")?;
-        let bindings = bindings.unwrap_or_else(|| PyDict::new(py).into_py(py));
-        let d = mission
-            .call_method1("freeze_mapping", (bindings,))?
-            .downcast::<PyDict>()?;
+        let bindings = match bindings {
+            Some(bindings) => bindings,
+            None => PyDict::new(py).into_py_any(py)?,
+        };
+        let frozen = mission.call_method1("freeze_mapping", (bindings,))?;
+        let d = frozen.cast::<PyDict>()?;
         let mut native_bindings = ModeBindings::default();
         if let Some(adcs_val) = d.get_item("adcs")? {
             if let Ok(s) = adcs_val.extract::<String>() {
                 native_bindings.adcs = Some(ADCSBinding::ModeName(s));
-            } else if let Ok(tup) = adcs_val.downcast::<PyTuple>() {
+            } else if let Ok(tup) = adcs_val.cast::<PyTuple>() {
                 if tup.len() != 2 {
                     return Err(PyValueError::new_err(
                         "adcs tuple binding must be (mode_name, Goal)",
@@ -1471,10 +1453,10 @@ impl PyMode {
             }
         }
         if let Some(s_val) = d.get_item("sensors")? {
-            native_bindings.sensors = parse_mask(s_val)?;
+            native_bindings.sensors = parse_mask(&s_val)?;
         }
         if let Some(a_val) = d.get_item("actuators")? {
-            native_bindings.actuators = parse_mask(a_val)?;
+            native_bindings.actuators = parse_mask(&a_val)?;
         }
         let native_subs: Vec<NativeMode> =
             submodes.iter().map(|m| m.borrow(py).inner.clone()).collect();
@@ -1490,13 +1472,13 @@ impl PyMode {
         Ok(Self {
             inner,
             submodes_py: submodes,
-            bindings_py: d.into_py(py),
+            bindings_py: d.into_py_any(py)?,
         })
     }
 
     #[getter]
-    fn submodes<'py>(&self, py: Python<'py>) -> &'py PyTuple {
-        PyTuple::new(py, &self.submodes_py)
+    fn submodes(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(PyTuple::new(py, &self.submodes_py)?.into_any().unbind())
     }
 
     #[getter]
@@ -1547,7 +1529,7 @@ impl PyTransition {
         trigger: Py<PyAny>,
         priority: i32,
     ) -> PyResult<Self> {
-        let t_ref = trigger.as_ref(py);
+        let t_ref = trigger.bind(py);
         let native_trig = extract_trigger(t_ref)?;
         let inner = NativeTransition::new(source, target, native_trig, priority)
             .map_err(PyValueError::new_err)?;
@@ -1584,7 +1566,6 @@ impl PyTransition {
 /// (at least one, with unique names) and transitions the rules between mode paths. timeline lists
 /// telecommands as (elapsed seconds, name) entries.
 #[pyclass(name = "StateMachine")]
-#[derive(Clone)]
 pub struct PyStateMachine {
     pub(crate) inner: NativeStateMachine,
     modes_py: Vec<Py<PyMode>>,
@@ -1607,7 +1588,7 @@ impl PyStateMachine {
             modes.iter().map(|m| m.borrow(py).inner.clone()).collect();
         let mut native_trans = Vec::with_capacity(transitions.len());
         for t in &transitions {
-            let tr = t.as_ref(py).extract::<PyRef<PyTransition>>()?;
+            let tr = t.bind(py).extract::<PyRef<PyTransition>>()?;
             native_trans.push(tr.inner.clone());
         }
         let (timeline_py, native_tl) = parse_timeline(py, timeline)?;
@@ -1627,13 +1608,13 @@ impl PyStateMachine {
     }
 
     #[getter]
-    fn modes<'py>(&self, py: Python<'py>) -> &'py PyTuple {
-        PyTuple::new(py, &self.modes_py)
+    fn modes(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(PyTuple::new(py, &self.modes_py)?.into_any().unbind())
     }
 
     #[getter]
-    fn transitions<'py>(&self, py: Python<'py>) -> &'py PyTuple {
-        PyTuple::new(py, &self.transitions_py)
+    fn transitions(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(PyTuple::new(py, &self.transitions_py)?.into_any().unbind())
     }
 
     #[getter]
@@ -1665,7 +1646,7 @@ impl PyStateMachine {
         let res = mod_puml
             .getattr("export_state_machine_puml")?
             .call1((slf, path, title))?;
-        Ok(res.into_py(py))
+        Ok(res.into_py_any(py)?)
     }
 }
 
@@ -1684,9 +1665,9 @@ pub struct PyOBCSubsystem {
     timeline_py: Py<PyAny>,
 }
 
-fn hold_ticks(value: &PyAny) -> PyResult<usize> {
+fn hold_ticks(value: &Bound<'_, PyAny>) -> PyResult<usize> {
     const ERROR: &str = "estimator_hold_ticks must be a nonnegative 32-bit integer";
-    if value.is_instance_of::<PyBool>() || !value.is_instance_of::<PyLong>() {
+    if value.is_instance_of::<PyBool>() || !value.is_instance_of::<PyInt>() {
         return Err(PyValueError::new_err(ERROR));
     }
     value
@@ -1704,10 +1685,10 @@ impl PyOBCSubsystem {
         py: Python<'_>,
         state_machine: Option<Py<PyAny>>,
         fdir: Option<Py<PyAny>>,
-        N: Option<&PyAny>,
+        N: Option<&Bound<'_, PyAny>>,
         timeline: Option<Py<PyAny>>,
         estimator_failure: &str,
-        #[pyo3(from_py_with = "hold_ticks")] estimator_hold_ticks: usize,
+        #[pyo3(from_py_with = hold_ticks)] estimator_hold_ticks: usize,
     ) -> PyResult<Self> {
         let n_val: usize = match N {
             None => 1,
@@ -1830,11 +1811,11 @@ impl PyOBCSubsystem {
         let res = mod_puml
             .getattr("export_state_machine_puml")?
             .call1((sm.clone_ref(py), path, title))?;
-        Ok(res.into_py(py))
+        Ok(res.into_py_any(py)?)
     }
 }
 
-pub fn register(module: &PyModule) -> PyResult<()> {
+pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyFDIRMonitor>()?;
     module.add_class::<PyAngularRateMonitor>()?;
     module.add_class::<PyWheelSaturationMonitor>()?;

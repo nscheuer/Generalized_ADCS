@@ -5,6 +5,7 @@ use crate::runtime_codes::{
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::IntoPyObjectExt;
 use pyo3::pyclass_init::PyClassInitializer;
 
 use super::attitude_mekf::{self, AttitudeMEKF, SensorConfig};
@@ -15,7 +16,7 @@ use super::direction_correction;
 use super::handoff::EstimateHandoff;
 use super::handoff_py;
 
-fn vector<const N: usize>(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<[f64; N]> {
+fn vector<const N: usize>(py: Python<'_>, value: &Bound<'_, PyAny>, label: &str) -> PyResult<[f64; N]> {
     let arr = py
         .import("numpy")?
         .call_method1("asarray", (value, "float64"))?;
@@ -32,7 +33,7 @@ fn vector<const N: usize>(py: Python<'_>, value: &PyAny, label: &str) -> PyResul
 }
 fn matrix<const R: usize, const C: usize>(
     py: Python<'_>,
-    value: &PyAny,
+    value: &Bound<'_, PyAny>,
     label: &str,
 ) -> PyResult<[[f64; C]; R]> {
     let arr = py
@@ -51,7 +52,7 @@ fn matrix<const R: usize, const C: usize>(
 /// field, the vector to the Sun and the vector to the Earth centre. A fourth
 /// row, the illumination that `attitude_references` of the Python backend
 /// appends, is accepted and not read, as in the Python kernels.
-pub(crate) fn reference_rows(py: Python<'_>, value: &PyAny) -> PyResult<[[f64; 3]; 3]> {
+pub(crate) fn reference_rows(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<[[f64; 3]; 3]> {
     let arr = py
         .import("numpy")?
         .call_method1("asarray", (value, "float64"))?;
@@ -64,20 +65,20 @@ pub(crate) fn reference_rows(py: Python<'_>, value: &PyAny) -> PyResult<[[f64; 3
     let rows: Vec<Vec<f64>> = arr.call_method0("tolist")?.extract()?;
     Ok(std::array::from_fn(|i| std::array::from_fn(|j| rows[i][j])))
 }
-fn out(py: Python<'_>, value: impl IntoPy<PyObject>) -> PyResult<PyObject> {
+fn out<'py>(py: Python<'py>, value: impl IntoPyObject<'py, Target = PyAny>) -> PyResult<Py<PyAny>> {
     Ok(py
         .import("numpy")?
         .call_method1("asarray", (value,))?
         .into())
 }
-fn tuple3(py: Python<'_>, q: [f64; 4], w: [f64; 3], p: Mat6) -> PyResult<PyObject> {
+fn tuple3(py: Python<'_>, q: [f64; 4], w: [f64; 3], p: Mat6) -> PyResult<Py<PyAny>> {
     let a = out(py, q.to_vec())?;
     let b = out(py, w.to_vec())?;
     let c = out(py, p.to_vec())?;
-    Ok(pyo3::types::PyTuple::new(py, [a, b, c]).into())
+    Ok(pyo3::types::PyTuple::new(py, [a, b, c])?.into_any().unbind())
 }
 
-fn rows(py: Python<'_>, value: &PyAny) -> PyResult<Vec<Vec<f64>>> {
+fn rows(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Vec<Vec<f64>>> {
     py.import("numpy")?
         .call_method1("asarray", (value, "float64"))?
         .call_method0("tolist")?
@@ -85,23 +86,23 @@ fn rows(py: Python<'_>, value: &PyAny) -> PyResult<Vec<Vec<f64>>> {
 }
 pub(crate) fn parse_sensor_config(
     py: Python<'_>,
-    value: &PyAny,
-    references: Option<&PyAny>,
+    value: &Bound<'_, PyAny>,
+    references: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<SensorConfig> {
     let item = |index| value.get_item(index);
     let code: Vec<i64> = item(0)?.call_method0("tolist")?.extract()?;
     let n_sensors = code.len();
-    let orientation = rows(py, item(1)?)?;
-    let misalignment = rows(py, item(2)?)?;
-    let bias = rows(py, item(3)?)?;
+    let orientation = rows(py, &item(1)?)?;
+    let misalignment = rows(py, &item(2)?)?;
+    let bias = rows(py, &item(3)?)?;
     let cholesky = py
         .import("numpy")?
         .call_method1("asarray", (item(4)?, "float64"))?
         .call_method0("tolist")?
         .extract::<Vec<Vec<Vec<f64>>>>()?;
-    let normal_rows = rows(py, item(5)?)?;
-    let fov_rows = rows(py, item(6)?)?;
-    let scalar_rows = rows(py, item(7)?)?;
+    let normal_rows = rows(py, &item(5)?)?;
+    let fov_rows = rows(py, &item(6)?)?;
+    let scalar_rows = rows(py, &item(7)?)?;
     let enabled: Vec<bool> = item(8)?.call_method0("tolist")?.extract()?;
     let offsets: Vec<usize> = item(9)?.call_method0("tolist")?.extract()?;
     let count = code.len();
@@ -247,8 +248,8 @@ impl PyAttitudeMEKF {
     fn export_estimate(
         slf: PyRef<'_, Self>,
         py: Python<'_>,
-        sensors: Option<&PyAny>,
-    ) -> PyResult<PyObject> {
+        sensors: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
         let _ = sensors;
         handoff_py::estimate_to_py(py, slf.as_ref().inner.export_estimate())
     }
@@ -259,31 +260,31 @@ impl PyAttitudeMEKF {
     fn import_estimate(
         slf: PyRef<'_, Self>,
         py: Python<'_>,
-        estimate: &PyAny,
-        sensors: Option<&PyAny>,
-    ) -> PyResult<PyObject> {
+        estimate: &Bound<'_, PyAny>,
+        sensors: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
         let estimate = handoff_py::estimate_from_py(py, estimate)?;
         let _ = sensors;
         let mut base = slf.as_ref().inner.clone();
         let report = base.import_estimate(&estimate).map_err(PyValueError::new_err)?;
         let init = PyClassInitializer::from(PyAttitudeEstimator { inner: base.clone() })
             .add_subclass(Self { _inner: AttitudeMEKF::new(base) });
-        handoff_py::handoff_result(py, Py::new(py, init)?.into_py(py), report)
+        handoff_py::handoff_result(py, Py::new(py, init)?.into_py_any(py)?, report)
     }
 
     #[new]
     #[pyo3(signature=(quaternion,rate,covariance,acceleration_psd,record=None, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None, saturation_policy="discard", saturation_inflation=None))]
     fn new(
         py: Python<'_>,
-        quaternion: &PyAny,
-        rate: &PyAny,
-        covariance: &PyAny,
-        acceleration_psd: &PyAny,
-        record: Option<&PyAny>,
+        quaternion: &Bound<'_, PyAny>,
+        rate: &Bound<'_, PyAny>,
+        covariance: &Bound<'_, PyAny>,
+        acceleration_psd: &Bound<'_, PyAny>,
+        record: Option<&Bound<'_, PyAny>>,
         propagation: &str,
-        inertia: Option<&PyAny>,
-        disturbance_torques: Option<&PyAny>,
-        control_noise: Option<&PyAny>,
+        inertia: Option<&Bound<'_, PyAny>>,
+        disturbance_torques: Option<&Bound<'_, PyAny>>,
+        control_noise: Option<&Bound<'_, PyAny>>,
         saturation_policy: &str,
         saturation_inflation: Option<f64>,
     ) -> PyResult<(Self, PyAttitudeEstimator)> {
@@ -311,7 +312,7 @@ impl PyAttitudeMEKF {
         };
         let record = match record {
             Some(value) => value
-                .iter()?
+                .try_iter()?
                 .map(|name| name?.extract::<String>())
                 .collect::<PyResult<Vec<_>>>()?,
             None => Vec::new(),
@@ -335,12 +336,12 @@ impl PyAttitudeMEKF {
 #[pyfunction]
 fn predict(
     py: Python<'_>,
-    q: &PyAny,
-    w: &PyAny,
-    p: &PyAny,
-    acceleration_psd: &PyAny,
+    q: &Bound<'_, PyAny>,
+    w: &Bound<'_, PyAny>,
+    p: &Bound<'_, PyAny>,
+    acceleration_psd: &Bound<'_, PyAny>,
     dt: f64,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let state = attitude_mekf::predict(
         quaternion(py, q)?,
         vector(py, w, "rate")?,
@@ -358,13 +359,13 @@ fn predict(
 #[pyfunction]
 fn correct(
     py: Python<'_>,
-    q: &PyAny,
-    w: &PyAny,
-    p: &PyAny,
-    residual: &PyAny,
-    h: &PyAny,
-    covariance: &PyAny,
-) -> PyResult<PyObject> {
+    q: &Bound<'_, PyAny>,
+    w: &Bound<'_, PyAny>,
+    p: &Bound<'_, PyAny>,
+    residual: &Bound<'_, PyAny>,
+    h: &Bound<'_, PyAny>,
+    covariance: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let state = attitude_mekf::correct(
         quaternion(py, q)?,
         vector(py, w, "rate")?,
@@ -382,13 +383,13 @@ fn correct(
 #[pyfunction]
 fn correct_gyro(
     py: Python<'_>,
-    q: &PyAny,
-    w: &PyAny,
-    p: &PyAny,
-    measured_rate: &PyAny,
-    mounting: &PyAny,
-    covariance: &PyAny,
-) -> PyResult<PyObject> {
+    q: &Bound<'_, PyAny>,
+    w: &Bound<'_, PyAny>,
+    p: &Bound<'_, PyAny>,
+    measured_rate: &Bound<'_, PyAny>,
+    mounting: &Bound<'_, PyAny>,
+    covariance: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let state = attitude_mekf::correct_gyro(
         quaternion(py, q)?,
         vector(py, w, "rate")?,
@@ -407,13 +408,13 @@ fn correct_gyro(
 #[pyfunction]
 fn correct_star_tracker(
     py: Python<'_>,
-    q: &PyAny,
-    w: &PyAny,
-    p: &PyAny,
-    measured_quaternion: &PyAny,
-    mounting_quaternion: &PyAny,
-    covariance: &PyAny,
-) -> PyResult<PyObject> {
+    q: &Bound<'_, PyAny>,
+    w: &Bound<'_, PyAny>,
+    p: &Bound<'_, PyAny>,
+    measured_quaternion: &Bound<'_, PyAny>,
+    mounting_quaternion: &Bound<'_, PyAny>,
+    covariance: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let state = attitude_mekf::correct_star_tracker(
         quaternion(py, q)?,
         vector(py, w, "rate")?,
@@ -436,15 +437,15 @@ fn correct_star_tracker(
 #[pyo3(signature=(q, w, p, acceleration_psd, dt, readings, sensor_config, references=None))]
 fn step(
     py: Python<'_>,
-    q: &PyAny,
-    w: &PyAny,
-    p: &PyAny,
-    acceleration_psd: &PyAny,
+    q: &Bound<'_, PyAny>,
+    w: &Bound<'_, PyAny>,
+    p: &Bound<'_, PyAny>,
+    acceleration_psd: &Bound<'_, PyAny>,
     dt: f64,
-    readings: &PyAny,
-    sensor_config: &PyAny,
-    references: Option<&PyAny>,
-) -> PyResult<PyObject> {
+    readings: &Bound<'_, PyAny>,
+    sensor_config: &Bound<'_, PyAny>,
+    references: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Py<PyAny>> {
     let reading: Vec<f64> = py
         .import("numpy")?
         .call_method1("asarray", (readings, "float64"))?
@@ -472,12 +473,12 @@ fn step(
 #[pyo3(signature=(sensor_config, references, index, quaternion, clipped=true))]
 fn direction_prediction(
     py: Python<'_>,
-    sensor_config: &PyAny,
-    references: &PyAny,
+    sensor_config: &Bound<'_, PyAny>,
+    references: &Bound<'_, PyAny>,
     index: usize,
-    quaternion: &PyAny,
+    quaternion: &Bound<'_, PyAny>,
     clipped: bool,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let config = parse_sensor_config(py, sensor_config, Some(references))?;
     if index >= config.code.len() {
         return Err(PyValueError::new_err("sensor index is out of range"));
@@ -497,14 +498,14 @@ fn direction_prediction(
 #[pyfunction]
 fn direction_attitude_jacobian(
     py: Python<'_>,
-    sensor_config: &PyAny,
-    references: &PyAny,
+    sensor_config: &Bound<'_, PyAny>,
+    references: &Bound<'_, PyAny>,
     index: usize,
-    quaternion: &PyAny,
-    expected: &PyAny,
+    quaternion: &Bound<'_, PyAny>,
+    expected: &Bound<'_, PyAny>,
     clipped: bool,
     full: bool,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let config = parse_sensor_config(py, sensor_config, Some(references))?;
     if index >= config.code.len() {
         return Err(PyValueError::new_err("sensor index is out of range"));
@@ -542,11 +543,11 @@ fn direction_attitude_jacobian(
 #[pyfunction]
 fn direction_bias_jacobian(
     py: Python<'_>,
-    sensor_config: &PyAny,
-    references: &PyAny,
+    sensor_config: &Bound<'_, PyAny>,
+    references: &Bound<'_, PyAny>,
     index: usize,
-    expected: &PyAny,
-) -> PyResult<PyObject> {
+    expected: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let config = parse_sensor_config(py, sensor_config, Some(references))?;
     if index >= config.code.len() {
         return Err(PyValueError::new_err("sensor index is out of range"));
@@ -569,10 +570,10 @@ fn direction_bias_jacobian(
 #[pyfunction]
 fn mekf_tracker_residual(
     py: Python<'_>,
-    quaternion: &PyAny,
-    measured: &PyAny,
-    mounting_quaternion: &PyAny,
-) -> PyResult<PyObject> {
+    quaternion: &Bound<'_, PyAny>,
+    measured: &Bound<'_, PyAny>,
+    mounting_quaternion: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let mount: [f64; 4] = vector(py, mounting_quaternion, "mounting quaternion")?;
     let residual = attitude_mekf::tracker_residual(
         vector(py, quaternion, "quaternion")?,
@@ -586,9 +587,9 @@ fn mekf_tracker_residual(
 #[pyfunction]
 fn mekf_tracker_jacobian(
     py: Python<'_>,
-    residual: &PyAny,
-    mounting_quaternion: &PyAny,
-) -> PyResult<PyObject> {
+    residual: &Bound<'_, PyAny>,
+    mounting_quaternion: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let mount: [f64; 4] = vector(py, mounting_quaternion, "mounting quaternion")?;
     let h = attitude_mekf::tracker_jacobian(
         vector(py, residual, "residual")?,
@@ -597,7 +598,7 @@ fn mekf_tracker_jacobian(
     out(py, h.to_vec())
 }
 
-pub fn register(module: &PyModule) -> PyResult<()> {
+pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyAttitudeEstimator>()?;
     module.add_class::<PyAttitudeMEKF>()?;
     module.add_function(wrap_pyfunction!(predict, module)?)?;

@@ -121,8 +121,8 @@ class NativeBuild(build_ext):
             # Developers can still use just the Python backend and rebuild
             # individual backends in place with the existing just recipes.
             return
-        if sys.implementation.name != "cpython" or sys.version_info >= (3, 13):
-            raise RuntimeError("GenADCS native builds require CPython 3.10 to 3.12")
+        if sys.implementation.name != "cpython" or not (3, 15) <= sys.version_info < (3, 16):
+            raise RuntimeError("GenADCS native builds require CPython 3.15")
         if not shutil.which("cargo"):
             raise RuntimeError("Install Rust and Cargo to build GenADCS from source")
         env = os.environ.copy()

@@ -20,13 +20,13 @@ impl PyOrbitEKF {
     #[pyo3(signature=(position, velocity, covariance, process_noise, *, gravity_degree=2, measurement_noise_frame="sensor", record=None))]
     fn new(
         py: Python<'_>,
-        position: &PyAny,
-        velocity: &PyAny,
-        covariance: &PyAny,
-        process_noise: &PyAny,
+        position: &Bound<'_, PyAny>,
+        velocity: &Bound<'_, PyAny>,
+        covariance: &Bound<'_, PyAny>,
+        process_noise: &Bound<'_, PyAny>,
         gravity_degree: i32,
         measurement_noise_frame: &str,
-        record: Option<&PyAny>,
+        record: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<(Self, PyOrbitEstimator)> {
         let inner = orbit_ekf(
             vector(py, position, "position")?,
@@ -42,6 +42,6 @@ impl PyOrbitEKF {
     }
 }
 
-pub fn register(module: &PyModule) -> PyResult<()> {
+pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyOrbitEKF>()
 }

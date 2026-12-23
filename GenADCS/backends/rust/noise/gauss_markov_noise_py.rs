@@ -39,7 +39,7 @@ impl PyGaussMarkovNoise {
 
     /// Parameter object only: raises ``NotImplementedError`` like Python.
     #[pyo3(signature=(value, dt, rng=None))]
-    fn apply(&self, value: &PyAny, dt: f64, rng: Option<&PyAny>) -> PyResult<PyObject> {
+    fn apply(&self, value: &Bound<'_, PyAny>, dt: f64, rng: Option<&Bound<'_, PyAny>>) -> PyResult<Py<PyAny>> {
         let _ = (value, dt, rng);
         Err(no_standalone_sampling("GaussMarkovNoise"))
     }

@@ -9,15 +9,15 @@ path = "lib.rs"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-pyo3 = { version = "0.20" }
-nalgebra = "0.32"
-numpy = { version = "0.20", features = ["nalgebra"] }
+pyo3 = { version = "0.30" }
+nalgebra = "0.35"
+numpy = { version = "0.30", features = ["nalgebra"] }
 
 [features]
 python-extension = ["pyo3/extension-module"]
 
 [dev-dependencies]
-pyo3 = { version = "0.20", features = ["auto-initialize"] }
+pyo3 = { version = "0.30", features = ["auto-initialize"] }
 
 [lints]
 workspace = true

@@ -1,7 +1,7 @@
 Installation
 ============
 
-For releases with native wheels, use a CPython 3.12 virtual environment.
+For releases with native wheels, use a CPython 3.15 virtual environment.
 
 .. code-block:: bash
 
@@ -10,14 +10,14 @@ For releases with native wheels, use a CPython 3.12 virtual environment.
 The wheel includes all three backends. The initial targets are Linux x86-64
 (glibc 2.28+), Windows x86-64 and Apple Silicon on macOS 14+. To require a
 prebuilt wheel, add ``--only-binary=GenADCS``. If pip selects the source
-archive it needs a C++17 compiler, Rust 1.89+ with Cargo and CPython 3.10–3.12.
+archive it needs a C++17 compiler, Rust 1.85+ with Cargo and CPython 3.15.
 
 Editable checkout
 -----------------
 
 These steps install the Python backend from a checkout without compiling C++ or Rust.
-Python 3.10 or newer is required. See :doc:`../local_build` to compile the
-C++ and Rust backends; the Rust backend needs Python 3.10 to 3.12.
+Python 3.15 is required. See :doc:`../local_build` to compile the
+C++ and Rust backends.
 
 .. tab-set::
 
@@ -36,7 +36,7 @@ C++ and Rust backends; the Rust backend needs Python 3.10 to 3.12.
    .. tab-item:: Windows
       :sync: windows
 
-      Run these commands in PowerShell with Python 3.10 or newer installed.
+      Run these commands in PowerShell with Python 3.15 installed.
 
       .. code-block:: powershell
 
@@ -50,7 +50,7 @@ C++ and Rust backends; the Rust backend needs Python 3.10 to 3.12.
    .. tab-item:: macOS
       :sync: macos
 
-      Use a Python 3.10+ installation rather than the system Python.
+      Use a Python 3.15 installation rather than the system Python.
 
       .. code-block:: bash
 

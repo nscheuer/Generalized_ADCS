@@ -5,7 +5,7 @@ use satellite::Satellite as NativeSatellite;
 mod satellite_py;
 use satellite_py::PySatellite;
 #[pymodule]
-fn _satellite(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
+fn _satellite(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PySatellite>()?;
     Ok(())
 }

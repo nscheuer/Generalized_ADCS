@@ -41,7 +41,7 @@ mod tests;
 mod wmm_tests;
 
 #[pymodule]
-fn _magnetic_field_model(py: Python<'_>, m: &PyModule) -> PyResult<()> {
+fn _magnetic_field_model(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(magnetic_field_inertial_tesla, m)?)?;
     m.add_function(wrap_pyfunction!(read_shc, m)?)?;
     m.add_function(wrap_pyfunction!(_schmidt_table, m)?)?;

@@ -19,9 +19,9 @@ use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 
 fn extract_augmented_runtime_state(
     py: Python<'_>,
-    e: &PyAny,
-    sensors: &PyAny,
-    inertia_py: &PyAny,
+    e: &Bound<'_, PyAny>,
+    sensors: &Bound<'_, PyAny>,
+    inertia_py: &Bound<'_, PyAny>,
 ) -> PyResult<super::augmented_attitude_mekf::AugmentedRuntimeState> {
     let q = array::<4>(py, e, "quaternion")?;
     let w = array::<3>(py, e, "rate")?;
@@ -74,7 +74,7 @@ fn extract_augmented_runtime_state(
     })
 }
 
-pub(super) fn saturation_for(estimator: Option<&PyAny>) -> PyResult<SaturationSettings> {
+pub(super) fn saturation_for(estimator: Option<&Bound<'_, PyAny>>) -> PyResult<SaturationSettings> {
     let Some(e) = estimator.filter(|e| !e.is_none()) else {
         return Ok(SaturationSettings::default());
     };
@@ -89,7 +89,7 @@ pub(super) fn saturation_for(estimator: Option<&PyAny>) -> PyResult<SaturationSe
 }
 
 /// Read the propagation options from an estimator object.
-fn extract_propagation_options(py: Python<'_>, e: &PyAny) -> PyResult<PropagationOptions> {
+fn extract_propagation_options(py: Python<'_>, e: &Bound<'_, PyAny>) -> PyResult<PropagationOptions> {
     let propagation: String = e.getattr("propagation")?.extract()?;
     let inertia_value = e.getattr("inertia")?;
     let inertia = if inertia_value.is_none() {
@@ -129,7 +129,7 @@ fn build_process_model(
     r: &Runtime,
     options: &PropagationOptions,
     wheel_impulse: bool,
-    adcs: Option<&PyAny>,
+    adcs: Option<&Bound<'_, PyAny>>,
     model: Option<&ModelSatellite>,
 ) -> PyResult<ProcessModel> {
     let noise = match &options.control_noise {
@@ -139,7 +139,7 @@ fn build_process_model(
             match adcs.filter(|a| !a.is_none()) {
                 Some(adcs) => {
                     for name in ["reaction_wheels", "magnetorquers"] {
-                        for actuator in adcs.getattr(name)?.iter()? {
+                        for actuator in adcs.getattr(name)?.try_iter()? {
                             noise.push(actuator?.getattr("noise")?.extract::<f64>()?);
                         }
                     }
@@ -189,16 +189,16 @@ fn build_process_model(
 }
 
 /// Return a filter's options and whether to use measured wheel impulse.
-fn filter_options(py: Python<'_>, e: &PyAny) -> PyResult<Option<(PropagationOptions, bool)>> {
-    match e.get_type().name()? {
+fn filter_options(py: Python<'_>, e: &Bound<'_, PyAny>) -> PyResult<Option<(PropagationOptions, bool)>> {
+    match e.get_type().name()?.extract::<String>()?.as_str() {
         "AttitudeMEKF" | "AttitudeEKF" | "AttitudeSequentialUKF" | "AttitudeBatchedUKF"
         | "AttitudeSequentialSRUKF" => Ok(Some((extract_propagation_options(py, e)?, false))),
         "AugmentedAttitudeMEKF" | "AugmentedAttitudeUKF" | "AugmentedAttitudeSRUKF" => {
             let mut options = extract_propagation_options(py, e)?;
-            let dipole = e.getattr("estimate_residual_dipole")?.is_true()?;
+            let dipole = e.getattr("estimate_residual_dipole")?.is_truthy()?;
             let impulse = dipole
-                || e.getattr("estimate_inertia")?.is_true()?
-                || e.getattr("estimate_external_torque")?.is_true()?;
+                || e.getattr("estimate_inertia")?.is_truthy()?
+                || e.getattr("estimate_external_torque")?.is_truthy()?;
             if dipole && options.flags() & RESIDUAL_DIPOLE == 0 {
                 options.disturbance_torques.push("residual_dipole".into());
             }
@@ -213,9 +213,9 @@ fn filter_options(py: Python<'_>, e: &PyAny) -> PyResult<Option<(PropagationOpti
 /// constant rate.
 pub(super) fn process_model_for(
     py: Python<'_>,
-    e: &PyAny,
+    e: &Bound<'_, PyAny>,
     r: &Runtime,
-    adcs: Option<&PyAny>,
+    adcs: Option<&Bound<'_, PyAny>>,
     model: Option<&ModelSatellite>,
 ) -> PyResult<Option<ProcessModel>> {
     match filter_options(py, e)? {
@@ -229,8 +229,8 @@ pub(super) fn process_model_for(
 /// Load the ephemeris for estimator solar radiation pressure when needed.
 fn load_process_environment(
     r: &mut Runtime,
-    runtime_py: &PyAny,
-    environment: &PyAny,
+    runtime_py: &Bound<'_, PyAny>,
+    environment: &Bound<'_, PyAny>,
     options: &PropagationOptions,
 ) -> PyResult<()> {
     let flags = options.flags();
@@ -252,20 +252,20 @@ fn load_process_environment(
 /// The attitude estimator objects of a run: the subsystem's, then each ADCS
 /// mode's (an object once).
 pub(super) fn run_estimators<'py>(
-    estimator: Option<&'py PyAny>,
-    adcs: Option<&'py PyAny>,
-) -> PyResult<Vec<&'py PyAny>> {
-    let mut all: Vec<&PyAny> = Vec::new();
+    estimator: Option<&'py Bound<'py, PyAny>>,
+    adcs: Option<&'py Bound<'py, PyAny>>,
+) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    let mut all: Vec<Bound<'_, PyAny>> = Vec::new();
     if let Some(e) = estimator.filter(|e| !e.is_none()) {
-        all.push(e);
+        all.push(e.clone());
     }
     if let Some(adcs) = adcs.filter(|a| !a.is_none()) {
         if adcs.hasattr("state_machine")? {
             let machine = adcs.getattr("state_machine")?;
             if !machine.is_none() {
-                for mode in machine.getattr("modes")?.iter()? {
+                for mode in machine.getattr("modes")?.try_iter()? {
                     let e = mode?.getattr("estimator")?;
-                    if !e.is_none() && !all.iter().any(|known| known.is(e)) {
+                    if !e.is_none() && !all.iter().any(|known| known.as_ptr() == e.as_ptr()) {
                         all.push(e);
                     }
                 }
@@ -277,7 +277,7 @@ pub(super) fn run_estimators<'py>(
 
 /// The plain record of each sensor. Python resolves classes and required
 /// fields once, so the readers below take every field as given.
-fn sensor_records<'py>(py: Python<'py>, sensors: &'py PyAny) -> PyResult<Vec<&'py PyAny>> {
+fn sensor_records<'py>(py: Python<'py>, sensors: &'py Bound<'py, PyAny>) -> PyResult<Vec<Bound<'py, PyAny>>> {
     py.import("GenADCS.backends.shared.sensor_records")?
         .getattr("lower_sensors")?
         .call1((sensors,))?
@@ -285,14 +285,14 @@ fn sensor_records<'py>(py: Python<'py>, sensors: &'py PyAny) -> PyResult<Vec<&'p
 }
 
 /// Copy one value per sensor output into the fixed-width storage.
-fn fill(target: &mut [f64; 6], source: &PyAny) -> PyResult<()> {
+fn fill(target: &mut [f64; 6], source: &Bound<'_, PyAny>) -> PyResult<()> {
     let values: Vec<f64> = source.extract()?;
     target[..values.len()].copy_from_slice(&values);
     Ok(())
 }
 
 /// Read one sensor record for the in-loop and post-hoc samplers.
-fn sensor_spec(record: &PyAny, kind: usize, offset: usize) -> PyResult<SensorSpec> {
+fn sensor_spec(record: &Bound<'_, PyAny>, kind: usize, offset: usize) -> PyResult<SensorSpec> {
     let mut c = SensorSpec {
         kind,
         offset,
@@ -318,13 +318,13 @@ fn sensor_spec(record: &PyAny, kind: usize, offset: usize) -> PyResult<SensorSpe
     // value, which is also what the estimator is told.
     if kind != SENSOR_AUTONOMOUS_STAR_TRACKER {
         let model = record.getattr("bias_model")?;
-        let (lower, upper): (&PyAny, &PyAny) = model.getattr("bounds")?.extract()?;
-        fill(&mut c.bias, record.getattr("bias")?)?;
-        fill(&mut c.bias_drift, model.getattr("drift_rate")?)?;
-        fill(&mut c.bias_std, model.getattr("std_bias")?)?;
-        fill(&mut c.bias_lower, lower)?;
-        fill(&mut c.bias_upper, upper)?;
-        fill(&mut c.bias_scale, model.getattr("scale_factor_error")?)?;
+        let (lower, upper): (Bound<'_, PyAny>, Bound<'_, PyAny>) = model.getattr("bounds")?.extract()?;
+        fill(&mut c.bias, &record.getattr("bias")?)?;
+        fill(&mut c.bias_drift, &model.getattr("drift_rate")?)?;
+        fill(&mut c.bias_std, &model.getattr("std_bias")?)?;
+        fill(&mut c.bias_lower, &lower)?;
+        fill(&mut c.bias_upper, &upper)?;
+        fill(&mut c.bias_scale, &model.getattr("scale_factor_error")?)?;
     }
     if kind != SENSOR_GNSS {
         c.ori = record.getattr("orientation")?.extract()?;
@@ -337,9 +337,9 @@ fn sensor_spec(record: &PyAny, kind: usize, offset: usize) -> PyResult<SensorSpe
         c.albedo = record.getattr("albedo")?.extract()?;
         c.earth_radius = record.getattr("earth_radius")?.extract()?;
     } else {
-        let rows: Vec<&PyAny> = record.getattr("noise_cholesky")?.extract()?;
+        let rows: Vec<Bound<'_, PyAny>> = record.getattr("noise_cholesky")?.extract()?;
         for (target, row) in c.chol.iter_mut().zip(rows) {
-            fill(target, row)?;
+            fill(target, &row)?;
         }
     }
     if [
@@ -365,7 +365,7 @@ fn sensor_spec(record: &PyAny, kind: usize, offset: usize) -> PyResult<SensorSpe
 }
 
 /// A star tracker's gates, or `None` when it uses none (the default).
-fn star_gate(py: Python<'_>, record: &PyAny, environment: &PyAny) -> PyResult<Option<StarGate>> {
+fn star_gate(py: Python<'_>, record: &Bound<'_, PyAny>, environment: &Bound<'_, PyAny>) -> PyResult<Option<StarGate>> {
     let min_stars: usize = record.getattr("min_stars")?.extract()?;
     let moon: f64 = record.getattr("moon_exclusion_half_angle")?.extract()?;
     if min_stars == 0 && moon == 0.0 {
@@ -381,7 +381,7 @@ fn star_gate(py: Python<'_>, record: &PyAny, environment: &PyAny) -> PyResult<Op
         } else {
             record.getattr("star_catalogue")?
         };
-        star_catalogue_native::star_catalogue_from_py(py, catalogue)?
+        star_catalogue_native::star_catalogue_from_py(py, &catalogue)?
             .directions()
             .to_vec()
     } else {
@@ -398,9 +398,9 @@ fn star_gate(py: Python<'_>, record: &PyAny, environment: &PyAny) -> PyResult<Op
 /// One entry per sensor: the gates of a star tracker, `None` for the others.
 fn star_gates(
     py: Python<'_>,
-    records: &[&PyAny],
+    records: &[Bound<'_, PyAny>],
     specs: &[SensorSpec],
-    environment: &PyAny,
+    environment: &Bound<'_, PyAny>,
 ) -> PyResult<Vec<Option<StarGate>>> {
     records
         .iter()
@@ -418,16 +418,26 @@ fn star_gates(
 /// The runtime state of an attitude estimator object. `sensors` are the ADCS
 /// sensors (sensor bias blocks and QUEST weights) and `inertia_py` the
 /// satellite inertia an augmented filter falls back on.
+
+/// Build the Python list-of-lists form of a 3x3 inertia matrix.
+fn inertia_list<'py>(py: Python<'py>, inertia: &[[f64; 3]; 3]) -> PyResult<Bound<'py, pyo3::types::PyList>> {
+    let rows: Vec<_> = inertia
+        .iter()
+        .map(|row| pyo3::types::PyList::new(py, row))
+        .collect::<PyResult<_>>()?;
+    pyo3::types::PyList::new(py, rows)
+}
+
 pub(super) fn estimate_state_from_py(
     py: Python<'_>,
-    e: &PyAny,
+    e: &Bound<'_, PyAny>,
     sensor_count: usize,
-    sensors: &PyAny,
-    inertia_py: &PyAny,
+    sensors: &Bound<'_, PyAny>,
+    inertia_py: &Bound<'_, PyAny>,
 ) -> PyResult<Option<EstimateState>> {
-    Ok(match e.get_type().name()? {
+    Ok(match e.get_type().name()?.extract::<String>()?.as_str() {
         "AttitudeQUEST" | "AttitudeTRIAD" => {
-            let name = e.get_type().name()?;
+            let name: String = e.get_type().name()?.extract()?;
             if name == "AttitudeQUEST" {
                 let weights = optional_f64_vec(py, e, "weights")?;
                 if let Some(ref w) = weights {
@@ -474,7 +484,7 @@ pub(super) fn estimate_state_from_py(
             ))
         }
         "AttitudeMEKF" => {
-            let p = array::<36>(py, e, "covariance")?;
+            let p = array::<36>(py, &e, "covariance")?;
             let a = array::<9>(py, e, "acceleration_psd")?;
             Some(EstimateState::Mekf(
                 super::base::AttitudeEstimator::new(
@@ -502,7 +512,7 @@ pub(super) fn estimate_state_from_py(
             ))
         }
         "AttitudeSequentialUKF" => {
-            let p = array::<36>(py, e, "covariance")?;
+            let p = array::<36>(py, &e, "covariance")?;
             let a = array::<9>(py, e, "acceleration_psd")?;
             let base = super::base::AttitudeEstimator::new(
                 array(py, e, "quaternion")?,
@@ -529,7 +539,7 @@ pub(super) fn estimate_state_from_py(
             ))
         }
         "AttitudeBatchedUKF" => {
-            let p = array::<36>(py, e, "covariance")?;
+            let p = array::<36>(py, &e, "covariance")?;
             let a = array::<9>(py, e, "acceleration_psd")?;
             let base = super::base::AttitudeEstimator::new(
                 array(py, e, "quaternion")?,
@@ -550,7 +560,7 @@ pub(super) fn estimate_state_from_py(
             ))
         }
         "AttitudeSequentialSRUKF" => {
-            let p = array::<36>(py, e, "covariance")?;
+            let p = array::<36>(py, &e, "covariance")?;
             let a = array::<9>(py, e, "acceleration_psd")?;
             let base = super::base::AttitudeEstimator::new(
                 array(py, e, "quaternion")?,
@@ -615,7 +625,7 @@ pub(super) fn estimate_state_from_py(
 /// have no magnetic torque. Installing it in Runtime would also evaluate
 /// the field at every integration stage, including between sensor ticks.
 fn sampling_magnetic_model(
-    runtime_py: &PyAny,
+    runtime_py: &Bound<'_, PyAny>,
     runtime: &Runtime,
     has_magnetometer: bool,
     need_aug_mag: bool,
@@ -648,7 +658,7 @@ fn sampling_magnetic_model(
 
 
 /// Sensor specs of a sensor list and the reading width of each sensor kind.
-fn sensor_specs(records: &[&PyAny]) -> PyResult<(Vec<SensorSpec>, [usize; 8])> {
+fn sensor_specs(records: &[Bound<'_, PyAny>]) -> PyResult<(Vec<SensorSpec>, [usize; 8])> {
     let mut counts = [0; 8];
     let mut specs = Vec::with_capacity(records.len());
     for record in records {
@@ -662,8 +672,8 @@ fn sensor_specs(records: &[&PyAny]) -> PyResult<(Vec<SensorSpec>, [usize; 8])> {
 /// Read a model satellite from its prepared hardware and its ADCS.
 pub(super) fn model_satellite(
     py: Python<'_>,
-    model_runtime: &PyAny,
-    model_adcs: &PyAny,
+    model_runtime: &Bound<'_, PyAny>,
+    model_adcs: &Bound<'_, PyAny>,
 ) -> PyResult<ModelSatellite> {
     let rows = |name: &str| -> PyResult<Vec<[f64; 3]>> {
         let values: Vec<Vec<f64>> = py
@@ -690,11 +700,11 @@ pub(super) fn model_satellite(
         return Err(PyValueError::new_err("inertia must be a 3x3 matrix"));
     }
     let mut wheel_max_torque = Vec::new();
-    for wheel in model_adcs.getattr("reaction_wheels")?.iter()? {
+    for wheel in model_adcs.getattr("reaction_wheels")?.try_iter()? {
         wheel_max_torque.push(wheel?.getattr("max_torque")?.extract::<f64>()?);
     }
     Ok(ModelSatellite {
-        specs: sensor_specs(&sensor_records(py, model_adcs.getattr("sensors")?)?)?.0,
+        specs: sensor_specs(&sensor_records(py, &model_adcs.getattr("sensors")?)?)?.0,
         inertia: [inertia[0], inertia[1], inertia[2]],
         wheel_axes: rows("wheel_axes")?,
         wheel_inertias: values("wheel_inertias")?,
@@ -725,16 +735,16 @@ pub(super) fn model_satellite(
 /// Returns the model and its ADCS; `None` when `e` assumes the plant.
 pub(super) fn estimator_model_for<'py>(
     py: Python<'py>,
-    e: &PyAny,
-    estimator_models: Option<&'py PyAny>,
-) -> PyResult<Option<(ModelSatellite, &'py PyAny)>> {
+    e: &Bound<'_, PyAny>,
+    estimator_models: Option<&'py Bound<'py, PyAny>>,
+) -> PyResult<Option<(ModelSatellite, Bound<'py, PyAny>)>> {
     let Some(entries) = estimator_models.filter(|m| !m.is_none()) else {
         return Ok(None);
     };
-    for entry in entries.iter()? {
-        let (owner, hardware, adcs): (&PyAny, &PyAny, &PyAny) = entry?.extract()?;
+    for entry in entries.try_iter()? {
+        let (owner, hardware, adcs): (Bound<'py, PyAny>, Bound<'py, PyAny>, Bound<'py, PyAny>) = entry?.extract()?;
         if owner.is(e) && !hardware.is_none() {
-            return Ok(Some((model_satellite(py, hardware, adcs)?, adcs)));
+            return Ok(Some((model_satellite(py, &hardware, &adcs)?, adcs)));
         }
     }
     Ok(None)
@@ -747,17 +757,17 @@ pub(super) fn estimator_model_for<'py>(
 pub(super) fn build_sampler_and_runtime(
     py: Python<'_>,
     epoch: f64,
-    runtime_py: &PyAny,
-    sensors: &PyAny,
-    environment: &PyAny,
+    runtime_py: &Bound<'_, PyAny>,
+    sensors: &Bound<'_, PyAny>,
+    environment: &Bound<'_, PyAny>,
     seed: u64,
-    estimator: Option<&PyAny>,
+    estimator: Option<&Bound<'_, PyAny>>,
     nees: bool,
     force_ephemeris: bool,
-    adcs: Option<&PyAny>,
-    model_runtime: Option<&PyAny>,
-    model_adcs: Option<&PyAny>,
-    estimator_models: Option<&PyAny>,
+    adcs: Option<&Bound<'_, PyAny>>,
+    model_runtime: Option<&Bound<'_, PyAny>>,
+    model_adcs: Option<&Bound<'_, PyAny>>,
+    estimator_models: Option<&Bound<'_, PyAny>>,
     ephemerides: &mut ephemeris_native::EphemerisCache,
 ) -> PyResult<(SimulationSampler, Runtime)> {
     let records = sensor_records(py, sensors)?;
@@ -788,18 +798,15 @@ pub(super) fn build_sampler_and_runtime(
                 py,
                 e,
                 specs.len(),
-                entry_adcs.getattr("sensors")?,
-                pyo3::types::PyList::new(
-                    py,
-                    model.inertia.iter().map(|row| pyo3::types::PyList::new(py, row)),
-                ),
+                &entry_adcs.getattr("sensors")?,
+                &inertia_list(py, &model.inertia)?.into_any(),
             )?,
             None => estimate_state_from_py(
                 py,
                 e,
                 specs.len(),
                 sensors,
-                runtime_py.getattr("inertia")?,
+                &runtime_py.getattr("inertia")?,
             )?,
         },
     };
@@ -827,7 +834,7 @@ pub(super) fn build_sampler_and_runtime(
     // needs its disturbance-torque models loaded now; the subsystem
     // estimator's own model starts the run.
     for e in run_estimators(estimator, adcs)? {
-        if let Some((options, _)) = filter_options(py, e)? {
+        if let Some((options, _)) = filter_options(py, &e)? {
             if options.propagation == Propagation::Dynamics {
                 // An estimator-only field must never activate plant magnetic torque.
                 need_aug_mag |= options.flags() & RESIDUAL_DIPOLE != 0;
@@ -838,7 +845,7 @@ pub(super) fn build_sampler_and_runtime(
     let process = match estimator.filter(|e| !e.is_none()) {
         Some(e) => match subsystem_model.as_ref() {
             Some((model, entry_adcs)) => {
-                process_model_for(py, e, &r, Some(*entry_adcs), Some(model))?
+                process_model_for(py, e, &r, Some(entry_adcs), Some(model))?
             }
             None => process_model_for(py, e, &r, adcs, None)?,
         },
@@ -847,7 +854,7 @@ pub(super) fn build_sampler_and_runtime(
     let mut sampler =
         SimulationSampler::with_process(specs, counts, estimate, process, epoch, seed, nees);
     sampler.report_first_skip = Some(Box::new(|sensor, time| {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             py.import("GenADCS.backends.shared.skipped_updates")?
                 .call_method1("warn_first_skip", (sensor, time))
                 .map(|_| ())
@@ -893,7 +900,7 @@ pub(super) fn build_sampler_and_runtime(
 pub(super) fn attach_orbit_estimator(
     py: Python<'_>,
     sampler: &mut SimulationSampler,
-    adcs: Option<&PyAny>,
+    adcs: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<()> {
     let Some(adcs) = adcs.filter(|a| !a.is_none()) else {
         return Ok(());
@@ -912,18 +919,18 @@ pub(super) fn attach_orbit_estimator(
     };
     let record: Vec<String> = e
         .getattr("record")?
-        .iter()?
+        .try_iter()?
         .map(|v| v?.extract::<String>())
         .collect::<PyResult<_>>()?;
     let frame: String = e.getattr("measurement_noise_frame")?.extract()?;
-    let estimator = match e.get_type().name()? {
+    let estimator = match e.get_type().name()?.extract::<String>()?.as_str() {
         "OrbitGNSS" => adcs_subsystem::estimator::orbit_estimator::orbit_gnss::orbit_gnss(&frame, record),
         "OrbitEKF" => {
-            let p = array::<36>(py, e, "covariance")?;
-            let q = array::<36>(py, e, "process_noise")?;
+            let p = array::<36>(py, &e, "covariance")?;
+            let q = array::<36>(py, &e, "process_noise")?;
             adcs_subsystem::estimator::orbit_estimator::orbit_ekf::orbit_ekf(
-                array(py, e, "position")?,
-                array(py, e, "velocity")?,
+                array(py, &e, "position")?,
+                array(py, &e, "velocity")?,
                 std::array::from_fn(|i| std::array::from_fn(|j| p[6 * i + j])),
                 std::array::from_fn(|i| std::array::from_fn(|j| q[6 * i + j])),
                 e.getattr("gravity_degree")?.extract()?,
@@ -941,7 +948,7 @@ pub(super) fn attach_orbit_estimator(
 
 /// Consume the completed histories once. Each sensor pair moves into NumPy,
 /// while the packed orbit and attitude histories are split into independent fields.
-pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: SimulationSampler) -> PyResult<PyObject> {
+pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: SimulationSampler) -> PyResult<Py<PyAny>> {
     let result = PyDict::new(py);
     let rows = sampler.recorded_rows;
     let sensors = sampler
@@ -1046,7 +1053,7 @@ pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: SimulationSampler) -> P
     }
     Ok(result.into())
 }
-fn array<const N: usize>(py: Python<'_>, s: &PyAny, name: &str) -> PyResult<[f64; N]> {
+fn array<const N: usize>(py: Python<'_>, s: &Bound<'_, PyAny>, name: &str) -> PyResult<[f64; N]> {
     let a: Vec<f64> = py
         .import("numpy")?
         .call_method1("asarray", (s.getattr(name)?,))?
@@ -1057,7 +1064,7 @@ fn array<const N: usize>(py: Python<'_>, s: &PyAny, name: &str) -> PyResult<[f64
         .map_err(|_| PyValueError::new_err(format!("{name} must contain {N} values")))
 }
 /// Read an optional variable-length float attribute (``None`` or a 1-D array).
-fn optional_f64_vec(py: Python<'_>, s: &PyAny, name: &str) -> PyResult<Option<Vec<f64>>> {
+fn optional_f64_vec(py: Python<'_>, s: &Bound<'_, PyAny>, name: &str) -> PyResult<Option<Vec<f64>>> {
     let attr = s.getattr(name)?;
     if attr.is_none() {
         return Ok(None);
@@ -1118,7 +1125,7 @@ struct SensorSet {
 
 impl SensorSet {
     /// Read every sensor, in order, and number its columns within its kind.
-    fn from_py(py: Python<'_>, sensors: &PyAny, environment: &PyAny) -> PyResult<Self> {
+    fn from_py(py: Python<'_>, sensors: &Bound<'_, PyAny>, environment: &Bound<'_, PyAny>) -> PyResult<Self> {
         let records = sensor_records(py, sensors)?;
         let (specs, counts) = sensor_specs(&records)?;
         let star_gates = star_gates(py, &records, &specs, environment)?;
@@ -1141,7 +1148,7 @@ impl SensorSet {
 }
 
 /// Load the ephemeris that Sun sensors and star trackers need.
-fn load_sun_ephemeris(r: &mut Runtime, runtime: &PyAny, environment: &PyAny) -> PyResult<()> {
+fn load_sun_ephemeris(r: &mut Runtime, runtime: &Bound<'_, PyAny>, environment: &Bound<'_, PyAny>) -> PyResult<()> {
     if environment.getattr("ephemeris")?.is_none() {
         return Err(PyValueError::new_err(
             "Sun and star tracker sensors require an ephemeris",
@@ -1738,7 +1745,7 @@ fn samples_to_pydict(
     py: Python<'_>,
     output: Vec<SampleRows>,
     estimator: Option<EstimatorRun>,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let result = PyDict::new(py);
     for (kind, (a, b)) in output.into_iter().enumerate() {
         result.set_item(format!("{}_clean", SENSOR_NAMES[kind]), a.into_pyarray(py))?;
@@ -1770,13 +1777,13 @@ pub fn sample_sensors(
     states: numpy::PyReadonlyArray2<'_, f64>,
     epoch: f64,
     interval: f64,
-    runtime: &PyAny,
-    sensors: &PyAny,
-    environment: &PyAny,
+    runtime: &Bound<'_, PyAny>,
+    sensors: &Bound<'_, PyAny>,
+    environment: &Bound<'_, PyAny>,
     seed: u64,
-    estimator: Option<&PyAny>,
+    estimator: Option<&Bound<'_, PyAny>>,
     nees: bool,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let (times, states) = read_trajectory(times, states, epoch, interval)?;
     let set = SensorSet::from_py(py, sensors, environment)?;
     // Keep post-hoc and in-loop sampling on the same estimator constructors.
@@ -1784,7 +1791,7 @@ pub fn sample_sensors(
         None => None,
         Some(e) => {
             let inertia = runtime.getattr("inertia")?;
-            estimate_state_from_py(py, e, set.specs.len(), sensors, inertia)?
+            estimate_state_from_py(py, e, set.specs.len(), sensors, &inertia)?
         }
     };
     let saturation = saturation_for(estimator)?;
@@ -1809,7 +1816,7 @@ pub fn sample_sensors(
         previous_time: None,
     };
     let (output, estimator) = py
-        .allow_threads(move || {
+        .detach(move || {
             let output = sampler.run(&times, &states)?;
             Ok((output, sampler.estimator))
         })

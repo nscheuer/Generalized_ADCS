@@ -11,11 +11,11 @@ use super::reference_attitude_propagator::set_reference;
 #[pyo3(signature=(y,jd,mode,runtime))]
 pub(crate) fn set_reference_attitude(
     py: Python<'_>,
-    y: &PyAny,
+    y: &Bound<'_, PyAny>,
     jd: f64,
     mode: i32,
-    runtime: &PyAny,
-) -> PyResult<PyObject> {
+    runtime: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let mut y = dynamics_py::numbers(py, y)?;
     let ephemeris_path: Option<String> = if mode == 2 {
         Some(runtime.getattr("ephemeris_path")?.extract()?)
@@ -32,5 +32,5 @@ pub(crate) fn set_reference_attitude(
         }
     }
     set_reference(&mut y, jd, mode, &runtime).map_err(pyo3::exceptions::PyValueError::new_err)?;
-    Ok(y.to_pyarray(py).into_py(py))
+    Ok(y.to_pyarray(py).into_any().unbind())
 }

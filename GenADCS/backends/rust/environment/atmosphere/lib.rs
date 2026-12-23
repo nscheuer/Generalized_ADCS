@@ -1,6 +1,7 @@
 #![allow(non_local_definitions)]
 use pyo3::exceptions::{PyNotImplementedError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::IntoPyObjectExt;
 
 #[allow(dead_code)]
 #[path = "../../helpers/earth_constants.rs"]
@@ -29,7 +30,7 @@ mod smad_tests;
 mod space_weather_tests;
 
 #[pymodule]
-fn _atmosphere(py: Python<'_>, m: &PyModule) -> PyResult<()> {
+fn _atmosphere(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(nrlmsise00_density_geodetic, m)?)?;
     m.add_function(wrap_pyfunction!(nrlmsise00_density, m)?)?;
     m.add_function(wrap_pyfunction!(atmospheric_density, m)?)?;

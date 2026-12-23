@@ -54,7 +54,7 @@ use super::simulation_sampling::ModelSatellite;
 use super::simulation_sampling::{EstimateState, SimulationSampler};
 use super::Runtime;
 
-fn mat3_from_py(obj: &PyAny) -> PyResult<Mat3> {
+fn mat3_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Mat3> {
     let m: Vec<Vec<f64>> = if obj.hasattr("tolist")? {
         obj.call_method0("tolist")?.extract()?
     } else {
@@ -73,7 +73,7 @@ fn mat3_from_py(obj: &PyAny) -> PyResult<Mat3> {
 // Goals and OBC conditions access the same file as dynamics and sensors.
 // Defer reading it until a Sun goal or a Sun-dependent trigger needs it.
 struct GoalEphemeris<'a> {
-    runtime: &'a PyAny,
+    runtime: &'a Bound<'a, PyAny>,
     cache: &'a mut ephemeris_native::EphemerisCache,
 }
 
@@ -92,7 +92,7 @@ type ExtractedGoal = (
     String,
 );
 
-fn extract_goal(obj: &PyAny, eph: &mut GoalEphemeris<'_>) -> PyResult<ExtractedGoal> {
+fn extract_goal(obj: Bound<'_, PyAny>, eph: &mut GoalEphemeris<'_>) -> PyResult<ExtractedGoal> {
     // Lower once at setup. The record requires every field for this kind,
     // including any optional values already resolved by the constructor.
     let record = obj
@@ -147,13 +147,13 @@ fn extract_goal(obj: &PyAny, eph: &mut GoalEphemeris<'_>) -> PyResult<ExtractedG
             ))
         }
         GOAL_SUN => {
-            let roll_reference = record.getattr("roll_reference")?.extract()?;
+            let roll_reference: String = record.getattr("roll_reference")?.extract()?;
             let g = SunGoal::from_ephemeris_with_options(
                 Arc::new(eph.load()?),
                 boresight()?,
                 constrain_roll()?,
             )
-            .and_then(|goal| goal.with_roll_reference(roll_reference))
+            .and_then(|goal| goal.with_roll_reference(&roll_reference))
             .map_err(PyValueError::new_err)?;
             Ok((Arc::new(g), GOAL_SUN, [0.0; 4], "SunGoal".to_string()))
         }
@@ -250,14 +250,14 @@ fn extract_goal(obj: &PyAny, eph: &mut GoalEphemeris<'_>) -> PyResult<ExtractedG
     }
 }
 
-fn extract_controller(input: &PyAny) -> PyResult<Option<Arc<dyn Controller>>> {
+fn extract_controller(input: Bound<'_, PyAny>) -> PyResult<Option<Arc<dyn Controller>>> {
     if input.is_none() {
         return Ok(None);
     }
     let obj = input.py().import("GenADCS.backends.shared.controller_records")?
         .call_method1("lower_controller", (input, "Rust"))?;
-    let name: &str = obj.getattr("kind")?.extract()?;
-    match name {
+    let name: String = obj.getattr("kind")?.extract()?;
+    match name.as_str() {
         "NoController" => Ok(Some(Arc::new(NoController))),
         "BDot" => {
             let gain: f64 = obj.getattr("gain")?.extract()?;
@@ -356,26 +356,26 @@ fn extract_controller(input: &PyAny) -> PyResult<Option<Arc<dyn Controller>>> {
     }
 }
 
-fn parse_device_mask(obj: &PyAny) -> PyResult<DeviceMaskSpec> {
+fn parse_device_mask(obj: Bound<'_, PyAny>) -> PyResult<DeviceMaskSpec> {
     let mut map = BTreeMap::new();
     if obj.is_none() {
         return Ok(map);
     }
-    let dict = obj.downcast::<PyDict>()?;
+    let dict = obj.cast::<PyDict>()?;
     for (k, v) in dict.iter() {
         map.insert(k.extract::<String>()?, v.extract::<bool>()?);
     }
     Ok(map)
 }
 
-fn parse_opt_mask(obj: &PyAny) -> PyResult<Option<HardwareMaskSpec>> {
+fn parse_opt_mask(obj: &Bound<'_, PyAny>) -> PyResult<Option<HardwareMaskSpec>> {
     if obj.is_none() {
         return Ok(None);
     }
-    Ok(Some(parse_device_mask(obj)?))
+    Ok(Some(parse_device_mask(obj.clone())?))
 }
 
-fn extract_f64_vec(py: Python<'_>, obj: &PyAny, attr: &str) -> PyResult<Vec<f64>> {
+fn extract_f64_vec(py: Python<'_>, obj: &Bound<'_, PyAny>, attr: &str) -> PyResult<Vec<f64>> {
     let val = obj.getattr(attr)?;
     let arr = py
         .import("numpy")?
@@ -384,17 +384,17 @@ fn extract_f64_vec(py: Python<'_>, obj: &PyAny, attr: &str) -> PyResult<Vec<f64>
     arr.call_method0("tolist")?.extract()
 }
 
-fn extract_mode_estimator(py: Python<'_>, obj: &PyAny) -> PyResult<Option<ModeEstimator>> {
+fn extract_mode_estimator(py: Python<'_>, obj: Bound<'_, PyAny>) -> PyResult<Option<ModeEstimator>> {
     if obj.is_none() {
         return Ok(None);
     }
-    let name = obj.get_type().name()?;
-    let est = match name {
+    let name: String = obj.get_type().name()?.extract()?;
+    let est = match name.as_str() {
         "AttitudeQUEST" => {
             let weights = if obj.getattr("weights")?.is_none() {
                 None
             } else {
-                Some(extract_f64_vec(py, obj, "weights")?)
+                Some(extract_f64_vec(py, &obj, "weights")?)
             };
             ModeEstimator::Quest(
                 adcs_subsystem::estimator::attitude_estimator::attitude_determination::AttitudeQUEST::new(
@@ -411,10 +411,10 @@ fn extract_mode_estimator(py: Python<'_>, obj: &PyAny) -> PyResult<Option<ModeEs
             .map_err(PyValueError::new_err)?,
         ),
         "AttitudeMEKF" | "AttitudeSequentialUKF" | "AttitudeBatchedUKF" | "AttitudeSequentialSRUKF" => {
-            let qv = extract_f64_vec(py, obj, "quaternion")?;
-            let wv = extract_f64_vec(py, obj, "rate")?;
-            let pv = extract_f64_vec(py, obj, "covariance")?;
-            let av = extract_f64_vec(py, obj, "acceleration_psd")?;
+            let qv = extract_f64_vec(py, &obj, "quaternion")?;
+            let wv = extract_f64_vec(py, &obj, "rate")?;
+            let pv = extract_f64_vec(py, &obj, "covariance")?;
+            let av = extract_f64_vec(py, &obj, "acceleration_psd")?;
             let q: [f64; 4] = qv.try_into().map_err(|_| PyValueError::new_err("invalid quaternion"))?;
             let w: [f64; 3] = wv.try_into().map_err(|_| PyValueError::new_err("invalid rate"))?;
             let p = std::array::from_fn(|i| std::array::from_fn(|j| pv[6 * i + j]));
@@ -427,7 +427,7 @@ fn extract_mode_estimator(py: Python<'_>, obj: &PyAny) -> PyResult<Option<ModeEs
                 Vec::new(),
             )
             .map_err(PyValueError::new_err)?;
-            match name {
+            match name.as_str() {
                 "AttitudeMEKF" => ModeEstimator::Mekf(base),
                 "AttitudeSequentialUKF" => ModeEstimator::Ukf(
                     adcs_subsystem::estimator::attitude_estimator::attitude_sequential_ukf::AttitudeSequentialUKF::new(
@@ -471,10 +471,10 @@ fn extract_mode_estimator(py: Python<'_>, obj: &PyAny) -> PyResult<Option<ModeEs
             }
         }
         "AttitudeEKF" => {
-            let qv = extract_f64_vec(py, obj, "quaternion")?;
-            let wv = extract_f64_vec(py, obj, "rate")?;
-            let pv = extract_f64_vec(py, obj, "covariance")?;
-            let av = extract_f64_vec(py, obj, "acceleration_psd")?;
+            let qv = extract_f64_vec(py, &obj, "quaternion")?;
+            let wv = extract_f64_vec(py, &obj, "rate")?;
+            let pv = extract_f64_vec(py, &obj, "covariance")?;
+            let av = extract_f64_vec(py, &obj, "acceleration_psd")?;
             let q: [f64; 4] = qv.try_into().map_err(|_| PyValueError::new_err("invalid quaternion"))?;
             let w: [f64; 3] = wv.try_into().map_err(|_| PyValueError::new_err("invalid rate"))?;
             let p = std::array::from_fn(|i| std::array::from_fn(|j| pv[7 * i + j]));
@@ -506,10 +506,10 @@ fn extract_mode_estimator(py: Python<'_>, obj: &PyAny) -> PyResult<Option<ModeEs
 // `masks` is the shared GenADCS.backends.shared.device_masks.DeviceMaskResolver:
 // it resolves every kind of device key and returns the mask keyed by one
 // canonical name per device, which the native state machines match exactly.
-fn extract_adcs_sm(obj: &PyAny, masks: &PyAny, eph: &mut GoalEphemeris<'_>) -> PyResult<ADCSStateMachine> {
+fn extract_adcs_sm(obj: &Bound<'_, PyAny>, masks: &Bound<'_, PyAny>, eph: &mut GoalEphemeris<'_>) -> PyResult<ADCSStateMachine> {
     let initial: String = obj.getattr("initial")?.extract()?;
     let mut modes = Vec::new();
-    for item in obj.getattr("modes")?.iter()? {
+    for item in obj.getattr("modes")?.try_iter()? {
         let m = item?;
         let name: String = m.getattr("name")?.extract()?;
         let (goal_arc, goal_kind, goal_params, goal_label) = extract_goal(m.getattr("goal")?, eph)?;
@@ -546,8 +546,9 @@ fn extract_adcs_sm(obj: &PyAny, masks: &PyAny, eph: &mut GoalEphemeris<'_>) -> P
     let mut timeline = Vec::new();
     let tl_obj = obj.getattr("timeline")?;
     if !tl_obj.is_none() {
-        for item in tl_obj.iter()? {
-            let tup = item?.downcast::<PyTuple>()?;
+        for item in tl_obj.try_iter()? {
+            let item = item?;
+            let tup = item.cast::<PyTuple>()?;
             let t: f64 = tup.get_item(0)?.extract()?;
             let target = tup.get_item(1)?;
             if let Ok(m_name) = target.extract::<String>() {
@@ -569,23 +570,24 @@ fn extract_adcs_sm(obj: &PyAny, masks: &PyAny, eph: &mut GoalEphemeris<'_>) -> P
     ADCSStateMachine::new(initial, modes, timeline).map_err(PyValueError::new_err)
 }
 
-fn extract_obc_mode(obj: &PyAny, masks: &PyAny, eph: &mut GoalEphemeris<'_>) -> PyResult<Mode> {
+fn extract_obc_mode(obj: &Bound<'_, PyAny>, masks: &Bound<'_, PyAny>, eph: &mut GoalEphemeris<'_>) -> PyResult<Mode> {
     let name: String = obj.getattr("name")?.extract()?;
     let initial_submode: Option<String> = obj.getattr("initial_submode")?.extract()?;
     let duration: Option<f64> = obj.getattr("duration")?.extract()?;
     let auto_target: Option<String> = obj.getattr("auto_target")?.extract()?;
     let mut submodes = Vec::new();
-    for item in obj.getattr("submodes")?.iter()? {
-        submodes.push(extract_obc_mode(item?, masks, eph)?);
+    for item in obj.getattr("submodes")?.try_iter()? {
+        let item = item?;
+        submodes.push(extract_obc_mode(&item, masks, eph)?);
     }
     let mut bindings = ModeBindings::default();
     let b_obj = obj.getattr("bindings")?;
     if !b_obj.is_none() {
-        let d = b_obj.downcast::<PyDict>()?;
+        let d = b_obj.cast::<PyDict>()?;
         if let Some(adcs_val) = d.get_item("adcs")? {
             if let Ok(s) = adcs_val.extract::<String>() {
                 bindings.adcs = Some(ADCSBinding::ModeName(s));
-            } else if let Ok(tup) = adcs_val.downcast::<PyTuple>() {
+            } else if let Ok(tup) = adcs_val.cast::<PyTuple>() {
                 let m_name: String = tup.get_item(0)?.extract()?;
                 let (g, _, _, _) = extract_goal(tup.get_item(1)?, eph)?;
                 bindings.adcs = Some(ADCSBinding::ModeAndGoal(m_name, g));
@@ -595,24 +597,25 @@ fn extract_obc_mode(obj: &PyAny, masks: &PyAny, eph: &mut GoalEphemeris<'_>) -> 
             }
         }
         if let Some(s_val) = d.get_item("sensors")? {
-            bindings.sensors = parse_opt_mask(masks.call_method1("sensors", (s_val,))?)?;
+            bindings.sensors = parse_opt_mask(&masks.call_method1("sensors", (s_val,))?)?;
         }
         if let Some(a_val) = d.get_item("actuators")? {
             bindings.actuators =
-                parse_opt_mask(masks.call_method1("actuators", (a_val,))?)?;
+                parse_opt_mask(&masks.call_method1("actuators", (a_val,))?)?;
         }
     }
     Mode::new(name, submodes, initial_submode, duration, auto_target, bindings)
         .map_err(PyValueError::new_err)
 }
 
-fn extract_obc_timeline(obj: &PyAny, eph: &mut GoalEphemeris<'_>) -> PyResult<Vec<TimelineEntry>> {
+fn extract_obc_timeline(obj: &Bound<'_, PyAny>, eph: &mut GoalEphemeris<'_>) -> PyResult<Vec<TimelineEntry>> {
     let mut out = Vec::new();
     if obj.is_none() {
         return Ok(out);
     }
-    for item in obj.iter()? {
-        let tup = item?.downcast::<PyTuple>()?;
+    for item in obj.try_iter()? {
+        let item = item?;
+        let tup = item.cast::<PyTuple>()?;
         let t: f64 = tup.get_item(0)?.extract()?;
         let cmd: String = tup.get_item(1)?.extract()?;
         let g = if tup.len() >= 3 && !tup.get_item(2)?.is_none() {
@@ -632,7 +635,7 @@ struct VisibilityInput<'py> {
     alt_km: f64,
     max_off_nadir_deg: f64,
     negate: bool,
-    goal: Option<&'py PyAny>,
+    goal: Option<Bound<'py, PyAny>>,
 }
 
 #[derive(FromPyObject)]
@@ -649,10 +652,10 @@ struct TransitionInput<'py> {
     source: String,
     target: String,
     priority: i32,
-    trigger: &'py PyAny,
+    trigger: Bound<'py, PyAny>,
 }
 
-fn extract_obc_trigger(trig_obj: &PyAny, masks: &PyAny, eph: &mut GoalEphemeris<'_>) -> PyResult<Trigger> {
+fn extract_obc_trigger(trig_obj: &Bound<'_, PyAny>, masks: &Bound<'_, PyAny>, eph: &mut GoalEphemeris<'_>) -> PyResult<Trigger> {
     let kind = trig_obj.py().import("GenADCS.backends.shared.mission")?
         .call_method1("trigger_kind", (trig_obj,))?;
     match kind.extract::<&str>()? {
@@ -665,10 +668,10 @@ fn extract_obc_trigger(trig_obj: &PyAny, masks: &PyAny, eph: &mut GoalEphemeris<
                 Some(extract_goal(g_obj, eph)?.0)
             };
             let sensors = parse_opt_mask(
-                masks.call_method1("sensors", (trig_obj.getattr("sensors")?,))?,
+                &masks.call_method1("sensors", (trig_obj.getattr("sensors")?,))?,
             )?;
             let actuators = parse_opt_mask(
-                masks.call_method1("actuators", (trig_obj.getattr("actuators")?,))?,
+                &masks.call_method1("actuators", (trig_obj.getattr("actuators")?,))?,
             )?;
             Ok(Trigger::Telecommand(
                 Telecommand::new(command, goal, sensors, actuators)
@@ -704,24 +707,26 @@ fn extract_obc_trigger(trig_obj: &PyAny, masks: &PyAny, eph: &mut GoalEphemeris<
         }
         "And" => {
             let mut trigs = Vec::new();
-            for sub in trig_obj.getattr("triggers")?.iter()? {
-                trigs.push(extract_obc_trigger(sub?, masks, eph)?);
+            for sub in trig_obj.getattr("triggers")?.try_iter()? {
+                let sub = sub?;
+                trigs.push(extract_obc_trigger(&sub, masks, eph)?);
             }
             Ok(Trigger::And(And::new(trigs).map_err(PyValueError::new_err)?))
         }
         "Or" => {
             let mut trigs = Vec::new();
-            for sub in trig_obj.getattr("triggers")?.iter()? {
-                trigs.push(extract_obc_trigger(sub?, masks, eph)?);
+            for sub in trig_obj.getattr("triggers")?.try_iter()? {
+                let sub = sub?;
+                trigs.push(extract_obc_trigger(&sub, masks, eph)?);
             }
             Ok(Trigger::Or(Or::new(trigs).map_err(PyValueError::new_err)?))
         }
         "Not" => {
-            let sub = extract_obc_trigger(trig_obj.getattr("trigger")?, masks, eph)?;
+            let sub = extract_obc_trigger(&trig_obj.getattr("trigger")?, masks, eph)?;
             Ok(Trigger::Not(Not::new(sub).map_err(PyValueError::new_err)?))
         }
         "Unavailable" => {
-            let sub = extract_obc_trigger(trig_obj.getattr("trigger")?, masks, eph)?;
+            let sub = extract_obc_trigger(&trig_obj.getattr("trigger")?, masks, eph)?;
             Ok(Trigger::Unavailable(
                 Unavailable::new(sub).map_err(PyValueError::new_err)?,
             ))
@@ -763,7 +768,7 @@ fn extract_obc_trigger(trig_obj: &PyAny, masks: &PyAny, eph: &mut GoalEphemeris<
             Ok(Trigger::InEclipse(InEclipse::new(negate)))
         }
         "HoldFor" => {
-            let sub = extract_obc_trigger(trig_obj.getattr("trigger")?, masks, eph)?;
+            let sub = extract_obc_trigger(&trig_obj.getattr("trigger")?, masks, eph)?;
             let duration: f64 = trig_obj.getattr("duration")?.extract()?;
             Ok(Trigger::HoldFor(
                 HoldFor::new(sub, duration).map_err(PyValueError::new_err)?,
@@ -846,26 +851,27 @@ fn extract_obc_trigger(trig_obj: &PyAny, masks: &PyAny, eph: &mut GoalEphemeris<
     }
 }
 
-fn extract_obc_subsystem(obj: &PyAny, masks: &PyAny, eph: &mut GoalEphemeris<'_>) -> PyResult<OBCSubsystem> {
+fn extract_obc_subsystem(obj: &Bound<'_, PyAny>, masks: &Bound<'_, PyAny>, eph: &mut GoalEphemeris<'_>) -> PyResult<OBCSubsystem> {
     let sm_obj = obj.getattr("state_machine")?;
     let sm = if sm_obj.is_none() {
         None
     } else {
         let initial: String = sm_obj.getattr("initial")?.extract()?;
         let mut modes = Vec::new();
-        for item in sm_obj.getattr("modes")?.iter()? {
-            modes.push(extract_obc_mode(item?, masks, eph)?);
+        for item in sm_obj.getattr("modes")?.try_iter()? {
+            let item = item?;
+            modes.push(extract_obc_mode(&item, masks, eph)?);
         }
         let mut transitions = Vec::new();
-        for item in sm_obj.getattr("transitions")?.iter()? {
+        for item in sm_obj.getattr("transitions")?.try_iter()? {
             let tr: TransitionInput<'_> = item?.extract()?;
-            let trigger = extract_obc_trigger(tr.trigger, masks, eph)?;
+            let trigger = extract_obc_trigger(&tr.trigger, masks, eph)?;
             transitions.push(
                 Transition::new(tr.source, tr.target, trigger, tr.priority)
                     .map_err(PyValueError::new_err)?,
             );
         }
-        let tl = extract_obc_timeline(sm_obj.getattr("timeline")?, eph)?;
+        let tl = extract_obc_timeline(&sm_obj.getattr("timeline")?, eph)?;
         Some(StateMachine::new(initial, modes, transitions, tl).map_err(PyValueError::new_err)?)
     };
 
@@ -875,11 +881,11 @@ fn extract_obc_subsystem(obj: &PyAny, masks: &PyAny, eph: &mut GoalEphemeris<'_>
     } else {
         let safe_mode: String = fdir_obj.getattr("safe_mode")?.extract()?;
         let mut specs: Vec<FdirMonitorSpec> = Vec::new();
-        for item in fdir_obj.getattr("monitors")?.iter()? {
+        for item in fdir_obj.getattr("monitors")?.try_iter()? {
             let m = item?;
             let name: String = m.getattr("name")?.extract()?;
             let target_mode: Option<String> = m.getattr("target_mode")?.extract()?;
-            match m.get_type().name()? {
+            match m.get_type().name()?.extract::<String>()?.as_str() {
                 "AngularRateMonitor" => {
                     let threshold: f64 = m.getattr("max_rate")?.extract()?;
                     specs.push(FdirMonitorSpec::AngularRate(
@@ -928,21 +934,33 @@ fn extract_obc_subsystem(obj: &PyAny, masks: &PyAny, eph: &mut GoalEphemeris<'_>
     };
 
     let n_val: usize = obj.getattr("N")?.extract()?;
-    let tl = extract_obc_timeline(obj.getattr("timeline")?, eph)?;
+    let tl = extract_obc_timeline(&obj.getattr("timeline")?, eph)?;
     OBCSubsystem::new(sm, fdir, n_val, tl).map_err(PyValueError::new_err)
 }
 
 /// The OBC takes part in the loop only when it has a state machine.
-pub(super) fn active_obc(obc: Option<&PyAny>) -> PyResult<Option<&PyAny>> {
-    match obc.filter(|o| !o.is_none()) {
-        Some(o) if !o.getattr("state_machine")?.is_none() => Ok(Some(o)),
-        _ => Ok(None),
+
+/// Build the Python list-of-lists form of a 3x3 inertia matrix.
+fn inertia_list<'py>(py: Python<'py>, inertia: &[[f64; 3]; 3]) -> PyResult<Bound<'py, pyo3::types::PyList>> {
+    let rows: Vec<_> = inertia
+        .iter()
+        .map(|row| pyo3::types::PyList::new(py, row))
+        .collect::<PyResult<_>>()?;
+    pyo3::types::PyList::new(py, rows)
+}
+
+pub(super) fn active_obc<'py>(obc: Option<&'py Bound<'py, PyAny>>) -> PyResult<Option<&'py Bound<'py, PyAny>>> {
+    if let Some(o) = obc {
+        if !o.is_none() && !o.getattr("state_machine")?.is_none() {
+            return Ok(Some(o));
+        }
     }
+    Ok(None)
 }
 
 /// `(magnetic_kind, magnetic_include_static)` of a prepared Python runtime,
 /// for binding magnetic-field goals to the simulation's field model.
-pub(super) fn goal_magnetic_source(runtime_py: &PyAny) -> PyResult<(i32, bool)> {
+pub(super) fn goal_magnetic_source(runtime_py: &Bound<'_, PyAny>) -> PyResult<(i32, bool)> {
     let kind = if runtime_py.hasattr("magnetic_kind")? {
         runtime_py.getattr("magnetic_kind")?.extract()?
     } else {
@@ -953,11 +971,11 @@ pub(super) fn goal_magnetic_source(runtime_py: &PyAny) -> PyResult<(i32, bool)> 
     Ok((kind, include_static))
 }
 
-struct PythonSession(PyObject);
+struct PythonSession(Py<PyAny>);
 
 impl CommandSession for PythonSession {
     fn pause(&self, t: f64, y: &[f64], mode: usize) -> Result<SessionUpdate, String> {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             self.0
                 .call_method1(py, "_pause", (t, y.to_vec(), mode))
                 .and_then(|reply| reply.extract(py))
@@ -966,7 +984,7 @@ impl CommandSession for PythonSession {
     }
 
     fn handled(&self, sequence: i64, t: f64, matched: bool) -> Result<(), String> {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             self.0
                 .call_method1(py, "_handled", (sequence, t, matched))
                 .map(|_| ())
@@ -988,15 +1006,15 @@ pub(super) fn build_control_loop_context(
     _py: Python<'_>,
     sampler: &mut SimulationSampler,
     runtime: &Runtime,
-    adcs_opt: Option<&PyAny>,
-    obc_opt: Option<&PyAny>,
+    adcs_opt: Option<&Bound<'_, PyAny>>,
+    obc_opt: Option<&Bound<'_, PyAny>>,
     epoch_jd: f64,
     dt_ctrl: f64,
     dt_obc: f64,
     ctrl_log_flags: u32,
     mu: f64,
-    runtime_py: &PyAny,
-    estimator_models: Option<&PyAny>,
+    runtime_py: &Bound<'_, PyAny>,
+    estimator_models: Option<&Bound<'_, PyAny>>,
     ephemerides: &mut ephemeris_native::EphemerisCache,
     member: usize,
 ) -> PyResult<Option<ControlLoopContext>> {
@@ -1023,8 +1041,8 @@ pub(super) fn build_control_loop_context(
     let mut sensor_types: Vec<String> = Vec::new();
     let sensors_py = adcs.getattr("sensors")?;
     if !sensors_py.is_none() {
-        for item in sensors_py.iter()? {
-            sensor_types.push(item?.get_type().name()?.to_string());
+        for item in sensors_py.try_iter()? {
+            sensor_types.push(item?.get_type().name()?.extract::<String>()?);
         }
     }
     let sensor_type_refs: Vec<&str> = sensor_types.iter().map(String::as_str).collect();
@@ -1033,7 +1051,7 @@ pub(super) fn build_control_loop_context(
     let mut rw_enabled_init: Vec<bool> = Vec::new();
     let rws_py = adcs.getattr("reaction_wheels")?;
     if !rws_py.is_none() {
-        for item in rws_py.iter()? {
+        for item in rws_py.try_iter()? {
             let rw = item?;
             let en = if rw.hasattr("enabled")? {
                 rw.getattr("enabled")?.extract::<bool>()?
@@ -1048,7 +1066,7 @@ pub(super) fn build_control_loop_context(
     let mut mtq_enabled_init: Vec<bool> = Vec::new();
     let mtqs_py = adcs.getattr("magnetorquers")?;
     if !mtqs_py.is_none() {
-        for item in mtqs_py.iter()? {
+        for item in mtqs_py.try_iter()? {
             let mtq = item?;
             let en = if mtq.hasattr("enabled")? {
                 mtq.getattr("enabled")?.extract::<bool>()?
@@ -1063,7 +1081,7 @@ pub(super) fn build_control_loop_context(
     if adcs.hasattr("thrusters")? {
         let thrs_py = adcs.getattr("thrusters")?;
         if !thrs_py.is_none() {
-            for item in thrs_py.iter()? {
+            for item in thrs_py.try_iter()? {
                 let thr = item?;
                 let en = if thr.hasattr("enabled")? {
                     thr.getattr("enabled")?.extract::<bool>()?
@@ -1101,10 +1119,10 @@ pub(super) fn build_control_loop_context(
     let has_obc = obc_obj.is_some();
     if let Some(obc) = obc_obj {
         if obc.hasattr("estimator_failure")? {
-            let policy = obc.getattr("estimator_failure")?.extract::<&str>()?;
+            let policy: String = obc.getattr("estimator_failure")?.extract()?;
             let ticks = obc.getattr("estimator_hold_ticks")?.extract::<usize>()?;
             sampler.estimator_failure =
-                obc_subsystem::obc_subsystem::EstimatorFailure::new(policy, ticks)
+                obc_subsystem::obc_subsystem::EstimatorFailure::new(&policy, ticks)
                     .map_err(PyValueError::new_err)?;
         }
     }
@@ -1117,7 +1135,7 @@ pub(super) fn build_control_loop_context(
     let mut adcs_gt = AdcsGoalTable::new();
     let mut ctrl_table = ControllerTable::new();
     let adcs_sm_native = if has_adcs_sm {
-        Some(extract_adcs_sm(sm_obj, masks, &mut eph)?)
+        Some(extract_adcs_sm(&sm_obj, &masks, &mut eph)?)
     } else {
         None
     };
@@ -1141,7 +1159,7 @@ pub(super) fn build_control_loop_context(
         adcs_mode_to_id.insert(name.clone(), idx);
     }
     let obc_native = match obc_obj {
-        Some(o) => Some(extract_obc_subsystem(o, masks, &mut eph)?),
+        Some(o) => Some(extract_obc_subsystem(o, &masks, &mut eph)?),
         None => None,
     };
     // OBC guards, FDIR and desaturation share the assumed wheel capacity.
@@ -1209,7 +1227,7 @@ pub(super) fn build_control_loop_context(
     let bus_inertia = if let Some(model) = assumed.as_ref() {
         model.bus_inertia()
     } else if adcs.hasattr("inertia")? {
-        mat3_from_py(adcs.getattr("inertia")?)?
+        mat3_from_py(&adcs.getattr("inertia")?)?
     } else {
         let mut bi = total_inertia;
         for (axis, &iw) in runtime.wheel_axes.iter().zip(runtime.wheel_inertias.iter()) {
@@ -1248,42 +1266,40 @@ pub(super) fn build_control_loop_context(
     let mut mode_saturation = Vec::new();
     if has_adcs_sm {
         let subsystem = adcs.getattr("estimator")?;
-        let inertia_py = pyo3::types::PyList::new(
-            _py,
-            runtime.inertia.iter().map(|row| pyo3::types::PyList::new(_py, row)),
-        );
-        let mut objects: Vec<&PyAny> = Vec::new();
-        for item in sm_obj.getattr("modes")?.iter()? {
+        let inertia_rows: Vec<_> = runtime
+            .inertia
+            .iter()
+            .map(|row| pyo3::types::PyList::new(_py, row))
+            .collect::<PyResult<_>>()?;
+        let inertia_py = pyo3::types::PyList::new(_py, inertia_rows)?;
+        let mut objects: Vec<Bound<'_, PyAny>> = Vec::new();
+        for item in sm_obj.getattr("modes")?.try_iter()? {
             let est = item?.getattr("estimator")?;
-            if est.is_none() || (!subsystem.is_none() && est.is(subsystem)) {
+            if est.is_none() || (!subsystem.is_none() && est.is(subsystem.clone())) {
                 mode_slot.push(0);
-            } else if let Some(k) = objects.iter().position(|o| o.is(est)) {
+            } else if let Some(k) = objects.iter().position(|o| o.as_ptr() == est.as_ptr()) {
                 mode_slot.push(1 + k);
             } else {
-                objects.push(est);
-                mode_saturation.push(super::sensor_sampling::saturation_for(Some(est))?);
+                mode_saturation.push(super::sensor_sampling::saturation_for(Some(&est))?);
                 // The mode estimator's own model satellite: its sensors name
                 // the bias blocks and its inertia is the nominal inertia.
-                match estimator_model_for(_py, est, estimator_models)? {
+                match estimator_model_for(_py, &est, estimator_models)? {
                     Some((model, entry_adcs)) => {
                         sampler
                             .check_model(&model, runtime)
                             .map_err(PyValueError::new_err)?;
                         mode_states.push(estimate_state_from_py(
                             _py,
-                            est,
+                            &est,
                             sampler.specs.len(),
-                            entry_adcs.getattr("sensors")?,
-                            pyo3::types::PyList::new(
-                                _py,
-                                model.inertia.iter().map(|row| pyo3::types::PyList::new(_py, row)),
-                            ),
+                            &entry_adcs.getattr("sensors")?,
+                            &inertia_list(_py, &model.inertia)?.into_any(),
                         )?);
                         mode_processes.push(process_model_for(
                             _py,
-                            est,
+                            &est,
                             runtime,
-                            Some(entry_adcs),
+                            Some(&entry_adcs),
                             Some(&model),
                         )?);
                         mode_models.push(Some(model));
@@ -1291,14 +1307,14 @@ pub(super) fn build_control_loop_context(
                     None => {
                         mode_states.push(estimate_state_from_py(
                             _py,
-                            est,
+                            &est,
                             sampler.specs.len(),
-                            sensors_py,
-                            inertia_py,
+                            &sensors_py,
+                            &inertia_py,
                         )?);
                         mode_processes.push(process_model_for(
                             _py,
-                            est,
+                            &est,
                             runtime,
                             Some(adcs),
                             None,
@@ -1306,6 +1322,7 @@ pub(super) fn build_control_loop_context(
                         mode_models.push(None);
                     }
                 }
+                objects.push(est);
                 mode_slot.push(objects.len());
             }
         }
@@ -1350,7 +1367,7 @@ pub(super) fn build_control_loop_context(
             .import("GenADCS.backends.shared.session")?
             .call_method1("_claim_session", (member,))?;
         if !session.is_none() {
-            ctx.attach_session(Box::new(PythonSession(session.into_py(_py))));
+            ctx.attach_session(Box::new(PythonSession(session.unbind())));
         }
     }
     Ok(Some(ctx))
@@ -1358,10 +1375,10 @@ pub(super) fn build_control_loop_context(
 
 pub(super) fn attach_control_logs_to_pydict(
     py: Python<'_>,
-    samples_dict: &PyAny,
+    samples_dict: &Bound<'_, PyAny>,
     ctx: &ControlLoopContext,
 ) -> PyResult<()> {
-    let dict = samples_dict.downcast::<PyDict>()?;
+    let dict = samples_dict.cast::<PyDict>()?;
     let rows = ctx.recorded_rows;
     if ctx.has_obc || ctx.has_adcs_sm {
         let trace = numpy::ndarray::Array2::from_shape_vec((rows, 3), ctx.sm_trace.clone())

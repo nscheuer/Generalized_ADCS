@@ -18,7 +18,7 @@ mod test_satellite_geometry;
 mod test_satellite_panel;
 
 #[pymodule]
-fn _geometry(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
+fn _geometry(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<satellite_panel_py::SatellitePanel>()?;
     m.add_class::<satellite_geometry_py::SatelliteGeometry>()?;
     Ok(())

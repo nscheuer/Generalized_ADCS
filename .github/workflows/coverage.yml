@@ -21,14 +21,14 @@ jobs:
     runs-on: ubuntu-latest
     env:
       NUMBA_CACHE_DIR: ${{ github.workspace }}/.numba_cache
-      # Python 3.12's sys.monitoring tracer: far lower overhead than the
+      # Python 3.15's sys.monitoring tracer: far lower overhead than the
       # default, which otherwise slows Numba's (pure-Python) compiler badly.
       COVERAGE_CORE: sysmon
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: '3.15'
           cache: pip
           cache-dependency-path: |
             requirements.txt

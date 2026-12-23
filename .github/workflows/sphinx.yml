@@ -17,7 +17,7 @@ jobs:
     - name: Set up Python
       uses: actions/setup-python@v5
       with:
-        python-version: "3.12"
+        python-version: "3.15"
     - name: Install project and documentation tools
       # Install the pinned development environment before the editable package.
       # The extra documentation plugins are listed in docs/requirements.txt.

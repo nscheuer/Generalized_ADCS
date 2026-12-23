@@ -27,7 +27,7 @@ pub use uniform_noise::UniformNoise as NativeUniformNoise;
 mod test_noise;
 
 #[pymodule]
-fn _noise(_py: Python<'_>, module: &PyModule) -> PyResult<()> {
+fn _noise(_py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<noise_py::Noise>()?;
     module.add_class::<flicker_noise_py::PyFlickerNoise>()?;
     module.add_class::<gauss_markov_noise_py::PyGaussMarkovNoise>()?;

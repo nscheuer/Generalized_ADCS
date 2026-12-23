@@ -1,12 +1,12 @@
 # Install on Windows
 
 These steps follow the [Local Build guide](source/local_build.rst) using a
-native Windows toolchain. Python 3.10 or newer is required. The first native
+native Windows toolchain. Python 3.15 is required. The first native
 build can take several minutes.
 
 ## Prerequisites
 
-Install Git, Python 3.10+, Visual Studio Build Tools with the C++ workload,
+Install Git, Python 3.15, Visual Studio Build Tools with the C++ workload,
 CMake, Ninja, and Rust using rustup. Eigen is fetched by the project's CMake
 configuration when it is not installed.
 

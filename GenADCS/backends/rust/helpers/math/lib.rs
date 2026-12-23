@@ -3,6 +3,7 @@ use nalgebra::{Matrix3, SVector};
 use numpy::ToPyArray;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::IntoPyObjectExt;
 pub type M = Matrix3<f64>;
 
 pub mod matrix_exponential;
@@ -39,7 +40,7 @@ include!("time/conversions.rs");
 include!("time/conversions_py.rs");
 
 #[pymodule]
-fn _helpers(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
+fn _helpers(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     macro_rules! add {($($f:ident),* $(,)?)=>{$(m.add_function(wrap_pyfunction!($f,m)?)?;)*};}
     add!(
         cross,

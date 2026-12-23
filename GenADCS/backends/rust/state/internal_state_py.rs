@@ -14,7 +14,7 @@ pub struct InternalState {
 impl InternalState {
     #[new]
     #[pyo3(signature = (wheel_momentum=None))]
-    fn new(py: Python<'_>, wheel_momentum: Option<&PyAny>) -> PyResult<Self> {
+    fn new(py: Python<'_>, wheel_momentum: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
         let wheel_momentum = wheel_momentum
             .map(|v| values(py, v, "wheel_momentum", None))
             .transpose()?
@@ -27,23 +27,23 @@ impl InternalState {
     }
     /// Read-only momenta in N m s. Assign the complete vector to replace them.
     #[getter]
-    fn wheel_momentum(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn wheel_momentum(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let momentum = array(py, self.wheel_momentum.clone())?;
         momentum.call_method1(py, "setflags", (false,))?;
         Ok(momentum)
     }
     #[setter]
-    fn set_wheel_momentum(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
+    fn set_wheel_momentum(&mut self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
         self.wheel_momentum = values(py, value, "wheel_momentum", None)?;
         Ok(())
     }
     /// Create the native state from the wheel_momentum (N m s) of a Python-backend InternalState.
     #[staticmethod]
-    pub fn from_python(py: Python<'_>, state: &PyAny) -> PyResult<Self> {
-        Self::new(py, Some(state.getattr("wheel_momentum")?))
+    pub fn from_python(py: Python<'_>, state: &Bound<'_, PyAny>) -> PyResult<Self> {
+        Self::new(py, Some(&state.getattr("wheel_momentum")?))
     }
     /// Return a Python-backend InternalState with the same wheel momenta (N m s).
-    pub fn to_python(&self, py: Python<'_>) -> PyResult<PyObject> {
+    pub fn to_python(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let cls = py
             .import("GenADCS.backends.python.state")?
             .getattr("InternalState")?;
@@ -68,9 +68,9 @@ impl WheelMomentumState {
     #[pyo3(signature = (subsystem=None, *, wheel_momentum=None, wheel_speed=None))]
     fn new(
         py: Python<'_>,
-        subsystem: Option<&PyAny>,
-        wheel_momentum: Option<&PyAny>,
-        wheel_speed: Option<&PyAny>,
+        subsystem: Option<&Bound<'_, PyAny>>,
+        wheel_momentum: Option<&Bound<'_, PyAny>>,
+        wheel_speed: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<PyClassInitializer<Self>> {
         if subsystem.is_some() && wheel_momentum.is_some() {
             return Err(pyo3::exceptions::PyValueError::new_err(
@@ -83,10 +83,10 @@ impl WheelMomentumState {
             ));
         }
         let values = if let Some(source) = subsystem {
-            let wheels = source
-                .getattr("reaction_wheels")?
-                .iter()?
-                .collect::<PyResult<Vec<_>>>()?;
+            let wheels = pyo3::types::PyIterator::from_object(
+                &source.getattr("reaction_wheels")?,
+            )?
+            .collect::<PyResult<Vec<_>>>()?;
             let speed = wheel_speed
                 .map(|v| values(py, v, "wheel_speed", None))
                 .transpose()?;
@@ -122,10 +122,10 @@ impl WheelMomentumState {
     }
     /// Create the native state from the wheel_momentum (N m s) of a Python-backend state.
     #[staticmethod]
-    fn from_python(py: Python<'_>, state: &PyAny) -> PyResult<Py<Self>> {
+    fn from_python(py: Python<'_>, state: &Bound<'_, PyAny>) -> PyResult<Py<Self>> {
         let state = crate::internal_state::InternalState::new(values(
             py,
-            state.getattr("wheel_momentum")?,
+            &state.getattr("wheel_momentum")?,
             "wheel_momentum",
             None,
         )?)
@@ -139,14 +139,14 @@ impl WheelMomentumState {
         )
     }
     /// Return a Python-backend WheelMomentumState with the same wheel momenta (N m s).
-    fn to_python(slf: PyRef<'_, Self>, py: Python<'_>) -> PyResult<PyObject> {
+    fn to_python(slf: PyRef<'_, Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let base = slf.into_super();
         let cls = py
             .import("GenADCS.backends.python.state")?
             .getattr("WheelMomentumState")?;
         let kwargs = pyo3::types::PyDict::new(py);
         kwargs.set_item("wheel_momentum", base.wheel_momentum.clone())?;
-        Ok(cls.call((), Some(kwargs))?.into())
+        Ok(cls.call((), Some(&kwargs))?.unbind())
     }
 }
 

@@ -12,7 +12,7 @@ use pyo3::prelude::*;
 
 #[cfg(feature = "python-extension")]
 #[pymodule]
-fn _random(_py: Python<'_>, module: &PyModule) -> PyResult<()> {
+fn _random(_py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(philox_py::philox4x32, module)?)?;
     module.add_function(wrap_pyfunction!(philox_py::standard_normals, module)?)?;
     module.add_function(wrap_pyfunction!(philox_py::validate_seed, module)?)?;

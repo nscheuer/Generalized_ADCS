@@ -1,6 +1,7 @@
 use numpy::{ndarray::Array2, IntoPyArray};
 use pyo3::exceptions::{PyKeyboardInterrupt, PyValueError};
 use pyo3::prelude::*;
+use pyo3::IntoPyObjectExt;
 use std::sync::atomic::Ordering;
 
 use super::control_loop_py::{
@@ -18,16 +19,16 @@ use super::{tick_index, Runtime};
 #[pyo3(signature=(y,jd,dt,tf,runtime,reference_mode=-1,progress=false,progress_chunk_steps=500,record_every=1))]
 pub(super) fn integrate_uncoupled(
     py: Python<'_>,
-    y: &PyAny,
+    y: &Bound<'_, PyAny>,
     jd: f64,
     dt: f64,
     tf: f64,
-    runtime: &PyAny,
+    runtime: &Bound<'_, PyAny>,
     reference_mode: i32,
     progress: bool,
     progress_chunk_steps: usize,
     record_every: usize,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     if progress_chunk_steps == 0 {
         return Err(PyValueError::new_err(
             "progress_chunk_steps must be positive",
@@ -48,7 +49,7 @@ pub(super) fn integrate_uncoupled(
             );
         }
     }
-    let (result, signal_error) = py.allow_threads(move || {
+    let (result, signal_error) = py.detach(move || {
         let mut signal_error = None;
         let result = integrate_uncoupled_native(
             y,
@@ -65,7 +66,7 @@ pub(super) fn integrate_uncoupled(
                     signal_error = Some(PyKeyboardInterrupt::new_err("simulation interrupted"));
                     return false;
                 }
-                Python::with_gil(|py| match py.check_signals() {
+                Python::attach(|py| match py.check_signals() {
                     Ok(()) => true,
                     Err(error) => {
                         signal_error = Some(error);
@@ -86,7 +87,7 @@ pub(super) fn integrate_uncoupled(
         states.into_iter().flatten().collect(),
     )
     .map_err(|error| PyValueError::new_err(error.to_string()))?;
-    Ok((times.into_pyarray(py), array.into_pyarray(py)).into_py(py))
+    Ok((times.into_pyarray(py), array.into_pyarray(py)).into_py_any(py)?)
 }
 
 /// Run separate orbit and attitude propagation from UTC Julian date for tf seconds.
@@ -94,32 +95,32 @@ pub(super) fn integrate_uncoupled(
 #[pyo3(signature=(y,jd,dt,tf,record_every,sensor_every,runtime,sensors,environment,seed=0,estimator=None,nees=false,reference_mode=-1,progress=false,progress_chunk_steps=500,adcs=None,obc=None,ctrl_log_flags=0,mu=crate::earth_constants::EARTH_MU_M3_S2,ignore_thruster_force=false,sgp4_tle=None,sgp4_residual_s=0.0,model_runtime=None,model_adcs=None,estimator_models=None))]
 pub(super) fn simulate_uncoupled(
     py: Python<'_>,
-    y: &PyAny,
+    y: &Bound<'_, PyAny>,
     jd: f64,
     dt: f64,
     tf: f64,
     record_every: usize,
     sensor_every: usize,
-    runtime: &PyAny,
-    sensors: &PyAny,
-    environment: &PyAny,
+    runtime: &Bound<'_, PyAny>,
+    sensors: &Bound<'_, PyAny>,
+    environment: &Bound<'_, PyAny>,
     seed: u64,
-    estimator: Option<&PyAny>,
+    estimator: Option<&Bound<'_, PyAny>>,
     nees: bool,
     reference_mode: i32,
     progress: bool,
     progress_chunk_steps: usize,
-    adcs: Option<&PyAny>,
-    obc: Option<&PyAny>,
+    adcs: Option<&Bound<'_, PyAny>>,
+    obc: Option<&Bound<'_, PyAny>>,
     ctrl_log_flags: u32,
     mu: f64,
     ignore_thruster_force: bool,
     sgp4_tle: Option<(String, String)>,
     sgp4_residual_s: f64,
-    model_runtime: Option<&PyAny>,
-    model_adcs: Option<&PyAny>,
-    estimator_models: Option<&PyAny>,
-) -> PyResult<PyObject> {
+    model_runtime: Option<&Bound<'_, PyAny>>,
+    model_adcs: Option<&Bound<'_, PyAny>>,
+    estimator_models: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Py<PyAny>> {
     if progress_chunk_steps == 0 {
         return Err(PyValueError::new_err(
             "progress_chunk_steps must be positive",
@@ -178,7 +179,7 @@ pub(super) fn simulate_uncoupled(
         &mut ephemerides,
         0,
     )?;
-    let (result, signal_error) = py.allow_threads(move || {
+    let (result, signal_error) = py.detach(move || {
         let mut signal_error = None;
         let mut observe =
             |t: f64,
@@ -228,7 +229,7 @@ pub(super) fn simulate_uncoupled(
                     signal_error = Some(PyKeyboardInterrupt::new_err("simulation interrupted"));
                     return false;
                 }
-                Python::with_gil(|py| match py.check_signals() {
+                Python::attach(|py| match py.check_signals() {
                     Ok(()) => true,
                     Err(error) => {
                         signal_error = Some(error);
@@ -256,9 +257,9 @@ pub(super) fn simulate_uncoupled(
     .map_err(|error| PyValueError::new_err(error.to_string()))?;
     let samples_dict = sampler_to_pydict(py, sampler)?;
     if let Some(ctx) = ctrl_ctx.as_ref() {
-        attach_control_logs_to_pydict(py, samples_dict.as_ref(py), ctx)?;
+        attach_control_logs_to_pydict(py, samples_dict.bind(py), ctx)?;
     }
-    Ok((times.into_pyarray(py), array.into_pyarray(py), samples_dict).into_py(py))
+    Ok((times.into_pyarray(py), array.into_pyarray(py), samples_dict).into_py_any(py)?)
 }
 
 /// Propagate the orbit and the attitude separately from UTC Julian date jd for tf seconds in steps
@@ -268,16 +269,16 @@ pub(super) fn simulate_uncoupled(
 #[pyo3(signature=(y,jd,dt,tf,runtime,reference_mode=-1,progress=false,progress_chunk_steps=500,record_every=1))]
 pub(super) fn integrate_separate(
     py: Python<'_>,
-    y: &PyAny,
+    y: &Bound<'_, PyAny>,
     jd: f64,
     dt: f64,
     tf: f64,
-    runtime: &PyAny,
+    runtime: &Bound<'_, PyAny>,
     reference_mode: i32,
     progress: bool,
     progress_chunk_steps: usize,
     record_every: usize,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     integrate_uncoupled(
         py,
         y,

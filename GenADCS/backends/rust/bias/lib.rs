@@ -22,7 +22,7 @@ pub use scale_factor_error::ScaleFactorError as NativeScaleFactorError;
 mod test_bias;
 
 #[pymodule]
-fn _bias(_py: Python<'_>, module: &PyModule) -> PyResult<()> {
+fn _bias(_py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<bias_py::PyBias>()?;
     module.add_class::<fixed_bias_py::FixedBias>()?;
     module.add_class::<linear_drift_py::LinearDrift>()?;
