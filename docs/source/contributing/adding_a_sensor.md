@@ -1,54 +1,150 @@
 # Adding a sensor
 
+A sensor is a class with the same name and constructor in all three
+backends, one kind in the generated specification, a record that every
+simulator reads once at setup, and one branch in each backend's sampler. The
+filters, the results, the plots and the viewer each name the sensors they
+know, so they need an entry too. Read the [code layout](code_layout.md)
+first.
+
 Start with an existing sensor whose reading has the same shape. For a pair of
 angles, trace `FineEarthSensor` from the repository root.
 
 ```sh
-git grep -nE 'FineEarthSensor|fine_earth_sensor' -- GenADCS/backends
+git grep -nE 'FineEarthSensor|fine_earth_sensor|FINE_EARTH_SENSOR' -- GenADCS tools
 ```
 
 Paths in the checklist start at `GenADCS/backends/`. Each backend has a
 `hardware/ADCS_subsystem/sensors/` directory.
 
+**Without editing the library** you can use the built-in sensor classes with
+your own mounting, noise, bias model and field of view. There is no custom
+sensor. All three backends reject a subclass during setup with
+`NotImplementedError` (`sensor_kind` in `shared/sensor_records.py`), because
+the compiled samplers would not call its overrides.
+
+## Specification
+
 1. **Specify the measurement.** Define the ideal reading, its frame and units,
    the noise covariance, when no reading is available (`NaN` in the results)
-   and the Jacobian with respect to a body-frame attitude error. Implement the
-   Python class and export it in that directory's `__init__.py` and in
-   `python/__init__.py`.
-2. **Register the sensor.** Append its kind, class, field name and reading width to
-   `tools/runtime_spec.json` at the repository root. Run
-   `python tools/generate_runtime_spec.py` and commit all generated files.
-   Compare kinds against the generated `SENSOR_*` names in every backend; a
-   test fails on a bare integer such as `kind == 3`.
-   In `shared/sensor_records.py`, associate its generated kind with a typed
-   record and the number of independent error components. Reuse an
-   existing record when its fields match. All three simulators accept the exact
-   exported classes and read only the record, once, before the run starts.
-   Constructors resolve defaults, so every field must exist. A Python subclass
-   cannot change a reading by overriding a method.
-3. **Sample it in Python.** In
-   `python/hardware/ADCS_subsystem/sensors/sensor_sampling.py`, pack the record
-   in `prepare_sensors` and add the branch to `sample_sensors`.
-4. **Sample it in C++.** Add the class and its binding. Name the header
-   after the field name in the specification so the generated variant can
-   include it. Add the sources to `cpp/CMakeLists.txt`. Build the native sensor
-   from the record in
-   `cpp/simulate.py`, cast it in `cpp/propagation/uncoupled_py.cpp` and update
-   `cpp/propagation/coupled_propagators/sensor_sampling.cpp`.
-5. **Sample it in Rust.** Add the class, its `mod.rs` export and its binding.
-   Read the record in `sensor_spec` and add the branch in
-   `simulation_sampling.rs`, both under `rust/propagation/coupled_propagators/`.
-6. **Decide what the estimators do with it.** Add the measurement update to
-   each filter that should use the sensor. An augmented filter also needs the
-   width of its bias states.
-7. **Record, save and plot it.** Add the `_clean` and `_reading` fields to
-   `shared/simulationresult/resultsformat.py` and `field_specs.py`, and the
-   class to `shared/simulationresult/configuration/satellite_codec.py`. Save and
-   reload an example, then compare its readings.
-8. **Test it.** Check the reading against a geometry worked out by hand in
-   `GenADCS/tests/conformance/hardware/ADCS_subsystem/`, extend
-   `test_sensor_records.py` there, and update the
-   [sensors guide](../backends/hardware/sensors.md).
+   and the Jacobian with respect to a body-frame attitude error.
+2. **Register the kind.** Append an entry to `sensors` in
+   `tools/runtime_spec.json` with the next `kind`, the class name `cls`, the
+   field name `name`, the reading `width` and the `residual_width` (they
+   differ only for a quaternion reading). The order is also the order of the
+   C++ variant, so append and never reorder. Run
+   `python tools/generate_runtime_spec.py` and commit the generated files.
 
-The noise streams use the sensor's position in the list, so a new sensor
-placed at the end leaves the readings of the others unchanged.
+## Shared
+
+3. **Record.** In `shared/sensor_records.py`, add the kind to `SPECS` with a
+   typed record. Reuse a record when its fields match. Add the kind to
+   `_BIAS_WIDTHS` if an attitude filter may estimate its bias. Add a branch
+   to `build_sensor`, which builds a backend's class from a record: its last
+   `else` is the star tracker constructor. Constructors resolve defaults, so
+   every record field must exist on the object.
+4. **Validation and replay.** Add the noise size to `_NOISE_SIZES` in
+   `shared/validation.py` unless it is 3. Add the class to the sensor loop
+   near `_OVERRIDES` in `shared/simulationresult/configuration/satellite_codec.py`.
+
+## Python
+
+5. **Class.** Implement it in `python/hardware/ADCS_subsystem/sensors/`, give
+   it a tag in `StandaloneStream` in `sensor.py`, and export it in that
+   directory's `__init__.py`, in `python/__init__.py` and in the
+   `_SensorConfig` union in `python/hardware/ADCS_subsystem/adcs_subsystem.py`.
+6. **Sampler.** In `sensors/sensor_sampling.py`, pack the record in
+   `prepare_sensors` and add a branch to `sample_sensors`. Its last `else` is
+   the accelerometer. Check `attitude_references` and the expected-reading
+   helpers if a filter uses the sensor.
+
+## C++
+
+7. **Class and binding.** Add `<name>.hpp` (named after the specification's
+   `name`, so the generated variant can include it), `<name>.cpp`,
+   `<name>_py.cpp` and the `<name>.py` shim. Add a tag to `sensor_stream.hpp`.
+   Declare and call the `bind_sensors_<name>` function in
+   `cpp/hardware/ADCS_subsystem/module_py.cpp`, export the class in both
+   `__init__.py` files, and add the name to every sensor `component` list and
+   source list in `cpp/CMakeLists.txt`.
+8. **Conversion.** Three functions turn a Python object into the variant by
+   an `isinstance` chain: `as_sensor` in
+   `cpp/hardware/ADCS_subsystem/adcs_subsystem_py.cpp`, a second `as_sensor`
+   in `cpp/propagation/uncoupled_py.cpp` and the loop in
+   `cpp/propagation/coupled_propagators/integrate_py.cpp`. Test a derived
+   class before its base. `uncoupled_py.cpp` also has a type-name chain and a
+   width chain. `cpp/simulate.py` needs no edit: it calls `build_sensor`.
+9. **Sampler.** Add the branch in
+   `cpp/propagation/coupled_propagators/sensor_sampling.cpp` (its last `else`
+   is the fine Sun or Earth sensor) and the field name in
+   `cpp/propagation/attitude_propagators/simulation_sampling.cpp`.
+
+## Rust
+
+10. **Class and binding.** Add `<name>.rs` and `<name>_py.rs`, declare and
+    export them in `sensors/mod.rs`, add the class in its `register`, add a
+    tag to `noise_stream.rs` and export the class in the `__init__.py` files.
+11. **Sampler.** Under `rust/propagation/coupled_propagators/`, read the
+    record in `sensor_spec` (`sensor_sampling.rs`). Both `sensor_sampling.rs`
+    and `simulation_sampling.rs` size per-kind arrays with a literal count
+    (`[usize; 8]`, `[Vec<f64>; 8]`): raise it. Add the branch to the `match`
+    in `store_measurement` (`sensor_sampling.rs`) and to the one in the
+    sampler in `simulation_sampling.rs`. In both the last arm, `_`, is GNSS.
+
+## Estimators, results and plots
+
+12. **Estimators.** Add the measurement update to each filter that should use
+    the sensor: `attitude_mekf`, `attitude_ekf`, `attitude_sequential_ukf`,
+    `attitude_sequential_srukf`, `attitude_batched_ukf`, the three
+    `augmented_attitude_*` filters and `attitude_determination`, under
+    `hardware/ADCS_subsystem/estimator/attitude_estimator/` in each backend,
+    with `direction_updates.py` and `direction_correction.{hpp,rs}`. Most C++
+    and Rust filter updates accept the kinds from `SENSOR_GYROSCOPE` to
+    `SENSOR_FINE_EARTH_SENSOR` as a range, and a new kind lies outside it. A
+    reference direction that needs the orbit also belongs in the lists in
+    `python/propagation/coupled_propagators/_estimator_tick.py` and the two
+    `simulation_sampling` files. `sensor_code` in the C++ `handoff_py.cpp`
+    maps class names to kinds.
+13. **Results.** Add `<name>_clean` and `<name>_reading` at the end of
+    `ResultsFormat` in `shared/simulationresult/resultsformat.py` and a
+    `_sensor(...)` entry in `field_specs.py`. See
+    [Adding an output field](adding_an_output_field.md).
+14. **Plots and viewer.** In `shared/plotting/plot.py` add the bias unit and,
+    if wanted, a plot class exported in `shared/plotting/__init__.py`. For
+    the viewer see `shared/viewer/fov.py`, `shared/viewer/from_results.py`
+    and `viewer/src/overlays/sensors_viz.gd`.
+
+## Tests and docs
+
+15. Add a unit test per backend, and register the C++ and Rust ones. Check
+    the reading against a geometry worked out by hand in
+    `GenADCS/tests/conformance/hardware/ADCS_subsystem/` and extend
+    `test_sensor_records.py` there. Add the sensor to `OUTPUT` and to
+    `_satellite` in `GenADCS/tests/conformance/hardware/test_every_device.py`.
+    Add a phrase to `README.md` and to `COVERED` in
+    `GenADCS/tests/backends/shared/docs/test_readme_features.py`. Update the
+    [sensors guide](../backends/hardware/sensors.md).
+
+The simulation noise streams use the sensor's position in the satellite's
+list, so a new sensor placed last leaves the other readings unchanged. The
+stream tags are for direct calls on one sensor.
+
+## If you forget a step
+
+| Forgotten step | What happens | Loud or silent |
+|---|---|---|
+| Regenerate after editing the specification | Generated files are stale | Loud: `test_compiled_tables_match_the_specification` |
+| Compare a kind with an integer | Works until codes change | Loud for `kind == 3` and similar (`test_backends_compare_codes_by_name`). Silent for a literal on the left of `in`, and for a name table such as `sensor_code` |
+| `SPECS` entry | Setup rejects the class | Loud: `NotImplementedError` |
+| `build_sensor` branch | A Python sensor passed to C++ is built with the star tracker arguments | Loud only if a field is missing or the constructor rejects them |
+| Python `sample_sensors` branch | The sensor is sampled as an accelerometer | Silent |
+| C++ `sensor_sampling.cpp` branch | The sensor is sampled as a fine direction sensor, or fails to compile | Silent if it compiles |
+| C++ `isinstance` chain | The run stops during setup | Loud: `TypeError` |
+| Rust literal array size | Index out of bounds during setup | Loud: panic |
+| Rust `match` arm | The sensor is sampled as GNSS | Silent |
+| Filter update | The filter skips the reading | Silent: each filter passes over kinds it does not handle |
+| `_BIAS_WIDTHS` | `estimate_bias=True` adds no bias state | Silent |
+| `_NOISE_SIZES` | The covariance is checked as 3x3 | Loud only for another size |
+| `ResultsFormat` and `field_specs.py` out of step | | Loud: `test_all_backends_publish_every_recording_option` |
+| `test_every_device.py` | | Loud: `test_native_cpp_device_replay` compares `OUTPUT` with the specification |
+| `README.md` phrase | | Loud: `test_readme_features.py` |
