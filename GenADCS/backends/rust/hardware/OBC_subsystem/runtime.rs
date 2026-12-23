@@ -1536,10 +1536,9 @@ fn eval_cond_rpn(
                 stack[sp] = condition(est_valid, true);
                 sp += 1;
             }
-            _ => {
-                stack[sp] = Decision::Unknown;
-                sp += 1;
-            }
+            // check_condition_stack rejects a code outside the generated range
+            // when the runtime is built, so only a code without an arm gets here.
+            _ => unreachable!("unknown OBC condition opcode"),
         }
         if sp > previous && stack[previous] == Decision::Unknown {
             missing[previous] = match kind {

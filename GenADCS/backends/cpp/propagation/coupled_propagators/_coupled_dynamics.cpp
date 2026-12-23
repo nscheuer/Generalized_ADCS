@@ -129,9 +129,15 @@ void derivative(const Vector &y, double jd, const Runtime &r, Vector &dy, const 
     }
   }
   if (r.residual_dipole || r.requested_dipole().size() > 0) {
-    field = r.igrf    ? r.igrf->field_inertial_tesla(pos, jd)
-            : r.chaos ? r.chaos->field_inertial_tesla(pos, jd)
-                      : r.wmm->field_inertial_tesla(pos, jd);
+    if (r.igrf) {
+      field = r.igrf->field_inertial_tesla(pos, jd);
+    } else if (r.chaos) {
+      field = r.chaos->field_inertial_tesla(pos, jd);
+    } else if (r.wmm) {
+      field = r.wmm->field_inertial_tesla(pos, jd);
+    } else {
+      throw std::invalid_argument("unknown magnetic field kind");
+    }
   }
   const auto rot = omni::dynamics::rotation(q);
   const auto rot_t = rot.transpose();

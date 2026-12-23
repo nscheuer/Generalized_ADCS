@@ -5,6 +5,13 @@ from typing import Any
 
 import numpy as np
 
+from GenADCS.backends.shared._runtime_spec import (
+    MAGNETIC_CHAOS8,
+    MAGNETIC_IGRF14,
+    MAGNETIC_NONE,
+    MAGNETIC_WMM,
+)
+
 from ._orbit_goal import OrbitGoal
 from .goal import validate_reference_state
 
@@ -27,7 +34,11 @@ class MagneticFieldGoal(OrbitGoal):
         epoch = float(epoch_jd)
         if not math.isfinite(epoch):
             raise ValueError("epoch_jd must be finite")
-        if getattr(runtime, "magnetic_kind", 0) not in (1, 2, 3):
+        if getattr(runtime, "magnetic_kind", MAGNETIC_NONE) not in (
+            MAGNETIC_IGRF14,
+            MAGNETIC_CHAOS8,
+            MAGNETIC_WMM,
+        ):
             raise ValueError(_FIELD_MODEL_ERROR.format(name=type(self).__name__))
         return self.kernel(
             validate_reference_state(state),

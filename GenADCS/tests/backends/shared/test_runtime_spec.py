@@ -7,7 +7,7 @@ import runpy
 import subprocess
 import sys
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -236,6 +236,155 @@ def test_unknown_goal_and_controller_codes_raise():
         )
 
 
+def test_unknown_condition_code_raises_when_evaluated():
+    """A condition code without an evaluator branch is an error, not a skipped operand."""
+    evaluate = vars(runtime)["_eval_cond_rpn"]
+    evaluate = getattr(evaluate, "py_func", evaluate)
+    obc = vars(runtime)["_disabled_runtime"]()._replace(
+        cond_op_kind=np.array([99], dtype=np.int64), cond_op_param=np.zeros(1)
+    )
+    with pytest.raises(ValueError, match="unknown OBC condition opcode"):
+        evaluate(
+            0,
+            1,
+            np.zeros(13),
+            0.0,
+            2451545.0,
+            obc,
+            runtime.init_obc_work(obc),
+            0.0,
+            0.0,
+            False,
+            0.0,
+            np.nan,
+            np.nan,
+            np.nan,
+            True,
+            0.0,
+            runtime.PendingReadings(),
+        )
+
+
+def test_unknown_sensor_kind_and_record_raise():
+    """A sensor kind without a sampling branch is an error, not another kind's reading."""
+    from types import SimpleNamespace
+
+    from GenADCS.backends.python.environment import Earth, Environment
+    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import sensor_sampling
+    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.gnss import GNSS
+
+    environment = Environment(planetary_body=Earth())
+    config = sensor_sampling.prepare_sensors([GNSS(np.eye(6), np.zeros(6))], environment)
+    config.code[0] = 99
+    sample = getattr(sensor_sampling.sample_sensors, "py_func", sensor_sampling.sample_sensors)
+    # The kind is checked before any model data is read.
+    model = cast(Any, SimpleNamespace(ephemeris_segments=np.empty((0, 5), np.int64)))
+    state = np.array([1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 7.0e6, 0.0, 0.0, 0.0, 7.5e3, 0.0])
+    with pytest.raises(ValueError, match="unknown sensor kind"):
+        sample(state, 2451545.0, model, config, np.zeros(6), np.zeros(6))
+
+    class NextRecord:
+        kind = spec.SENSOR_GNSS
+        enabled = True
+        orientation = misalignment = (1.0, 0.0, 0.0, 0.0)
+        bias = (0.0,) * 6
+        noise_cholesky = np.eye(6)
+
+    def one_record(sensors: object) -> list[NextRecord]:
+        return [NextRecord()]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(sensor_sampling, "lower_sensors", one_record)
+        with pytest.raises(TypeError, match="unknown sensor record NextRecord"):
+            sensor_sampling.prepare_sensors([object()], environment)
+
+
+def _plain(function: Any) -> Any:
+    """The Python body of a compiled kernel."""
+    return getattr(function, "py_func", function)
+
+
+def test_unknown_magnetic_and_atmosphere_kinds_raise_in_the_kernels():
+    """A model kind without a branch is an error, not another model's field or density."""
+    from types import SimpleNamespace
+
+    from GenADCS.backends.python.environment import Earth, Environment
+    from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import runtime as estimator
+    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import sensor_sampling
+    from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.gnss import GNSS
+    from GenADCS.backends.python.propagation.coupled_propagators import _coupled_dynamics
+
+    unknown = 99
+    position, velocity = np.array([7.0e6, 0.0, 0.0]), np.array([0.0, 7.5e3, 0.0])
+    state = np.concatenate(([1.0, 0.0, 0.0, 0.0], np.zeros(3), position, velocity))
+    empty = np.empty((0, 5), np.int64)
+
+    config = sensor_sampling.prepare_sensors(
+        [GNSS(np.eye(6), np.zeros(6))], Environment(planetary_body=Earth())
+    )
+    config.code[0] = spec.SENSOR_MAGNETOMETER
+    model = cast(Any, SimpleNamespace(ephemeris_segments=empty, magnetic_kind=unknown))
+    with pytest.raises(ValueError, match="unknown magnetic field kind"):
+        _plain(sensor_sampling.sample_sensors)(
+            state, 2451545.0, model, config, np.zeros(6), np.zeros(6)
+        )
+    with pytest.raises(ValueError, match="unknown magnetic field kind"):
+        _plain(sensor_sampling.attitude_references)(position, 2451545.0, model, config)
+
+    drag = SimpleNamespace(
+        drag_force=True,
+        drag_torque=False,
+        srp_force=False,
+        srp_torque=False,
+        third_body=False,
+        residual_dipole=False,
+        dipole_commands=np.zeros(0),
+        magnetic_kind=spec.MAGNETIC_NONE,
+        atmosphere_kind=unknown,
+    )
+    conditions = _plain(vars(_coupled_dynamics)["_environment_conditions"])
+    # No atmosphere with drag is as much an error as an unknown one, as in C++.
+    for kind in (unknown, spec.ATMOSPHERE_NONE):
+        drag.atmosphere_kind = kind
+        with pytest.raises(ValueError, match="drag requires NRLMSISE00 or SMADAtmosphere"):
+            conditions(position, velocity, 2451545.0, drag)
+
+    inputs = _plain(estimator.estimator_inputs)
+    filter_drag = SimpleNamespace(atmosphere_kind=unknown)
+    with pytest.raises(ValueError, match="drag requires NRLMSISE00 or SMADAtmosphere"):
+        inputs((np.array([1, estimator.DRAG]),), state, 2451545.0, filter_drag, np.zeros(0))
+    filter_dipole = SimpleNamespace(mtq_axes=np.zeros((0, 3)), magnetic_kind=unknown)
+    with pytest.raises(ValueError, match="unknown magnetic field kind"):
+        inputs(
+            (np.array([1, estimator.RESIDUAL_DIPOLE]),),
+            state,
+            2451545.0,
+            filter_dipole,
+            np.zeros(0),
+        )
+
+
+def test_magnetic_kind_names_every_model_and_rejects_others():
+    """Every backend takes the compiled field kind from this one table."""
+    from GenADCS.backends.shared.magnetic_setup import magnetic_kind
+
+    def named(name: str) -> object:
+        return type(name, (), {})()
+
+    assert magnetic_kind(None) == spec.MAGNETIC_NONE
+    assert magnetic_kind(named("IGRF14")) == spec.MAGNETIC_IGRF14
+    assert magnetic_kind(named("CHAOS8")) == spec.MAGNETIC_CHAOS8
+    assert magnetic_kind(named("WMM")) == spec.MAGNETIC_WMM
+    with pytest.raises(ValueError, match="environment.magnetic_field must be IGRF14"):
+        magnetic_kind(named("NextField"))
+    root = Path(__file__).resolve().parents[3] / "backends"
+    for backend in ("python", "cpp", "rust"):
+        source = (
+            root / backend / "propagation/coupled_propagators/_coupled_dynamics.py"
+        ).read_text(encoding="utf-8")
+        assert "magnetic_kind(" in source
+
+
 # Variables that hold a generated code. A comparison against a bare integer
 # would hide a code from the specification.
 # An index may hold one nested index (``code[block[j]]``), and the owner may be
@@ -247,6 +396,7 @@ _LITERAL_CODE = [
     re.compile(r"(?<![\w.])" + _CODE + r"\s*(?:==|!=)\s*-?\d+\b"),
     re.compile(r"\b\d+\s*(?:==|!=)\s*" + _CODE + r"(?![\w(])"),
     re.compile(r"(?<![\w.])" + _CODE + r"\s+(?:not\s+)?in\s+[(\[]\s*\d"),
+    re.compile(r"(?<![\w.])\d+\s+(?:not\s+)?in\s+" + _CODE + r"(?![\w(])"),
     re.compile(r"matches!\(\s*\*?" + _CODE + r"\s*,\s*\d"),
     re.compile(r"\[\s*\d+(?:\s*,\s*\d+)+\s*\]\.contains\(&\*?" + _CODE + r"\)"),
 ]
@@ -313,6 +463,8 @@ def test_literal_code_scan_flags_each_form(tmp_path: Path) -> None:
         "cpp/f.cpp": "if (sensors[block[0]].code == 0) {}\n",
         "cpp/g.cpp": "if (sensor.saturation_policy == 3) {}\n",
         "rust/h.rs": "if self.policy == 2.0 {}\n",
+        "python/i.py": "if 1 in code or SENSOR_GNSS in code:\n    pass\n",
+        "python/j.py": "if SENSOR_GNSS in code:\n    pass\nfound = 3 in codebook\n",
     }
     for name, text in samples.items():
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
@@ -326,6 +478,7 @@ def test_literal_code_scan_flags_each_form(tmp_path: Path) -> None:
         "python/a.py:1",
         "python/a.py:3",
         "python/e.py:1",
+        "python/i.py:1",
         "rust/c.rs:2",
         "rust/c.rs:5",
         "rust/h.rs:1",
