@@ -553,3 +553,59 @@ pub fn simulate(
         )?;
     Ok(result.into_py_any(py)?)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::takes_samples;
+    use pyo3::prelude::*;
+    use pyo3::types::{PyDict, PyDictMethods, PyList};
+    use pyo3::IntoPyObjectExt;
+
+    fn namespace(py: Python<'_>, kwargs: &[(&str, Py<PyAny>)]) -> Py<PyAny> {
+        let dict = PyDict::new(py);
+        for (key, value) in kwargs {
+            dict.set_item(*key, value).unwrap();
+        }
+        py.import("types")
+            .unwrap()
+            .getattr("SimpleNamespace")
+            .unwrap()
+            .call((), Some(&dict))
+            .unwrap()
+            .unbind()
+    }
+
+    fn flight_with(wheel_speed_config: Option<&str>) -> (Py<PyAny>, Py<PyAny>) {
+        Python::attach(|py| {
+            let flight = match wheel_speed_config {
+                Some(value) => namespace(
+                    py,
+                    &[("_wheel_speed_config", value.into_py_any(py).unwrap())],
+                ),
+                None => namespace(py, &[]),
+            };
+            let adcs = namespace(py, &[("sensors", PyList::empty(py).into_any().unbind())]);
+            (flight, adcs)
+        })
+    }
+
+    #[test]
+    fn takes_samples_for_wheel_speed_only() {
+        Python::attach(|py| {
+            let (flight, adcs) = flight_with(Some("measured"));
+            let (flight, adcs) = (flight.bind(py), adcs.bind(py));
+            let estimator = py.None().into_bound(py);
+            assert!(takes_samples(flight, adcs, &estimator, None).unwrap());
+        })
+    }
+
+    #[test]
+    fn takes_no_samples_without_sensors_or_wheel_speed() {
+        Python::attach(|py| {
+            let (flight, adcs) = flight_with(None);
+            let (flight, adcs) = (flight.bind(py), adcs.bind(py));
+            let estimator = py.None().into_bound(py);
+            assert!(!takes_samples(flight, adcs, &estimator, None).unwrap());
+        })
+    }
+}
