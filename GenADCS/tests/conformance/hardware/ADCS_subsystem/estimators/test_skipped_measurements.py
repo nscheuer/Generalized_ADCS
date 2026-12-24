@@ -13,17 +13,23 @@ from GenADCS import (
     AttitudeMEKF,
     AttitudeSequentialUKF,
     AttitudeState,
+    AttitudeSolver,
     AugmentedAttitudeMEKF,
+    CoupledDOP853Propagator,
     CoupledRK4Propagator,
     CoupledSolver,
     DynamicsConfig,
     Earth,
     Environment,
     Gyroscope,
+    KeplerianOrbitalPropagator,
+    OrbitalSolver,
     OrbitalState,
+    RK4AttitudePropagator,
     ResultsFormat,
     Satellite,
     SatelliteGeometry,
+    Solver,
     State,
     simulate,
     simulate_constellation,
@@ -65,6 +71,23 @@ def _state() -> State:
 
 def _solver() -> CoupledSolver:
     return CoupledSolver(CoupledRK4Propagator(dt=1.0), tf=4.0, progress=False)
+
+
+def _split_solver() -> Solver:
+    return Solver(
+        orbital=OrbitalSolver(KeplerianOrbitalPropagator(dt=1.0)),
+        attitude=AttitudeSolver(RK4AttitudePropagator(dt=1.0)),
+        tf=4.0,
+        progress=False,
+    )
+
+
+def _dop853_solver() -> CoupledSolver:
+    return CoupledSolver(
+        CoupledDOP853Propagator(dt=1.0, rtol=1e-9, atol=1e-12),
+        tf=4.0,
+        progress=False,
+    )
 
 
 ENVIRONMENT = Environment(planetary_body=Earth())
@@ -128,6 +151,33 @@ def test_one_warning_names_the_first_skip(backend: str) -> None:
             seed=1,
         )
     assert result.satellites["sat_000"].skipped_measurements is None
+    messages = [str(w.message) for w in caught if "skipped" in str(w.message)]
+    assert len(messages) == 1, messages
+    assert messages[0] == (
+        "measurement update of sensor 1 skipped at t = 0 s (singular innovation "
+        "covariance or non-finite prediction). Record skipped_measurements to count all of them."
+    )
+
+
+@pytest.mark.parametrize(
+    "solver_factory",
+    (_split_solver, _dop853_solver),
+    ids=("split", "dop853"),
+)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_one_warning_names_the_first_skip_off_rk4(backend: str, solver_factory: Any) -> None:
+    """The deferred warning must reach the split and adaptive entry points too."""
+    with pytest.warns(RuntimeWarning) as caught:
+        simulate(
+            _satellite(AttitudeMEKF, (SINGULAR,)),
+            ENVIRONMENT,
+            DYNAMICS,
+            _state(),
+            solver_factory(),
+            backend=backend,
+            resultsformat=ResultsFormat(),
+            seed=1,
+        )
     messages = [str(w.message) for w in caught if "skipped" in str(w.message)]
     assert len(messages) == 1, messages
     assert messages[0] == (

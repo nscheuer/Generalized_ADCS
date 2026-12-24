@@ -1176,13 +1176,18 @@ void bind_uncoupled(py::module_ &module) {
                                               sensors,
                                               model ? &*model : nullptr);
         ctrl_ctx.estimator_models = estimator_models_from_python(estimator_models);
-        py::gil_scoped_release release;
-        return omni::propagation::simulate_uncoupled(initial, mu, initial_julian_date,
-            dt, tf, record_every, native_runtime, std::move(sensors), estimator,
-            sensor_every, seed, std::move(fields), attitude_mode,
-            progress, progress_chunk_steps, &ctrl_ctx, ignore_thruster_force,
-            sgp4 ? &*sgp4 : nullptr, orbit_estimator, use_estimated_orbit,
-            check_interrupted, sgp4_residual_s);
+        omni::propagation::SeparateSimulation result;
+        {
+          py::gil_scoped_release release;
+          result = omni::propagation::simulate_uncoupled(initial, mu, initial_julian_date,
+              dt, tf, record_every, native_runtime, std::move(sensors), estimator,
+              sensor_every, seed, std::move(fields), attitude_mode,
+              progress, progress_chunk_steps, &ctrl_ctx, ignore_thruster_force,
+              sgp4 ? &*sgp4 : nullptr, orbit_estimator, use_estimated_orbit,
+              check_interrupted, sgp4_residual_s);
+        }
+        warn_first_skip(native_runtime);
+        return result;
       }, py::arg("initial"), py::arg("mu"), py::arg("initial_julian_date"),
       py::arg("dt"), py::arg("tf"), py::arg("record_every"), py::arg("runtime"),
       py::arg("adcs"), py::arg("seed"), py::arg("fields"),

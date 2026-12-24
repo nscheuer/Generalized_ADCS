@@ -8,6 +8,7 @@ use super::control_loop_py::{
     active_obc, attach_control_logs_to_pydict, build_control_loop_context,
 };
 use super::dynamics_py::numbers;
+use super::propagators_py::warn_first_skip;
 use super::sensor_sampling_py::{attach_orbit_estimator, build_sampler_and_runtime, sampler_to_pydict};
 use super::separate_solver::{integrate_uncoupled_native, integrate_uncoupled_on_orbit};
 use super::{tick_index, Runtime};
@@ -249,6 +250,7 @@ pub(super) fn simulate_uncoupled(
         return Err(error);
     }
     let (times, states, sampler, ctrl_ctx) = result.map_err(PyValueError::new_err)?;
+    warn_first_skip(py, sampler.first_skip)?;
     let width = states.first().map_or(0, Vec::len);
     let array = Array2::from_shape_vec(
         (states.len(), width),

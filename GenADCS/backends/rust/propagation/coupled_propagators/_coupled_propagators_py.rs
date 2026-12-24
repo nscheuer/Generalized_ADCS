@@ -186,7 +186,7 @@ fn gcd(mut a: usize, mut b: usize) -> usize {
 
 /// Emit the first-skipped-measurement warning recorded natively during the
 /// loop, once Python is back in control.
-fn warn_first_skip(py: Python<'_>, first_skip: Option<(usize, f64)>) -> PyResult<()> {
+pub(super) fn warn_first_skip(py: Python<'_>, first_skip: Option<(usize, f64)>) -> PyResult<()> {
     if let Some((sensor, time)) = first_skip {
         py.import("GenADCS.backends.shared.skipped_updates")?
             .call_method1("warn_first_skip", (sensor, time))?;
