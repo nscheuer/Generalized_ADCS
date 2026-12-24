@@ -56,7 +56,7 @@ mod test_sensor;
 #[path = "../../../../tests/backends/rust/hardware/ADCS_subsystem/test_adcs_state_machine.rs"]
 mod test_adcs_state_machine;
 
-#[pymodule]
+#[pymodule(gil_used = true)]
 fn _subsystem(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     sensors::register(m)?;
     goals::goals_py::register(m)?;

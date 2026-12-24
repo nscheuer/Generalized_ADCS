@@ -40,7 +40,7 @@ mod tests;
 #[path = "../../../../tests/backends/rust/environment/magnetic_field_model/test_wmm.rs"]
 mod wmm_tests;
 
-#[pymodule]
+#[pymodule(gil_used = true)]
 fn _magnetic_field_model(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(magnetic_field_inertial_tesla, m)?)?;
     m.add_function(wrap_pyfunction!(read_shc, m)?)?;

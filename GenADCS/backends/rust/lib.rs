@@ -3,7 +3,7 @@ use pyo3::prelude::*;
 pub mod simulate;
 mod simulate_py;
 pub use simulate::SimulationTrajectory;
-#[pymodule]
+#[pymodule(gil_used = true)]
 fn _simulate(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     let format = py
         .import("GenADCS.backends.shared.simulationresult.resultsformat")?

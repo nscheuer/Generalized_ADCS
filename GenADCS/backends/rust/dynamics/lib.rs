@@ -73,7 +73,7 @@ mod test_third_body_model;
 #[path = "../../../tests/backends/rust/dynamics/zonal_model/test_zonal.rs"]
 mod test_zonal_model;
 
-#[pymodule]
+#[pymodule(gil_used = true)]
 fn _dynamics(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(drag_model::projected_area_drag_force, m)?)?;
     m.add_function(wrap_pyfunction!(drag_model::projected_area_drag_torque, m)?)?;

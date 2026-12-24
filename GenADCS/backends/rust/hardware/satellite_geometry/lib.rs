@@ -17,7 +17,7 @@ mod test_satellite_geometry;
 #[path = "../../../../tests/backends/rust/hardware/satellite_geometry/test_satellite_panel.rs"]
 mod test_satellite_panel;
 
-#[pymodule]
+#[pymodule(gil_used = true)]
 fn _geometry(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<satellite_panel_py::SatellitePanel>()?;
     m.add_class::<satellite_geometry_py::SatelliteGeometry>()?;

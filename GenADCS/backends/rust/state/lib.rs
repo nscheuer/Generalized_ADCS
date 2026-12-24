@@ -34,7 +34,7 @@ pub use state::State as NativeState;
 
 use pyo3::prelude::*;
 
-#[pymodule]
+#[pymodule(gil_used = true)]
 fn _state(_py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<crate::attitude_state_py::AttitudeState>()?;
     module.add_class::<crate::internal_state_py::InternalState>()?;

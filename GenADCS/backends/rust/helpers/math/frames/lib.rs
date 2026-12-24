@@ -36,7 +36,7 @@ mod frame_tests;
 #[path = "../../../../../tests/backends/rust/helpers/math/frames/test_conversions.rs"]
 mod conversion_tests;
 
-#[pymodule]
+#[pymodule(gil_used = true)]
 fn _frames(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     macro_rules! add{($($f:ident),*)=>{$(m.add_function(wrap_pyfunction!($f,m)?)?;)*}}
     add!(

@@ -100,7 +100,7 @@ mod simulation_sampling;
 mod control_loop;
 mod control_loop_py;
 
-#[pymodule]
+#[pymodule(gil_used = true)]
 fn _coupled(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dynamics_py::derivative, m)?)?;
     m.add_function(wrap_pyfunction!(dynamics_py::project, m)?)?;

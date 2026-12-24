@@ -29,7 +29,7 @@ mod smad_tests;
 #[path = "../../../../tests/backends/rust/environment/atmosphere/test_space_weather.rs"]
 mod space_weather_tests;
 
-#[pymodule]
+#[pymodule(gil_used = true)]
 fn _atmosphere(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(nrlmsise00_density_geodetic, m)?)?;
     m.add_function(wrap_pyfunction!(nrlmsise00_density, m)?)?;

@@ -39,7 +39,7 @@ include!("dynamics_py.rs");
 include!("time/conversions.rs");
 include!("time/conversions_py.rs");
 
-#[pymodule]
+#[pymodule(gil_used = true)]
 fn _helpers(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     macro_rules! add {($($f:ident),* $(,)?)=>{$(m.add_function(wrap_pyfunction!($f,m)?)?;)*};}
     add!(
