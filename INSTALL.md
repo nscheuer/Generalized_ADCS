@@ -31,6 +31,8 @@ The first simulation on the Python backend compiles its Numba kernels before it 
 
 For a pinned development/CI environment (including docs and C++ build tooling), use CPython 3.15 for all three backends. Install the pinned dependencies before the editable package.
 
+h5py 3.16.0 has no cp315 wheel, so pip builds it from the sdist: install the HDF5 C library and a C compiler first (`sudo apt install libhdf5-dev` on Debian/Ubuntu, `brew install hdf5` on macOS, the HDF5 Windows binary with `HDF5_DIR` set to its root). Then:
+
 ```bash
 python -m pip install -r requirements.txt
 python -m pip install --no-deps -e .

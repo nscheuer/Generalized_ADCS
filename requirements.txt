@@ -11,6 +11,12 @@
 # wheels of numpy/numba/scipy/matplotlib are the newest available. The
 # package itself (pyproject.toml requires-python) is pinned to 3.15.
 #
+# h5py 3.16.0 ships no cp315 wheel, so it builds from the sdist and needs
+# the HDF5 C library plus a C compiler first (libhdf5-dev on Debian/Ubuntu,
+# `brew install hdf5` on macOS, the HDF5 Windows binary with HDF5_DIR set).
+# The CI jobs use .github/actions/setup-hdf5. ninja is listed here because
+# build.cpp.just needs it on PATH, not only in the C++ CI job.
+#
 # Keep it consistent with pyproject.toml: the two silently drifting apart is
 # how `rich` ended up undeclared, which made `pip install .` produce a package
 # that could not be imported (fixed in 0.1.8).
@@ -35,6 +41,7 @@ matplotlib==3.11.2
 myst-parser==5.2.1
 numpy==2.5.5
 numba==0.68.1
+ninja==1.13.2
 numdifftools==0.11.2
 packaging==26.3
 pandas==3.1.2

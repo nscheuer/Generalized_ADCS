@@ -19,6 +19,11 @@ These steps install the Python backend from a checkout without compiling C++ or 
 Python 3.15 is required. See :doc:`../local_build` to compile the
 C++ and Rust backends.
 
+h5py 3.16.0 has no cp315 wheel, so pip builds it from the sdist and needs
+the HDF5 C library and a C compiler first: ``sudo apt install libhdf5-dev``
+on Debian/Ubuntu, ``brew install hdf5`` on macOS, or the HDF5 Windows binary
+with ``HDF5_DIR`` set to its root.
+
 .. tab-set::
 
    .. tab-item:: Linux

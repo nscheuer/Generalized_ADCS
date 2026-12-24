@@ -38,6 +38,7 @@ jobs:
           python .github/scripts/check_versions.py
           python -m pip install uv==0.13.17
           uv lock --check --offline
+      - uses: ./.github/actions/setup-hdf5
       - name: Install Python build dependencies
         shell: bash
         run: python -m pip install -e .

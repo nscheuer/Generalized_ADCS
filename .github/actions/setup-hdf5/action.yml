@@ -1,0 +1,33 @@
+name: Install HDF5
+description: >-
+  Provide the HDF5 C library h5py builds against. h5py 3.16.0 ships no
+  cp315 wheel on any platform, so every pip install of the package
+  compiles it from the sdist and needs headers, a linker library and a
+  C compiler. The library is kept a hard dependency: the result
+  persistence code imports h5py lazily, but the test suite imports it
+  at module level.
+runs:
+  using: composite
+  steps:
+    - name: Install HDF5 on Linux
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends libhdf5-dev pkg-config
+    - name: Install HDF5 on macOS
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        brew install hdf5 pkg-config
+        echo "HDF5_DIR=$(brew --prefix hdf5)" >> "$GITHUB_ENV"
+    - name: Install HDF5 on Windows
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $zip = "$env:RUNNER_TEMP/hdf5.zip"
+        Invoke-WebRequest -Uri 'https://github.com/HDFGroup/hdf5/releases/download/hdf5_1.14.6/hdf5-1.14.6-win-vs2022_cl.zip' -OutFile $zip
+        Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP/hdf5" -Force
+        $dir = Get-ChildItem "$env:RUNNER_TEMP/hdf5" -Directory | Select-Object -First 1
+        if (-not (Test-Path (Join-Path $dir.FullName 'include/hdf5.h'))) { throw "HDF5 headers missing in $($dir.FullName)" }
+        "HDF5_DIR=$($dir.FullName)" >> $env:GITHUB_ENV

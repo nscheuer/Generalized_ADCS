@@ -29,6 +29,7 @@ jobs:
           key: ${{ runner.os }}-py312-numba-${{ hashFiles('GenADCS/backends/python/**/*.py', 'pyproject.toml') }}
           restore-keys: |
             ${{ runner.os }}-py312-numba-
+      - uses: ./.github/actions/setup-hdf5
       - name: Verify clean editable install
         shell: bash
         run: |

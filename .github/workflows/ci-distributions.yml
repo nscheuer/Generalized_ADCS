@@ -88,6 +88,7 @@ jobs:
           python -m pip install cibuildwheel==4.4.0 twine
           python -m cibuildwheel --only "${{ matrix.target }}" *.tar.gz
           python -m twine check --strict wheelhouse/*.whl
+      - uses: ./.github/actions/setup-hdf5
       - name: Install by name in a fresh virtual environment and run all backends
         shell: bash
         env:
