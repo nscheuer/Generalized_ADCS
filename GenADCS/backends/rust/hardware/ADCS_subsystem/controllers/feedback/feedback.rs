@@ -74,3 +74,51 @@ pub trait Feedback: Send + Sync {
     fn kind(&self) -> i32;
     fn to_matrices(&self) -> (Mat3, Mat3);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{to_gain_matrix, GainInput};
+
+    fn diag(a: f64, b: f64, c: f64) -> GainInput {
+        GainInput::Matrix([
+            [a, 0.0, 0.0],
+            [0.0, b, 0.0],
+            [0.0, 0.0, c],
+        ])
+    }
+
+    #[test]
+    fn singular_gain_is_semidefinite_but_not_definite() {
+        let singular = diag(1.0, 2.0, 0.0);
+        assert!(to_gain_matrix(singular, "kp", true).is_err());
+        assert!(to_gain_matrix(singular, "kp", false).is_ok());
+    }
+
+    #[test]
+    fn zero_gain_is_semidefinite_but_not_definite() {
+        assert!(to_gain_matrix(diag(0.0, 0.0, 0.0), "kp", true).is_err());
+        assert!(to_gain_matrix(diag(0.0, 0.0, 0.0), "kp", false).is_ok());
+    }
+
+    #[test]
+    fn negative_eigenvalue_is_neither() {
+        assert!(to_gain_matrix(diag(1.0, -1.0, 1.0), "kp", true).is_err());
+        assert!(to_gain_matrix(diag(1.0, -1.0, 1.0), "kp", false).is_err());
+    }
+
+    #[test]
+    fn positive_definite_gain_passes_both_checks() {
+        assert!(to_gain_matrix(diag(1.0, 2.0, 3.0), "kp", true).is_ok());
+        assert!(to_gain_matrix(diag(1.0, 2.0, 3.0), "kp", false).is_ok());
+    }
+
+    #[test]
+    fn nonsymmetric_gain_is_rejected() {
+        let skewed = GainInput::Matrix([
+            [1.0, 0.5, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ]);
+        assert!(to_gain_matrix(skewed, "kp", false).is_err());
+    }
+}
