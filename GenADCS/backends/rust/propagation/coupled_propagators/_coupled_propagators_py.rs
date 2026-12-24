@@ -349,10 +349,13 @@ pub(super) fn simulate_coupled(
                 &mut observe,
             )
         };
-        traj.map(|(times, states)| (times, states, sampler, ctrl_ctx))
+        (traj, sampler, ctrl_ctx)
     });
-    let (times, states, sampler, ctrl_ctx) = result.map_err(integration_error)?;
+    let (traj, sampler, ctrl_ctx) = result;
+    // Warn before converting a failure, so a run that errors or is
+    // interrupted still reports its first skip.
     warn_first_skip(py, sampler.first_skip)?;
+    let (times, states) = traj.map_err(integration_error)?;
     let width = states.first().map_or(0, Vec::len);
     let array = Array2::from_shape_vec(
         (states.len(), width),
@@ -516,7 +519,11 @@ pub(super) fn simulate_constellation_coupled(
     let (full, remainder) = super::split_duration(tf, dt);
     let total_steps = full + usize::from(remainder > 0.0);
 
-    let result = py.detach(move || -> Result<_, IntegrationError<PyErr>> {
+    let (result, first_skips) = py.detach(
+        move || -> (
+            Result<_, IntegrationError<PyErr>>,
+            Vec<Option<(usize, f64)>>,
+        ) {
         let mut times = vec![0.0_f64];
         let mut recorded_states: Vec<Vec<Vec<f64>>> = (0..n_sats).map(|_| Vec::new()).collect();
 
@@ -530,23 +537,39 @@ pub(super) fn simulate_constellation_coupled(
             let on_sensor = sensor_every > 0;
             if let Some(ctx) = ctrl_ctxs[s].as_mut() {
                 if on_obc || on_sensor {
-                    ctx.step_state_machines(0.0, &state_vecs[s], &mut samplers[s], &mut rt_vec[s], on_obc, on_sensor)
-                        .map_err(IntegrationError::Native)?;
+                    if let Err(e) = ctx
+                        .step_state_machines(0.0, &state_vecs[s], &mut samplers[s], &mut rt_vec[s], on_obc, on_sensor)
+                        .map_err(IntegrationError::Native)
+                    {
+                        return (Err(e), samplers.iter().map(|s| s.first_skip).collect());
+                    }
                 }
             }
             if on_sensor {
                 let requests = ctrl_ctxs[s].as_ref().and_then(|ctx| ctx.requested_commands());
-                samplers[s]
+                if let Err(e) = samplers[s]
                     .sample_with_requests(&state_vecs[s], 0.0, 0, &rt_vec[s], requests)
-                    .map_err(|msg| IntegrationError::Native(format!("satellite {s}: {msg}")))?;
+                    .map_err(|msg| IntegrationError::Native(format!("satellite {s}: {msg}")))
+                {
+                    return (Err(e), samplers.iter().map(|s| s.first_skip).collect());
+                }
                 if let Some(ctx) = ctrl_ctxs[s].as_mut() {
-                    ctx.step_control(0.0, &state_vecs[s], &samplers[s], &mut rt_vec[s])
-                        .map_err(IntegrationError::Native)?;
+                    if let Err(e) = ctx
+                        .step_control(0.0, &state_vecs[s], &samplers[s], &mut rt_vec[s])
+                        .map_err(IntegrationError::Native)
+                    {
+                        return (Err(e), samplers.iter().map(|s| s.first_skip).collect());
+                    }
                 }
             }
             samplers[s].record(on_sensor);
             if let Some(ctx) = ctrl_ctxs[s].as_mut() {
-                ctx.record(0.0, &state_vecs[s]).map_err(IntegrationError::Native)?;
+                if let Err(e) = ctx
+                    .record(0.0, &state_vecs[s])
+                    .map_err(IntegrationError::Native)
+                {
+                    return (Err(e), samplers.iter().map(|s| s.first_skip).collect());
+                }
             }
             recorded_states[s].push(state_vecs[s].clone());
             let _ = (sensor_interval, obc_interval);
@@ -635,7 +658,7 @@ pub(super) fn simulate_constellation_coupled(
         };
         let started = std::time::Instant::now();
         let mut reported = 0usize;
-        run_members(
+        if let Err(e) = run_members(
             &mut members,
             total_steps,
             threads,
@@ -660,17 +683,28 @@ pub(super) fn simulate_constellation_coupled(
                 }
                 Ok(())
             },
-        )?;
+        ) {
+            return (Err(e), members.iter().map(|m| m.sampler.first_skip).collect());
+        }
         if progress {
             write_progress("\n");
         }
         if let Some(last) = times.last_mut() {
             *last = tf;
         }
-        Ok((times, members))
+        (Ok((times, members)), Vec::new())
     });
 
-    let (times, members) = result.map_err(integration_error)?;
+    let (times, members) = match result {
+        Ok(pair) => pair,
+        Err(error) => {
+            // Warn before converting the failure, as in simulate_coupled.
+            for first_skip in first_skips {
+                warn_first_skip(py, first_skip)?;
+            }
+            return Err(integration_error(error));
+        }
+    };
     for member in &members {
         warn_first_skip(py, member.sampler.first_skip)?;
     }

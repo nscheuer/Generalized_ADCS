@@ -59,6 +59,20 @@ void warn_first_skip(const omni::propagation::Runtime &runtime) {
     py::module_::import("GenADCS.backends.shared.skipped_updates")
         .attr("warn_first_skip")(runtime.first_skip->first, runtime.first_skip->second);
 }
+
+// Run the loop with the GIL released, then warn. Warn before rethrowing too,
+// so a run that fails or is interrupted still reports its first skip.
+template <typename Run>
+auto run_warned(const omni::propagation::Runtime &runtime, Run &&run) {
+  try {
+    auto result = run();
+    warn_first_skip(runtime);
+    return result;
+  } catch (...) {
+    warn_first_skip(runtime);
+    throw;
+  }
+}
 hardware::Sensor as_sensor(py::handle value) {
   namespace sensors = hardware::sensors;
   // Check the derived sensor before its base to preserve its concrete type.
@@ -1176,18 +1190,15 @@ void bind_uncoupled(py::module_ &module) {
                                               sensors,
                                               model ? &*model : nullptr);
         ctrl_ctx.estimator_models = estimator_models_from_python(estimator_models);
-        omni::propagation::SeparateSimulation result;
-        {
+        return run_warned(native_runtime, [&] {
           py::gil_scoped_release release;
-          result = omni::propagation::simulate_uncoupled(initial, mu, initial_julian_date,
+          return omni::propagation::simulate_uncoupled(initial, mu, initial_julian_date,
               dt, tf, record_every, native_runtime, std::move(sensors), estimator,
               sensor_every, seed, std::move(fields), attitude_mode,
               progress, progress_chunk_steps, &ctrl_ctx, ignore_thruster_force,
               sgp4 ? &*sgp4 : nullptr, orbit_estimator, use_estimated_orbit,
               check_interrupted, sgp4_residual_s);
-        }
-        warn_first_skip(native_runtime);
-        return result;
+        });
       }, py::arg("initial"), py::arg("mu"), py::arg("initial_julian_date"),
       py::arg("dt"), py::arg("tf"), py::arg("record_every"), py::arg("runtime"),
       py::arg("adcs"), py::arg("seed"), py::arg("fields"),
@@ -1228,17 +1239,14 @@ void bind_uncoupled(py::module_ &module) {
                                      ? 0
                                      : adcs.attr("N").cast<int>();
         const auto [orbit_estimator, use_estimated_orbit] = orbit_option(adcs);
-        omni::propagation::SeparateSimulation result;
-        {
+        return run_warned(native_runtime, [&] {
           py::gil_scoped_release release;
-          result = omni::propagation::simulate_coupled(
+          return omni::propagation::simulate_coupled(
               initial, initial_julian_date, dt, tf, record_every, native_runtime,
               std::move(sensors), estimator, sensor_every, seed, std::move(fields), adaptive, rtol,
               atol, max_step, min_step, progress, progress_chunk_steps, &ctrl_ctx,
               orbit_estimator, use_estimated_orbit, check_interrupted);
-        }
-        warn_first_skip(native_runtime);
-        return result;
+        });
       },
       py::arg("initial"), py::arg("initial_julian_date"), py::arg("dt"), py::arg("tf"),
       py::arg("record_every"), py::arg("runtime"), py::arg("adcs"), py::arg("seed"),
@@ -1308,15 +1316,21 @@ void bind_uncoupled(py::module_ &module) {
           std::tie(m.orbit_estimator, m.use_estimated_orbit) = orbit_option(adcs);
           members.push_back(std::move(m));
         }
+        const auto warn_all = [&] {
+          for (const auto &member : members)
+            warn_first_skip(member.runtime);
+        };
         std::vector<omni::propagation::SeparateSimulation> results;
-        {
+        try {
           py::gil_scoped_release release;
           results = omni::propagation::simulate_constellation_coupled(
               members, initial_julian_date, dt, tf, record_every, std::move(fields), progress,
               progress_chunk_steps, check_interrupted, threads);
+        } catch (...) {
+          warn_all();
+          throw;
         }
-        for (const auto &member : members)
-          warn_first_skip(member.runtime);
+        warn_all();
         return results;
       },
       py::arg("initials"), py::arg("initial_julian_date"), py::arg("dt"), py::arg("tf"),

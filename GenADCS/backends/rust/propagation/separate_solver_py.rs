@@ -180,7 +180,7 @@ pub(super) fn simulate_uncoupled(
         &mut ephemerides,
         0,
     )?;
-    let (result, signal_error) = py.detach(move || {
+    let (result, sampler, ctrl_ctx, signal_error) = py.detach(move || {
         let mut signal_error = None;
         let mut observe =
             |t: f64,
@@ -241,16 +241,15 @@ pub(super) fn simulate_uncoupled(
             &mut observe,
             sgp4.as_ref().map(|record| (record, sgp4_residual_s)),
         );
-        (
-            result.map(|(times, states)| (times, states, sampler, ctrl_ctx)),
-            signal_error,
-        )
+        (result, sampler, ctrl_ctx, signal_error)
     });
+    // Warn before converting a failure, so an interrupted or failed run
+    // still reports its first skip.
+    warn_first_skip(py, sampler.first_skip)?;
     if let Some(error) = signal_error {
         return Err(error);
     }
-    let (times, states, sampler, ctrl_ctx) = result.map_err(PyValueError::new_err)?;
-    warn_first_skip(py, sampler.first_skip)?;
+    let (times, states) = result.map_err(PyValueError::new_err)?;
     let width = states.first().map_or(0, Vec::len);
     let array = Array2::from_shape_vec(
         (states.len(), width),
