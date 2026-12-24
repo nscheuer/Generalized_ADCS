@@ -192,7 +192,13 @@ def keplerian_to_cartesian(
     return _keplerian_to_cartesian(np.asarray(elements, dtype=np.float64), float(mu))
 
 
-@dataclass(slots=True)
+def _optional_array_equal(left: object, right: object) -> bool:
+    if left is None or right is None:
+        return left is right
+    return np.array_equal(np.asarray(left), np.asarray(right))
+
+
+@dataclass(slots=True, eq=False)
 class OrbitalState:
     r"""Spacecraft orbital state with Cartesian vectors, epoch, and optional ephemeris.
 
@@ -227,6 +233,25 @@ class OrbitalState:
     _sgp4_epoch: tuple[float, float] | None = field(
         default=None, init=False, repr=False, compare=False
     )
+
+    def __eq__(self, other: object) -> bool:
+        # See AttitudeState: array fields need np.array_equal for a bool result.
+        if not isinstance(other, OrbitalState):
+            return NotImplemented
+        return (
+            _optional_array_equal(self._position, other._position)
+            and _optional_array_equal(self._velocity, other._velocity)
+            and self.julian_date == other.julian_date
+            and self.ephemeris is other.ephemeris
+            and self._keplerian_elements == other._keplerian_elements
+            and self._body_positions.keys() == other._body_positions.keys()
+            and all(
+                np.array_equal(self._body_positions[key], other._body_positions[key])
+                for key in self._body_positions
+            )
+        )
+
+    __hash__ = None  # type: ignore[assignment]
 
     def __post_init__(self) -> None:
         self.julian_date = float(self.julian_date)

@@ -16,7 +16,7 @@ from .field_specs import FIELD_SPECS, RESULT_FIELDS, SENSOR_FIELDS as SENSOR_FIE
 from .satellite_configuration import to_satellite as rebuild_satellite
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, eq=False)
 class SatelliteResult:
     """Samples for one satellite at elapsed times in seconds.
 
@@ -37,6 +37,24 @@ class SatelliteResult:
     satellite_config: dict
     estimated_bias_sensors: list[dict[str, Any]] | None = None
     _backend: str = field(default="", init=False, repr=False)
+
+    def __eq__(self, other: object) -> bool:
+        # See AttitudeState: array fields need np.array_equal for a bool result.
+        if not isinstance(other, SatelliteResult):
+            return NotImplemented
+        return (
+            np.array_equal(np.asarray(self.times_s), np.asarray(other.times_s))
+            and self.fields.keys() == other.fields.keys()
+            and all(
+                np.array_equal(np.asarray(self.fields[name]), np.asarray(other.fields[name]))
+                for name in self.fields
+            )
+            and self.satellite_config == other.satellite_config
+            and self.estimated_bias_sensors == other.estimated_bias_sensors
+            and self._backend == other._backend
+        )
+
+    __hash__ = None  # type: ignore[assignment]
 
     def to_satellite(self, partial: bool = False):
         """Rebuild the satellite that produced these samples.

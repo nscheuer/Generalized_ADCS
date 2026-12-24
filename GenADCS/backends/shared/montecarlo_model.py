@@ -7,12 +7,25 @@ from typing import Any
 import numpy as np
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class SatelliteWithDipole:
     """Keep the prediction dipole separate from the plant's magnetic torque."""
 
     design_satellite: Any
     model_residual_dipole: np.ndarray
+
+    def __eq__(self, other: object) -> bool:
+        # See AttitudeState: array fields need np.array_equal for a bool result.
+        if not isinstance(other, SatelliteWithDipole):
+            return NotImplemented
+        return (
+            self.design_satellite == other.design_satellite
+            and np.array_equal(
+                np.asarray(self.model_residual_dipole), np.asarray(other.model_residual_dipole)
+            )
+        )
+
+    __hash__ = None  # type: ignore[assignment]
 
     @property
     def geometry(self) -> Any:
