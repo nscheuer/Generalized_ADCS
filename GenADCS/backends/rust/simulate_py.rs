@@ -608,4 +608,25 @@ mod tests {
             assert!(!takes_samples(flight, adcs, &estimator, None).unwrap());
         })
     }
+
+    #[test]
+    fn non_dict_samples_are_a_value_error() {
+        use numpy::ndarray::Array2;
+        use numpy::IntoPyArray;
+        use pyo3::types::PyTuple;
+
+        Python::attach(|py| {
+            let times = numpy::PyArray1::from_vec(py, vec![0.0, 1.0]).into_any();
+            let states = Array2::<f64>::zeros((2, 13)).into_pyarray(py).into_any();
+            let result = PyTuple::new(py, [times, states, PyList::empty(py).into_any()])
+                .unwrap()
+                .into_any();
+            let err = match super::select_rows(py, result, 1.0, 1, true) {
+                Ok(_) => panic!("expected a ValueError for non-dict samples"),
+                Err(err) => err,
+            };
+            assert!(err.is_instance_of::<pyo3::exceptions::PyValueError>(py));
+            assert!(err.to_string().contains("native samples must be a dict"));
+        })
+    }
 }
