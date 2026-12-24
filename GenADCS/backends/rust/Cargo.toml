@@ -16,6 +16,7 @@ codegen-units = 1
 
 [workspace.package]
 version = "0.3.0"
+rust-version = "1.85"
 
 [workspace]
 resolver = "2"

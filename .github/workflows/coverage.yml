@@ -36,9 +36,9 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ${{ env.NUMBA_CACHE_DIR }}
-          key: ${{ runner.os }}-py312-numba-${{ hashFiles('GenADCS/backends/python/**/*.py', 'pyproject.toml') }}
+          key: ${{ runner.os }}-py315-numba-${{ hashFiles('GenADCS/backends/python/**/*.py', 'pyproject.toml') }}
           restore-keys: |
-            ${{ runner.os }}-py312-numba-
+            ${{ runner.os }}-py315-numba-
       - uses: ./.github/actions/setup-hdf5
       - name: Install
         run: |

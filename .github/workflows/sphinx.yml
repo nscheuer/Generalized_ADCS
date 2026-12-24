@@ -29,7 +29,7 @@ jobs:
         pip install -r docs/requirements.txt
     # The Python module pages have C++ and Rust tabs that autodoc the compiled
     # extensions; without them every C++/Rust tab is an import failure, and -W
-    # below fails the build. Use the ubuntu-latest / Python 3.12 extensions
+    # below fails the build. Use the ubuntu-latest / Python 3.15 extensions
     # that the C++ and Rust jobs in ci.yml uploaded (same runner and Python).
     - uses: actions/download-artifact@v4
       with:
