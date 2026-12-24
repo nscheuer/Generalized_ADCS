@@ -64,7 +64,7 @@ def wheel(
     target: str,
     *,
     tag: str | None = None,
-    abi: str = "cp312",
+    abi: str = "cp315",
     metadata: bytes = METADATA,
     code: bytes = b"source",
     leaps: bytes | None = TABLE,
@@ -74,8 +74,8 @@ def wheel(
     dist = dist / ("dist-" + target)
     dist.mkdir()
     prefix = "genadcs-1.0.0.dist-info/"
-    with zipfile.ZipFile(dist / f"genadcs-1.0.0-cp312-{abi}-{target}.whl", "w") as archive:
-        tags = "".join(f"Tag: cp312-{abi}-{p}\n" for p in (tag or target).split("."))
+    with zipfile.ZipFile(dist / f"genadcs-1.0.0-cp315-{abi}-{target}.whl", "w") as archive:
+        tags = "".join(f"Tag: cp315-{abi}-{p}\n" for p in (tag or target).split("."))
         archive.writestr(prefix + "WHEEL", "Root-Is-Purelib: false\n" + tags)
         archive.writestr(prefix + "METADATA", metadata)
         archive.writestr(prefix + "RECORD", b"fixture")
@@ -84,9 +84,9 @@ def wheel(
         archive.writestr(INIT, code)
         if leaps is not None:
             archive.writestr(LEAPS, leaps)
-        suffix = {WIN: ".cp312-win_amd64.pyd", LINUX: ".cpython-312-x86_64-linux-gnu.so"}
+        suffix = {WIN: ".cp315-win_amd64.pyd", LINUX: ".cpython-315-x86_64-linux-gnu.so"}
         for name in modules:
-            archive.writestr(name + suffix.get(target, ".cpython-312-darwin.so"), b"fixture")
+            archive.writestr(name + suffix.get(target, ".cpython-315-darwin.so"), b"fixture")
 
 
 def test_complete_set(candidate: Candidate) -> None:
@@ -107,7 +107,7 @@ def test_complete_set(candidate: Candidate) -> None:
         (MAC, {"metadata": METADATA.replace(b"3.10", b"3.11")}, "Requires-Python differs"),
         (MAC, {"metadata": METADATA + b"Requires-Dist: fake\n"}, "Dependency drift"),
         (MAC, {"modules": MODULES[:1]}, "rust extensions"),
-        (MAC, {"abi": "cp311"}, "Unexpected ABI"),
+        (MAC, {"abi": "cp314"}, "Unexpected ABI"),
         ("macosx_26_0_arm64", {}, "excludes macOS"),
         ("macosx_14_0_x86_64", {}, "Unexpected platform"),
         (None, {}, "Expected one artifact"),
