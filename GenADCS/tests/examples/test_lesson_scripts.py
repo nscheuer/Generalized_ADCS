@@ -363,7 +363,7 @@ def test_backends_agree(agreement: Agreement, tmp_path_factory: pytest.TempPathF
     reference_backend = available[0]
     reference = printed_numbers(runs[reference_backend].stdout, agreement.ignore)
     assert reference, "the lesson printed no numbers"
-    problems = []
+    problems: list[str] = []
     for backend in available[1:]:
         other = printed_numbers(runs[backend].stdout, agreement.ignore)
         if len(other) != len(reference):

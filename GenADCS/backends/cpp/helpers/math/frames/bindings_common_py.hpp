@@ -34,7 +34,8 @@ inline py::array_t<double> matrix_to_array(const omni_frames::Matrix3 &matrix) {
 
 inline py::array_t<double> as_array(py::handle value, const char *name, py::ssize_t rank,
                                     py::ssize_t first_extent, py::ssize_t second_extent = -1) {
-  py::array array = py::array_t<double, py::array::c_style | py::array::forcecast>::ensure(value);
+  using DenseArray = py::array_t<double, py::array::c_style | py::array::forcecast>;
+  py::array array = DenseArray::ensure(value);
   if (!array) {
     throw py::type_error(std::string(name) + " must be convertible to a float64 array");
   }

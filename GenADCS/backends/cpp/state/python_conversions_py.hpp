@@ -28,8 +28,8 @@ inline py::array as_array(py::handle value, const char *name, int ndim, py::ssiz
 }
 
 template <int Size> Eigen::Matrix<double, Size, 1> fixed(py::handle value, const char *name) {
-  auto array = py::array_t<double, py::array::c_style | py::array::forcecast>(
-      as_array(value, name, 1, Size));
+  using DenseArray = py::array_t<double, py::array::c_style | py::array::forcecast>;
+  DenseArray array(as_array(value, name, 1, Size));
   auto data = array.unchecked<1>();
   Eigen::Matrix<double, Size, 1> result;
   for (int index = 0; index < Size; ++index) {
@@ -66,8 +66,8 @@ inline py::object ephemeris_object(const std::shared_ptr<const EphemerisProvider
 }
 
 inline Eigen::VectorXd variable(py::handle value, const char *name) {
-  auto array =
-      py::array_t<double, py::array::c_style | py::array::forcecast>(as_array(value, name, 1));
+  using DenseArray = py::array_t<double, py::array::c_style | py::array::forcecast>;
+  DenseArray array(as_array(value, name, 1));
   auto data = array.unchecked<1>();
   Eigen::VectorXd result(array.size());
   for (py::ssize_t index = 0; index < array.size(); ++index) {
