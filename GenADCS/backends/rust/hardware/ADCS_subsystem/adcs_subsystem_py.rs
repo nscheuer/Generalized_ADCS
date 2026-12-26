@@ -21,13 +21,6 @@ fn positive_integer(value: &Bound<'_, PyAny>) -> PyResult<usize> {
     usize::try_from(value).map_err(|_| PyValueError::new_err("N must be a positive integer"))
 }
 
-/// Sensors, actuators, estimators and controller of one spacecraft.
-///
-/// Create the subsystem from sequences of reaction wheels, magnetorquers, thrusters and sensors;
-/// their order sets the order of the readings and commands. N is the number of solver steps between
-/// ADCS ticks (a positive integer). estimator and controller are the subsystem defaults, and
-/// state_machine can select others by mode. orbit_estimator requires a GNSS sensor; with
-/// use_estimated_orbit true (default), attitude references use its orbit estimate.
 type PyADCSSubsystemInner = NativeADCSSubsystem<
     Py<PyAny>,
     Py<PyAny>,
@@ -39,6 +32,13 @@ type PyADCSSubsystemInner = NativeADCSSubsystem<
     Py<PyAny>,
 >;
 
+/// Sensors, actuators, estimators and controller of one spacecraft.
+///
+/// Create the subsystem from sequences of reaction wheels, magnetorquers, thrusters and sensors;
+/// their order sets the order of the readings and commands. N is the number of solver steps between
+/// ADCS ticks (a positive integer). estimator and controller are the subsystem defaults, and
+/// state_machine can select others by mode. orbit_estimator requires a GNSS sensor; with
+/// use_estimated_orbit true (default), attitude references use its orbit estimate.
 #[pyclass(name = "ADCSSubsystem")]
 pub struct ADCSSubsystem {
     inner: PyADCSSubsystemInner,

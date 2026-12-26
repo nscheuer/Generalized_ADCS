@@ -1372,13 +1372,13 @@ fn allocate_linfinity<'py>(
     )
 }
 
+type AllocatorOutput<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
+
 /// Return (u_rw, u_mtq): wheel torques (N m) and magnetorquer dipoles (A m^2) that produce the
 /// largest feasible part of the body torque tau_ref (N m) along its direction, with the least
 /// normalized effort at that torque. a_rw and a_mtq hold the wheel and magnetorquer axes as columns
 /// (3 rows), b_body is the magnetic field in body axes (tesla), and rw_max_torque (N m) and
 /// mtq_max_dipole (A m^2) are the limits. The result is zero for a zero tau_ref.
-type AllocatorOutput<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
-
 #[pyfunction]
 fn allocate_lp<'py>(
     py: Python<'py>,
