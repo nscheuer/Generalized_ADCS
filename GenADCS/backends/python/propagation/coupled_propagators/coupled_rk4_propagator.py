@@ -82,7 +82,7 @@ from ._estimator_tick import (  # noqa: F401  (re-exported for the other loops)
 from ._state_layout import pack_state, unpack_state
 
 
-@njit(cache=True, nogil=True)
+@njit(cache=True, nogil=True, inline="always")
 def _rk4_step(y: np.ndarray, epoch_jd: float, dt: float, p: _Runtime) -> np.ndarray:
     return rk4_with_wheel_events(y, epoch_jd, dt, p, _derivative)
 
