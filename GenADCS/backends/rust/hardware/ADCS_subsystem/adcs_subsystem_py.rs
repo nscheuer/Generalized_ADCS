@@ -1,13 +1,14 @@
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyTuple};
+use pyo3::IntoPyObjectExt;
 use pyo3::PyTypeInfo;
 
 use super::adcs_subsystem::ADCSSubsystem as NativeADCSSubsystem;
 use super::estimator::attitude_estimator::PyAttitudeEstimator;
 use super::estimator::orbit_estimator::PyOrbitEstimator;
 
-fn positive_integer(value: &PyAny) -> PyResult<usize> {
+fn positive_integer(value: &Bound<'_, PyAny>) -> PyResult<usize> {
     if value.is_instance_of::<PyBool>() {
         return Err(PyValueError::new_err("N must be a positive integer"));
     }
@@ -27,27 +28,49 @@ fn positive_integer(value: &PyAny) -> PyResult<usize> {
 /// ADCS ticks (a positive integer). estimator and controller are the subsystem defaults, and
 /// state_machine can select others by mode. orbit_estimator requires a GNSS sensor; with
 /// use_estimated_orbit true (default), attitude references use its orbit estimate.
+type PyADCSSubsystemInner = NativeADCSSubsystem<
+    Py<PyAny>,
+    Py<PyAny>,
+    Py<PyAny>,
+    Py<PyAny>,
+    Py<PyAny>,
+    Py<PyAny>,
+    Py<PyAny>,
+    Py<PyAny>,
+>;
+
 #[pyclass(name = "ADCSSubsystem")]
 pub struct ADCSSubsystem {
-    inner: NativeADCSSubsystem<PyObject, PyObject, PyObject, PyObject, PyObject, PyObject, PyObject, PyObject>,
-    estimator_object: Option<PyObject>,
-    state_machine_object: Option<PyObject>,
-    controller_object: Option<PyObject>,
+    inner: PyADCSSubsystemInner,
+    estimator_object: Option<Py<PyAny>>,
+    state_machine_object: Option<Py<PyAny>>,
+    controller_object: Option<Py<PyAny>>,
 }
 
-fn check_orbit_estimator(py: Python<'_>, value: Option<&PyObject>, sensors: &[PyObject]) -> PyResult<()> {
+fn check_orbit_estimator(
+    py: Python<'_>,
+    value: Option<&Py<PyAny>>,
+    sensors: &[Py<PyAny>],
+) -> PyResult<()> {
     let Some(object) = value else {
         return Ok(());
     };
-    if !object.as_ref(py).is_instance(PyOrbitEstimator::type_object(py))? {
-        return Err(PyTypeError::new_err("orbit_estimator must be an OrbitEstimator"));
+    if !object
+        .bind(py)
+        .is_instance(&PyOrbitEstimator::type_object(py).into_any())?
+    {
+        return Err(PyTypeError::new_err(
+            "orbit_estimator must be an OrbitEstimator",
+        ));
     }
     for sensor in sensors {
-        if sensor.as_ref(py).get_type().name()? == "GNSS" {
+        if sensor.bind(py).get_type().name()? == "GNSS" {
             return Ok(());
         }
     }
-    Err(PyValueError::new_err("an orbit estimator requires at least one GNSS sensor"))
+    Err(PyValueError::new_err(
+        "an orbit estimator requires at least one GNSS sensor",
+    ))
 }
 
 #[pymethods]
@@ -57,22 +80,22 @@ impl ADCSSubsystem {
     #[allow(non_snake_case)]
     fn new(
         py: Python<'_>,
-        reaction_wheels: Option<Vec<PyObject>>,
-        magnetorquers: Option<Vec<PyObject>>,
-        thrusters: Option<Vec<PyObject>>,
-        sensors: Option<Vec<PyObject>>,
-        #[pyo3(from_py_with = "positive_integer")] N: usize,
-        estimator: Option<PyObject>,
-        state_machine: Option<PyObject>,
-        controller: Option<PyObject>,
-        orbit_estimator: Option<PyObject>,
+        reaction_wheels: Option<Vec<Py<PyAny>>>,
+        magnetorquers: Option<Vec<Py<PyAny>>>,
+        thrusters: Option<Vec<Py<PyAny>>>,
+        sensors: Option<Vec<Py<PyAny>>>,
+        #[pyo3(from_py_with = positive_integer)] N: usize,
+        estimator: Option<Py<PyAny>>,
+        state_machine: Option<Py<PyAny>>,
+        controller: Option<Py<PyAny>>,
+        orbit_estimator: Option<Py<PyAny>>,
         use_estimated_orbit: bool,
     ) -> PyResult<Self> {
         let n = N;
         if let Some(ref object) = estimator {
             if !object
-                .as_ref(py)
-                .is_instance(PyAttitudeEstimator::type_object(py))?
+                .bind(py)
+                .is_instance(&PyAttitudeEstimator::type_object(py).into_any())?
             {
                 return Err(PyTypeError::new_err(
                     "estimator must be an AttitudeEstimator",
@@ -103,38 +126,42 @@ impl ADCSSubsystem {
     }
 
     #[getter]
-    fn reaction_wheels(&self, py: Python<'_>) -> PyObject {
-        PyTuple::new(py, &self.inner.reaction_wheels).into()
+    fn reaction_wheels(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(PyTuple::new(py, &self.inner.reaction_wheels)?
+            .into_any()
+            .unbind())
     }
     #[setter]
-    fn set_reaction_wheels(&mut self, value: Vec<PyObject>) {
+    fn set_reaction_wheels(&mut self, value: Vec<Py<PyAny>>) {
         self.inner.reaction_wheels = value;
     }
 
     #[getter]
-    fn magnetorquers(&self, py: Python<'_>) -> PyObject {
-        PyTuple::new(py, &self.inner.magnetorquers).into()
+    fn magnetorquers(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(PyTuple::new(py, &self.inner.magnetorquers)?
+            .into_any()
+            .unbind())
     }
     #[setter]
-    fn set_magnetorquers(&mut self, value: Vec<PyObject>) {
+    fn set_magnetorquers(&mut self, value: Vec<Py<PyAny>>) {
         self.inner.magnetorquers = value;
     }
 
     #[getter]
-    fn thrusters(&self, py: Python<'_>) -> PyObject {
-        PyTuple::new(py, &self.inner.thrusters).into()
+    fn thrusters(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(PyTuple::new(py, &self.inner.thrusters)?.into_any().unbind())
     }
     #[setter]
-    fn set_thrusters(&mut self, value: Vec<PyObject>) {
+    fn set_thrusters(&mut self, value: Vec<Py<PyAny>>) {
         self.inner.thrusters = value;
     }
 
     #[getter]
-    fn sensors(&self, py: Python<'_>) -> PyObject {
-        PyTuple::new(py, &self.inner.sensors).into()
+    fn sensors(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(PyTuple::new(py, &self.inner.sensors)?.into_any().unbind())
     }
     #[setter]
-    fn set_sensors(&mut self, value: Vec<PyObject>) {
+    fn set_sensors(&mut self, value: Vec<Py<PyAny>>) {
         self.inner.sensors = value;
     }
 
@@ -145,33 +172,34 @@ impl ADCSSubsystem {
     }
     #[setter]
     #[allow(non_snake_case)]
-    fn set_N(&mut self, value: &PyAny) -> PyResult<()> {
+    fn set_N(&mut self, value: &Bound<'_, PyAny>) -> PyResult<()> {
         self.inner.N = positive_integer(value)?;
         Ok(())
     }
 
     #[getter]
-    fn estimator(&self, py: Python<'_>) -> PyObject {
+    fn estimator(&self, py: Python<'_>) -> Py<PyAny> {
         self.estimator_object
             .as_ref()
             .map(|value| value.clone_ref(py))
             .unwrap_or_else(|| py.None())
     }
     #[setter]
-    fn set_estimator(&mut self, py: Python<'_>, value: &PyAny) {
+    fn set_estimator(&mut self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
         self.estimator_object = if value.is_none() {
             None
         } else {
-            Some(value.into_py(py))
+            Some(value.into_py_any(py)?)
         };
         self.inner.estimator = self
             .estimator_object
             .as_ref()
             .map(|object| object.clone_ref(py));
+        Ok(())
     }
 
     #[getter]
-    fn orbit_estimator(&self, py: Python<'_>) -> PyObject {
+    fn orbit_estimator(&self, py: Python<'_>) -> Py<PyAny> {
         self.inner
             .orbit_estimator
             .as_ref()
@@ -179,8 +207,12 @@ impl ADCSSubsystem {
             .unwrap_or_else(|| py.None())
     }
     #[setter]
-    fn set_orbit_estimator(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
-        let object = if value.is_none() { None } else { Some(value.into_py(py)) };
+    fn set_orbit_estimator(&mut self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let object = if value.is_none() {
+            None
+        } else {
+            Some(value.into_py_any(py)?)
+        };
         check_orbit_estimator(py, object.as_ref(), &self.inner.sensors)?;
         self.inner.orbit_estimator = object;
         Ok(())
@@ -196,42 +228,44 @@ impl ADCSSubsystem {
     }
 
     #[getter]
-    fn state_machine(&self, py: Python<'_>) -> PyObject {
+    fn state_machine(&self, py: Python<'_>) -> Py<PyAny> {
         self.state_machine_object
             .as_ref()
             .map(|value| value.clone_ref(py))
             .unwrap_or_else(|| py.None())
     }
     #[setter]
-    fn set_state_machine(&mut self, py: Python<'_>, value: &PyAny) {
+    fn set_state_machine(&mut self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
         self.state_machine_object = if value.is_none() {
             None
         } else {
-            Some(value.into_py(py))
+            Some(value.into_py_any(py)?)
         };
         self.inner.state_machine = self
             .state_machine_object
             .as_ref()
             .map(|object| object.clone_ref(py));
+        Ok(())
     }
 
     #[getter]
-    fn controller(&self, py: Python<'_>) -> PyObject {
+    fn controller(&self, py: Python<'_>) -> Py<PyAny> {
         self.controller_object
             .as_ref()
             .map(|value| value.clone_ref(py))
             .unwrap_or_else(|| py.None())
     }
     #[setter]
-    fn set_controller(&mut self, py: Python<'_>, value: &PyAny) {
+    fn set_controller(&mut self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
         self.controller_object = if value.is_none() {
             None
         } else {
-            Some(value.into_py(py))
+            Some(value.into_py_any(py)?)
         };
         self.inner.controller = self
             .controller_object
             .as_ref()
             .map(|object| object.clone_ref(py));
+        Ok(())
     }
 }

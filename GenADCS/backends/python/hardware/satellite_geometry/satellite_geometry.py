@@ -4,7 +4,7 @@ from typing import cast
 from .satellite_panel import SatellitePanel
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, eq=False)
 class SatelliteGeometry:
     r"""Satellite structural geometry and mass properties.
 
@@ -24,3 +24,17 @@ class SatelliteGeometry:
         default_factory=lambda: cast(list[SatellitePanel], [])
     )
     center_of_mass: tuple[float, float, float] = (0.0, 0.0, 0.0)
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, SatelliteGeometry):
+            return NotImplemented
+        import numpy as np
+
+        return (
+            self.mass == other.mass
+            and np.array_equal(np.asarray(self.inertia), np.asarray(other.inertia))
+            and self.panels == other.panels
+            and self.center_of_mass == other.center_of_mass
+        )
+
+    __hash__ = None  # type: ignore[assignment]

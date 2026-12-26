@@ -1,6 +1,7 @@
 #![allow(non_local_definitions)]
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::IntoPyObjectExt;
 
 #[allow(dead_code)]
 #[path = "../../helpers/earth_constants.rs"]
@@ -55,8 +56,8 @@ mod test_sensor;
 #[path = "../../../../tests/backends/rust/hardware/ADCS_subsystem/test_adcs_state_machine.rs"]
 mod test_adcs_state_machine;
 
-#[pymodule]
-fn _subsystem(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
+#[pymodule(gil_used = true)]
+fn _subsystem(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     sensors::register(m)?;
     goals::goals_py::register(m)?;
     controllers::controllers_py::register(m)?;

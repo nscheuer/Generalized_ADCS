@@ -1,10 +1,11 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::IntoPyObjectExt;
 
 use super::satellite_geometry::SatelliteGeometry as NativeSatelliteGeometry;
 use super::satellite_panel_py::SatellitePanel;
 
-fn vector3(py: Python<'_>, value: &PyAny, name: &str) -> PyResult<[f64; 3]> {
+fn vector3(py: Python<'_>, value: &Bound<'_, PyAny>, name: &str) -> PyResult<[f64; 3]> {
     let values: Vec<f64> = py
         .import("numpy")?
         .call_method1("asarray", (value,))?
@@ -19,7 +20,7 @@ fn vector3(py: Python<'_>, value: &PyAny, name: &str) -> PyResult<[f64; 3]> {
     Ok([values[0], values[1], values[2]])
 }
 
-fn matrix3(py: Python<'_>, value: &PyAny) -> PyResult<[[f64; 3]; 3]> {
+fn matrix3(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<[[f64; 3]; 3]> {
     let values: Vec<Vec<f64>> = py
         .import("numpy")?
         .call_method1("asarray", (value,))?
@@ -49,9 +50,9 @@ fn matrix3(py: Python<'_>, value: &PyAny) -> PyResult<[[f64; 3]; 3]> {
 #[pyclass(name = "SatelliteGeometry")]
 pub struct SatelliteGeometry {
     inner: NativeSatelliteGeometry,
-    inertia_value: PyObject,
-    center_value: PyObject,
-    panel_values: Vec<PyObject>,
+    inertia_value: Py<PyAny>,
+    center_value: Py<PyAny>,
+    panel_values: Vec<Py<PyAny>>,
 }
 
 #[pymethods]
@@ -61,25 +62,30 @@ impl SatelliteGeometry {
     fn new(
         py: Python<'_>,
         mass: f64,
-        inertia: &PyAny,
+        inertia: &Bound<'_, PyAny>,
         panels: Option<Vec<Py<SatellitePanel>>>,
-        center_of_mass: Option<&PyAny>,
+        center_of_mass: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let mut inner =
             NativeSatelliteGeometry::new(mass, matrix3(py, inertia).unwrap_or([[0.0; 3]; 3]));
-        let center_value = center_of_mass
-            .map(|v| v.into_py(py))
-            .unwrap_or_else(|| (0.0, 0.0, 0.0).into_py(py));
+        let center_value = match center_of_mass {
+            Some(v) => v.into_py_any(py)?,
+            None => (0.0, 0.0, 0.0).into_py_any(py)?,
+        };
         if let Some(center) = center_of_mass {
             if let Ok(v) = vector3(py, center, "center_of_mass") {
                 inner.center_of_mass = v;
             }
         }
-        let panel_values: Vec<PyObject> = panels
-            .map(|v| v.into_iter().map(|p| p.into_py(py)).collect())
+        let panel_values: Vec<Py<PyAny>> = panels
+            .map(|v| {
+                v.into_iter()
+                    .map(|p| p.into_py_any(py).expect("pyclass conversion is infallible"))
+                    .collect()
+            })
             .unwrap_or_default();
         if !panel_values.is_empty() {
-            Python::with_gil(|py| {
+            Python::attach(|py| {
                 inner.panels = panel_values
                     .iter()
                     .filter_map(|panel| panel.extract::<Py<SatellitePanel>>(py).ok())
@@ -89,7 +95,7 @@ impl SatelliteGeometry {
         }
         Ok(Self {
             inner,
-            inertia_value: inertia.into_py(py),
+            inertia_value: inertia.into_py_any(py)?,
             center_value,
             panel_values,
         })
@@ -104,37 +110,37 @@ impl SatelliteGeometry {
         self.inner.mass = value;
     }
     #[getter]
-    fn inertia(&self, py: Python<'_>) -> PyObject {
+    fn inertia(&self, py: Python<'_>) -> Py<PyAny> {
         self.inertia_value.clone_ref(py)
     }
     #[setter]
-    fn set_inertia(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
+    fn set_inertia(&mut self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
         if let Ok(v) = matrix3(py, value) {
             self.inner.inertia = v;
         }
-        self.inertia_value = value.into_py(py);
+        self.inertia_value = value.into_py_any(py)?;
         Ok(())
     }
     #[getter]
-    fn center_of_mass(&self, py: Python<'_>) -> PyObject {
+    fn center_of_mass(&self, py: Python<'_>) -> Py<PyAny> {
         self.center_value.clone_ref(py)
     }
     #[setter]
-    fn set_center_of_mass(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
+    fn set_center_of_mass(&mut self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
         if let Ok(v) = vector3(py, value, "center_of_mass") {
             self.inner.center_of_mass = v;
         }
-        self.center_value = value.into_py(py);
+        self.center_value = value.into_py_any(py)?;
         Ok(())
     }
     #[getter]
-    fn panels(&self, py: Python<'_>) -> Vec<PyObject> {
+    fn panels(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
         self.panel_values.iter().map(|p| p.clone_ref(py)).collect()
     }
     #[setter]
-    fn set_panels(&mut self, _py: Python<'_>, panels: &PyAny) -> PyResult<()> {
-        let values: Vec<PyObject> = panels.extract()?;
-        Python::with_gil(|py| {
+    fn set_panels(&mut self, _py: Python<'_>, panels: &Bound<'_, PyAny>) -> PyResult<()> {
+        let values: Vec<Py<PyAny>> = panels.extract()?;
+        Python::attach(|py| {
             self.inner.panels = values
                 .iter()
                 .filter_map(|panel| panel.extract::<Py<SatellitePanel>>(py).ok())

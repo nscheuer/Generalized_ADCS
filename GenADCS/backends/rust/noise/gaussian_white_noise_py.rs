@@ -25,7 +25,7 @@ impl GaussianWhiteNoise {
         self.inner.seed
     }
     #[setter]
-    fn set_seed(&mut self, seed: &PyAny) -> PyResult<()> {
+    fn set_seed(&mut self, seed: &Bound<'_, PyAny>) -> PyResult<()> {
         self.inner.set_seed(parse_seed(seed)?);
         Ok(())
     }
@@ -48,10 +48,10 @@ impl GaussianWhiteNoise {
     fn apply(
         &mut self,
         py: Python<'_>,
-        value: &PyAny,
+        value: &Bound<'_, PyAny>,
         dt: f64,
-        rng: Option<&PyAny>,
-    ) -> PyResult<PyObject> {
+        rng: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
         let values: Vec<f64> = py
             .import("numpy")?
             .call_method1("asarray", (value, "float64"))?

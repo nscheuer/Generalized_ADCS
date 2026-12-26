@@ -7,8 +7,8 @@ name="_simulate"
 path="lib.rs"
 crate-type=["cdylib","rlib"]
 [dependencies]
-numpy = "0.20"
-pyo3 = { version = "0.20" }
+numpy = "0.30"
+pyo3 = { version = "0.30" }
 
 [profile.release]
 lto = "thin"
@@ -34,6 +34,12 @@ default-members = [
     "environment/magnetic_field_model", "environment/star_catalogue",
 ]
 
+[workspace.lints.rust]
+# PyO3 0.30 deprecated tuple return syntax for subclass `#[new]` constructors
+# in favor of `PyClassInitializer`. Allow it here until a dedicated migration
+# converts the remaining subclass constructors.
+deprecated = "allow"
+
 [workspace.lints.clippy]
 # Constructors and Python entry points mirror the Python and C++ signatures
 # one parameter per value. Issue #630 will group them; until then allow it.
@@ -46,7 +52,7 @@ neg_cmp_op_on_partial_ord = "allow"
 python-extension = ["pyo3/extension-module"]
 
 [dev-dependencies]
-pyo3 = { version = "0.20", features = ["auto-initialize"] }
+pyo3 = { version = "0.30", features = ["auto-initialize"] }
 
 [lints]
 workspace = true

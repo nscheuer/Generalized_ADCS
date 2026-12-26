@@ -9,12 +9,10 @@ pub struct EarthPy;
 #[pymethods]
 impl EarthPy {
     #[new]
-    fn new() -> (Self, PlanetaryBodyPy) {
-        (
-            Self,
-            PlanetaryBodyPy {
-                body: super::earth::Earth::planetary_body(),
-            },
-        )
+    fn new() -> PyClassInitializer<Self> {
+        PyClassInitializer::from(PlanetaryBodyPy {
+            body: super::earth::Earth::planetary_body(),
+        })
+        .add_subclass(Self)
     }
 }

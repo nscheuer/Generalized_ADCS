@@ -103,7 +103,7 @@ def read_source(path, project):
 def platform_for(tags, mac_limit):
     platforms = set()
     for tag in tags:
-        require((tag.interpreter, tag.abi) == ("cp312", "cp312"), f"Unexpected ABI {tag}")
+        require((tag.interpreter, tag.abi) == ("cp315", "cp315"), f"Unexpected ABI {tag}")
         system = next((k for k, pat in TARGETS.items() if re.fullmatch(pat, tag.platform)), None)
         require(system, f"Unexpected platform {tag.platform}")
         if system == "macOS arm64":
@@ -167,11 +167,11 @@ def check_wheel(path, project, tags, source):
             )
             platform = next(iter(tags)).platform
             if platform == "win_amd64":
-                suffix = ".cp312-win_amd64.pyd"
+                suffix = ".cp315-win_amd64.pyd"
             elif platform.startswith("macosx_"):
-                suffix = ".cpython-312-darwin.so"
+                suffix = ".cpython-315-darwin.so"
             else:
-                suffix = ".cpython-312-x86_64-linux-gnu.so"
+                suffix = ".cpython-315-x86_64-linux-gnu.so"
             require(all(n.endswith(suffix) for n in paths), f"{backend} extension ABI mismatch")
             require(all(archive.getinfo(n).file_size for n in paths), f"Empty {backend} extension")
         actual = {}

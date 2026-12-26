@@ -15,8 +15,8 @@ mod test_dynamics_config;
 #[path = "../../../tests/backends/rust/config/test_simulation_config.rs"]
 mod test_simulation_config;
 
-#[pymodule]
-fn _config(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
+#[pymodule(gil_used = true)]
+fn _config(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<DynamicsConfig>()?;
     m.add_class::<SimulationConfig>()?;
     Ok(())

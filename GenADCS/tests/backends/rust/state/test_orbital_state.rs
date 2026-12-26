@@ -1,31 +1,31 @@
 use super::*;
+use pyo3::IntoPyObjectExt;
 
 #[test]
 fn cartesian_values_and_validation() {
-    Python::with_gil(|py| {
-        let p = vec![7e6, 0.0, 0.0].into_py(py);
-        let v = vec![0.0, 7500.0, 0.0].into_py(py);
+    Python::attach(|py| {
+        let p = vec![7e6, 0.0, 0.0].into_py_any(py).unwrap();
+        let v = vec![0.0, 7500.0, 0.0].into_py_any(py).unwrap();
         let orbit =
-            OrbitalState::from_cartesian(py, p.as_ref(py), v.as_ref(py), 2451545.0, None).unwrap();
+            OrbitalState::from_cartesian(py, p.bind(py), v.bind(py), 2451545.0, None).unwrap();
         assert_eq!(orbit.position.unwrap()[0], 7e6);
         assert_eq!(orbit.velocity.unwrap()[1], 7500.0);
-        p.as_ref(py).set_item(0, 1.0).unwrap();
+        p.bind(py).set_item(0, 1.0).unwrap();
         assert_eq!(orbit.position.unwrap()[0], 7e6);
         assert!(
-            OrbitalState::from_cartesian(py, p.as_ref(py), v.as_ref(py), f64::INFINITY, None)
-                .is_err()
+            OrbitalState::from_cartesian(py, p.bind(py), v.bind(py), f64::INFINITY, None).is_err()
         );
-        let bad = vec![f64::NAN, 0.0, 0.0].into_py(py);
-        assert!(OrbitalState::from_cartesian(py, bad.as_ref(py), v.as_ref(py), 1.0, None).is_err());
+        let bad = vec![f64::NAN, 0.0, 0.0].into_py_any(py).unwrap();
+        assert!(OrbitalState::from_cartesian(py, bad.bind(py), v.bind(py), 1.0, None).is_err());
     });
 }
 
 #[test]
 fn keplerian_converts_to_cartesian() {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         let a = 7_000_000.0;
-        let circular = OrbitalState::from_keplerian(py, a, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, None)
-            .unwrap();
+        let circular =
+            OrbitalState::from_keplerian(py, a, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, None).unwrap();
         assert!(circular.position.is_none());
         assert!(circular.velocity.is_none());
         let pos: Vec<f64> = circular.position(py).unwrap().extract(py).unwrap();
@@ -38,8 +38,7 @@ fn keplerian_converts_to_cartesian() {
 
         let e = 0.01;
         let inc = 0.2;
-        let orbit =
-            OrbitalState::from_keplerian(py, a, e, inc, 0.3, 0.4, 0.5, 1.0, None).unwrap();
+        let orbit = OrbitalState::from_keplerian(py, a, e, inc, 0.3, 0.4, 0.5, 1.0, None).unwrap();
         assert_eq!(orbit.keplerian_elements.unwrap()[0], a);
         let pos: Vec<f64> = orbit.position(py).unwrap().extract(py).unwrap();
         let vel: Vec<f64> = orbit.velocity(py).unwrap().extract(py).unwrap();
@@ -56,8 +55,8 @@ fn keplerian_converts_to_cartesian() {
         assert!((h - expected_h).abs() < 1e-3);
         assert!(((hz / h).acos() - inc).abs() < 1e-12);
 
-        let invalid = OrbitalState::from_keplerian(py, a, -0.1, 0.0, 0.0, 0.0, 0.0, 1.0, None)
-            .unwrap();
+        let invalid =
+            OrbitalState::from_keplerian(py, a, -0.1, 0.0, 0.0, 0.0, 0.0, 1.0, None).unwrap();
         assert!(invalid.position(py).is_err());
         assert!(invalid.velocity(py).is_err());
     });
@@ -66,7 +65,14 @@ fn keplerian_converts_to_cartesian() {
 #[test]
 fn pure_rust_keplerian_to_cartesian() {
     let orbit = crate::orbital_state::OrbitalState::new_keplerian(
-        [7_000_000.0, 0.0, std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2, 0.0, 0.0],
+        [
+            7_000_000.0,
+            0.0,
+            std::f64::consts::FRAC_PI_2,
+            std::f64::consts::FRAC_PI_2,
+            0.0,
+            0.0,
+        ],
         2451545.0,
     )
     .unwrap();
@@ -83,13 +89,13 @@ fn pure_rust_keplerian_to_cartesian() {
 
 #[test]
 fn setters_preserve_valid_state_after_error() {
-    Python::with_gil(|py| {
-        let p = vec![1.0, 2.0, 3.0].into_py(py);
-        let v = vec![4.0, 5.0, 6.0].into_py(py);
+    Python::attach(|py| {
+        let p = vec![1.0, 2.0, 3.0].into_py_any(py).unwrap();
+        let v = vec![4.0, 5.0, 6.0].into_py_any(py).unwrap();
         let mut orbit =
-            OrbitalState::from_cartesian(py, p.as_ref(py), v.as_ref(py), 1.0, None).unwrap();
-        let invalid = vec![1.0, 2.0].into_py(py);
-        assert!(orbit.set_position(py, Some(invalid.as_ref(py))).is_err());
+            OrbitalState::from_cartesian(py, p.bind(py), v.bind(py), 1.0, None).unwrap();
+        let invalid = vec![1.0, 2.0].into_py_any(py).unwrap();
+        assert!(orbit.set_position(py, Some(invalid.bind(py))).is_err());
         assert_eq!(orbit.position.unwrap(), [1.0, 2.0, 3.0]);
     });
 }
@@ -263,7 +269,10 @@ fn from_tle_and_to_tle() {
     assert!((orbit.julian_date - 2451723.28495062).abs() < 1e-9);
     let p = orbit.position.unwrap();
     let expected = [7022312.4694, -1400849.3105, -110.8066];
-    let error = ((p[0] - expected[0]).powi(2) + (p[1] - expected[1]).powi(2) + (p[2] - expected[2]).powi(2)).sqrt();
+    let error = ((p[0] - expected[0]).powi(2)
+        + (p[1] - expected[1]).powi(2)
+        + (p[2] - expected[2]).powi(2))
+    .sqrt();
     assert!(error < 0.17 * std::f64::consts::PI / 648000.0 * 7.16e6 + 1.0);
     // to_tle formats the osculating elements in the 0.2.2 layout (B* = 0).
     let (t1, t2) = orbit.to_tle(5, 'U').unwrap();
@@ -271,7 +280,10 @@ fn from_tle_and_to_tle() {
     assert!(t2.starts_with("2 00005 "));
     assert_eq!(t1.len(), 69);
     assert_eq!(t2.len(), 69);
-    assert!(crate::orbital_state::OrbitalState::from_tle(&l1.replace("4753", "4754"), l2, None).is_err());
+    assert!(
+        crate::orbital_state::OrbitalState::from_tle(&l1.replace("4753", "4754"), l2, None)
+            .is_err()
+    );
 }
 
 // Earth-centered geometric DE421 positions [m] at UTC epochs, from skyfield 1.55
@@ -324,17 +336,20 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
 
 #[test]
 fn pure_rust_body_position_queries_tdb_and_returns_meters() {
-    let orbit =
-        crate::orbital_state::OrbitalState::new_cartesian(None, None, 2451545.0).unwrap();
+    let orbit = crate::orbital_state::OrbitalState::new_cartesian(None, None, 2451545.0).unwrap();
     let position = orbit
-        .body_position(2, |body_id, tdb_jd| Ok::<_, ()>([body_id as f64, tdb_jd, 0.0]))
+        .body_position(2, |body_id, tdb_jd| {
+            Ok::<_, ()>([body_id as f64, tdb_jd, 0.0])
+        })
         .unwrap();
     assert_eq!(position[0], 2000.0);
     assert!((position[1] - 1000.0 * TDB_JD).abs() < 1e-6);
     assert_eq!(position[2], 0.0);
     assert_eq!(
         orbit.body_position(0, |_, _| Err::<[f64; 3], _>("no kernel")),
-        Err(crate::orbital_state::BodyPositionError::Ephemeris("no kernel"))
+        Err(crate::orbital_state::BodyPositionError::Ephemeris(
+            "no kernel"
+        ))
     );
     let before_utc =
         crate::orbital_state::OrbitalState::new_cartesian(None, None, 2400000.5).unwrap();
@@ -346,16 +361,15 @@ fn pure_rust_body_position_queries_tdb_and_returns_meters() {
 
 #[test]
 fn to_keplerian_python_method() {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         let orbit =
             OrbitalState::from_keplerian(py, 7.2e6, 0.3, 1.1, 4.0, 2.2, 5.9, 1.0, None).unwrap();
         let (a, e, _, _, _, nu) = orbit.to_keplerian(MU).unwrap();
         assert!(close(a, 7.2e6, 1e-12) && close(e, 0.3, 1e-12));
         assert!(angle_error(nu, 5.9) < 1e-10);
-        let p = vec![7e6, 0.0, 0.0].into_py(py);
-        let v = vec![3e3, 0.0, 0.0].into_py(py);
-        let radial =
-            OrbitalState::from_cartesian(py, p.as_ref(py), v.as_ref(py), 1.0, None).unwrap();
+        let p = vec![7e6, 0.0, 0.0].into_py_any(py).unwrap();
+        let v = vec![3e3, 0.0, 0.0].into_py_any(py).unwrap();
+        let radial = OrbitalState::from_cartesian(py, p.bind(py), v.bind(py), 1.0, None).unwrap();
         assert!(radial.to_keplerian(MU).is_err());
     });
 }

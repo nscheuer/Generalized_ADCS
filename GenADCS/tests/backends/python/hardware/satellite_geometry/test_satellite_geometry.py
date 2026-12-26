@@ -51,11 +51,13 @@ def test_geometry_field_assignment_and_nested_panel_updates_are_live() -> None:
 
 
 def test_geometry_equality_repr_and_slots() -> None:
-    inertia = np.diag([1.0, 2.0, 3.0])
     panel = SatellitePanel((0, 0, 0), (1, 0, 0), (1, 2))
-    first = SatelliteGeometry(3.0, inertia, [panel])
-    second = SatelliteGeometry(3.0, inertia, [panel])
+    first = SatelliteGeometry(3.0, np.diag([1.0, 2.0, 3.0]), [panel])
+    second = SatelliteGeometry(3.0, np.diag([1.0, 2.0, 3.0]), [panel])
     assert first == second
+    assert type(first == second) is bool
+    assert first != SatelliteGeometry(3.0, np.diag([1.0, 2.0, 4.0]), [panel])
+    assert first != "not a geometry"
     assert "SatelliteGeometry" in repr(first)
     with pytest.raises(AttributeError):
         first.name = "test spacecraft"

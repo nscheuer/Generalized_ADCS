@@ -7,10 +7,10 @@ use crate::residual_dipole_model::static_residual_dipole_torque as residual_nati
 #[pyfunction]
 pub fn static_residual_dipole_torque(
     py: Python<'_>,
-    dipole_b: &PyAny,
-    magnetic_field_i: &PyAny,
-    q_b_from_i: &PyAny,
-) -> PyResult<PyObject> {
+    dipole_b: &Bound<'_, PyAny>,
+    magnetic_field_i: &Bound<'_, PyAny>,
+    q_b_from_i: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let dipole = vec3(py, dipole_b, "dipole_b")?;
     let field = vec3(py, magnetic_field_i, "field_i")?;
     let quaternion = quat(py, q_b_from_i)?;

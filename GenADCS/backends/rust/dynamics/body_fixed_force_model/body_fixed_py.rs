@@ -8,15 +8,15 @@
 #[pyo3(signature = (q_b_from_i, force_b, arm_b, noise_factor_b, seed, tick, stream = DISTURBANCE_STREAM, profile = None))]
 pub fn body_fixed_force(
     py: Python<'_>,
-    q_b_from_i: &PyAny,
-    force_b: &PyAny,
-    arm_b: &PyAny,
-    noise_factor_b: &PyAny,
+    q_b_from_i: &Bound<'_, PyAny>,
+    force_b: &Bound<'_, PyAny>,
+    arm_b: &Bound<'_, PyAny>,
+    noise_factor_b: &Bound<'_, PyAny>,
     seed: u64,
     tick: u64,
     stream: u32,
     profile: Option<Profile>,
-) -> PyResult<(PyObject, PyObject)> {
+) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
     let q = quat(py, q_b_from_i)?;
     let force = vec3(py, force_b, "force_b")?;
     let arm = vec3(py, arm_b, "arm_b")?;

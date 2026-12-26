@@ -1,4 +1,4 @@
-fn vec3(py: Python<'_>, x: &PyAny, name: &str) -> PyResult<V> {
+fn vec3(py: Python<'_>, x: &Bound<'_, PyAny>, name: &str) -> PyResult<V> {
     let a = py
         .import("numpy")?
         .call_method1("asarray", (x,))?
@@ -20,7 +20,7 @@ fn vec3(py: Python<'_>, x: &PyAny, name: &str) -> PyResult<V> {
     }
     Ok(v)
 }
-fn matrix(py: Python<'_>, x: &PyAny, name: &str) -> PyResult<M> {
+fn matrix(py: Python<'_>, x: &Bound<'_, PyAny>, name: &str) -> PyResult<M> {
     let a = py
         .import("numpy")?
         .call_method1("asarray", (x,))?
@@ -39,9 +39,9 @@ fn matrix(py: Python<'_>, x: &PyAny, name: &str) -> PyResult<M> {
     }
     Ok(M::from_row_slice(&flat))
 }
-fn pyarr(py: Python<'_>, x: impl IntoPy<PyObject>) -> PyResult<PyObject> {
-    Ok(py.import("numpy")?.call_method1("asarray", (x,))?.into())
+fn pyarr<'py>(py: Python<'py>, x: impl IntoPyObject<'py, Target = PyAny>) -> PyResult<Py<PyAny>> {
+    Ok(py.import("numpy")?.call_method1("asarray", (x,))?.unbind())
 }
-fn pymat(py: Python<'_>, x: &M) -> PyObject {
-    x.to_pyarray(py).into_py(py)
+fn pymat(py: Python<'_>, x: &M) -> Py<PyAny> {
+    x.to_pyarray(py).into_any().unbind()
 }

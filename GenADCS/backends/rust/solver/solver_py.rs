@@ -1,5 +1,6 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::IntoPyObjectExt;
 
 use super::solver::SolverConfig;
 
@@ -14,13 +15,13 @@ use super::solver::SolverConfig;
 #[pyclass(name = "Solver")]
 pub struct PySolver {
     #[pyo3(get, set)]
-    dynamics: PyObject,
+    dynamics: Py<PyAny>,
     #[pyo3(get, set)]
-    orbital: PyObject,
+    orbital: Py<PyAny>,
     #[pyo3(get, set)]
-    attitude: PyObject,
+    attitude: Py<PyAny>,
     #[pyo3(get, set)]
-    coupled: PyObject,
+    coupled: Py<PyAny>,
     /// Final time in elapsed seconds; None when it was left out in coupled mode, where the
     /// CoupledSolver's own tf is the one used.
     #[pyo3(get, set)]
@@ -42,10 +43,10 @@ impl PySolver {
     #[pyo3(signature=(dynamics=None,orbital=None,attitude=None,coupled=None,tf=None,progress=true,progress_chunk_steps=500,ignore_thruster_force=false))]
     fn new(
         py: Python<'_>,
-        dynamics: Option<PyObject>,
-        orbital: Option<PyObject>,
-        attitude: Option<PyObject>,
-        coupled: Option<PyObject>,
+        dynamics: Option<Py<PyAny>>,
+        orbital: Option<Py<PyAny>>,
+        attitude: Option<Py<PyAny>>,
+        coupled: Option<Py<PyAny>>,
         tf: Option<f64>,
         progress: bool,
         progress_chunk_steps: usize,
@@ -74,7 +75,7 @@ impl PySolver {
         if config.mode == super::solver::SolverMode::Coupled {
             py.import("GenADCS.backends.shared.solver_settings")?
                 .getattr("check_coupled_settings")?
-                .call1((coupled.as_ref(py), tf, progress, progress_chunk_steps))?;
+                .call1((coupled.bind(py), tf, progress, progress_chunk_steps))?;
         }
         if config.mode == super::solver::SolverMode::Split {
             if !tf.is_some_and(|final_time| final_time.is_finite() && final_time >= 0.0) {
@@ -82,8 +83,8 @@ impl PySolver {
                     "separate solvers require a finite nonnegative tf",
                 ));
             }
-            let orbital_dt: f64 = orbital.as_ref(py).getattr("dt")?.extract()?;
-            let attitude_dt: f64 = attitude.as_ref(py).getattr("dt")?.extract()?;
+            let orbital_dt: f64 = orbital.bind(py).getattr("dt")?.extract()?;
+            let attitude_dt: f64 = attitude.bind(py).getattr("dt")?.extract()?;
             if orbital_dt != attitude_dt {
                 return Err(PyValueError::new_err(
                     "separate propagators require matching dt",
@@ -96,7 +97,7 @@ impl PySolver {
                 .import("GenADCS.backends.rust.config")?
                 .getattr("DynamicsConfig")?
                 .call0()?
-                .into_py(py),
+                .into_py_any(py)?,
         };
         Ok(Self {
             dynamics,

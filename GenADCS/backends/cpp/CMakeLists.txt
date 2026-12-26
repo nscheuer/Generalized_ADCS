@@ -37,7 +37,7 @@ if(NOT pybind11_DIR)
     endif()
 endif()
 
-find_package(pybind11 2.12 CONFIG REQUIRED)
+find_package(pybind11 3.1 CONFIG REQUIRED)
 
 find_program(CCACHE_EXECUTABLE NAMES ccache)
 if(CCACHE_EXECUTABLE)

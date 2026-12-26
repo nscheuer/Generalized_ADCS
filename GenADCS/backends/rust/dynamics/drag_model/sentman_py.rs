@@ -15,7 +15,7 @@ fn parameters(
     }
 }
 
-fn rows3(py: Python<'_>, x: &PyAny, name: &str) -> PyResult<Vec<Vector3>> {
+fn rows3(py: Python<'_>, x: &Bound<'_, PyAny>, name: &str) -> PyResult<Vec<Vector3>> {
     Ok(rows(py, x, name, 3)?
         .into_iter()
         .map(|v| [v[0], v[1], v[2]])
@@ -71,21 +71,21 @@ pub fn sentman_reemission_ratio(
 #[pyfunction]
 pub fn sentman_drag_coefficients(
     py: Python<'_>,
-    velocity_b: &PyAny,
-    normals_b: &PyAny,
+    velocity_b: &Bound<'_, PyAny>,
+    normals_b: &Bound<'_, PyAny>,
     gas_temperature: f64,
     wall_temperature: f64,
     accommodation: f64,
     molecular_mass_amu: f64,
-) -> PyResult<(PyObject, PyObject)> {
+) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
     let velocity = vec3(py, velocity_b, "velocity_b")?;
     let normals = rows3(py, normals_b, "normals_b")?;
     let p = parameters(gas_temperature, wall_temperature, accommodation, molecular_mass_amu);
     let (drag, lift) = super::sentman::sentman_coefficients(velocity, &normals, &p)
         .map_err(PyValueError::new_err)?;
     Ok((
-        drag.to_pyarray(py).into_py(py),
-        lift.to_pyarray(py).into_py(py),
+        drag.to_pyarray(py).into_any().unbind(),
+        lift.to_pyarray(py).into_any().unbind(),
     ))
 }
 
@@ -95,15 +95,15 @@ pub fn sentman_drag_coefficients(
 #[pyfunction]
 pub fn sentman_face_forces(
     py: Python<'_>,
-    velocity_b: &PyAny,
+    velocity_b: &Bound<'_, PyAny>,
     density: f64,
-    normals_b: &PyAny,
-    areas: &PyAny,
+    normals_b: &Bound<'_, PyAny>,
+    areas: &Bound<'_, PyAny>,
     gas_temperature: f64,
     wall_temperature: f64,
     accommodation: f64,
     molecular_mass_amu: f64,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let velocity = vec3(py, velocity_b, "velocity_b")?;
     let normals = rows3(py, normals_b, "normals_b")?;
     let areas = vals(py, areas, "areas")?;
@@ -117,7 +117,7 @@ pub fn sentman_face_forces(
         .map_err(PyValueError::new_err)?;
     let count = forces.len();
     let flat: Vec<f64> = forces.into_iter().flatten().collect();
-    Ok(flat.to_pyarray(py).reshape([count, 3])?.into_py(py))
+    Ok(flat.to_pyarray(py).reshape([count, 3])?.into_any().unbind())
 }
 
 /// Return the Sentman free-molecular aerodynamic force in inertial coordinates (N). The arguments
@@ -129,16 +129,16 @@ pub fn sentman_face_forces(
 #[pyfunction]
 pub fn sentman_drag_force(
     py: Python<'_>,
-    velocity_relative_i: &PyAny,
-    q_b_from_i: &PyAny,
+    velocity_relative_i: &Bound<'_, PyAny>,
+    q_b_from_i: &Bound<'_, PyAny>,
     density: f64,
-    normals_b: &PyAny,
-    areas: &PyAny,
+    normals_b: &Bound<'_, PyAny>,
+    areas: &Bound<'_, PyAny>,
     gas_temperature: f64,
     wall_temperature: f64,
     accommodation: f64,
     molecular_mass_amu: f64,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let velocity = vec3(py, velocity_relative_i, "velocity")?;
     let q = quat(py, q_b_from_i)?;
     let normals = rows3(py, normals_b, "normals_b")?;
@@ -160,17 +160,17 @@ pub fn sentman_drag_force(
 #[pyfunction]
 pub fn sentman_drag_torque(
     py: Python<'_>,
-    velocity_relative_i: &PyAny,
-    q_b_from_i: &PyAny,
+    velocity_relative_i: &Bound<'_, PyAny>,
+    q_b_from_i: &Bound<'_, PyAny>,
     density: f64,
-    normals_b: &PyAny,
-    arms_b: &PyAny,
-    areas: &PyAny,
+    normals_b: &Bound<'_, PyAny>,
+    arms_b: &Bound<'_, PyAny>,
+    areas: &Bound<'_, PyAny>,
     gas_temperature: f64,
     wall_temperature: f64,
     accommodation: f64,
     molecular_mass_amu: f64,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let velocity = vec3(py, velocity_relative_i, "velocity")?;
     let q = quat(py, q_b_from_i)?;
     let normals = rows3(py, normals_b, "normals_b")?;

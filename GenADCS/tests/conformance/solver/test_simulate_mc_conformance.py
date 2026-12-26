@@ -1,7 +1,6 @@
 """Monte Carlo input and time-grid contracts shared by all simulation backends."""
 
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
-from functools import partial
+from concurrent.futures import ThreadPoolExecutor
 from importlib import import_module
 from inspect import isclass, signature
 from multiprocessing import get_context
@@ -11,8 +10,11 @@ import numpy as np
 import pytest
 
 import GenADCS as g
-from GenADCS.backends.python.dynamics import ProjectedAreaDragForceModel
-from GenADCS.backends.python.dynamics import SentmanDragForceModel, SentmanDragTorqueModel
+from GenADCS.backends.python.dynamics import (
+    ProjectedAreaDragForceModel,
+    SentmanDragForceModel,
+    SentmanDragTorqueModel,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
 from GenADCS.backends.shared import montecarlo
 
@@ -229,14 +231,17 @@ def test_rejects_noise_seed_exhaustion_before_sampling(setup_mc: _Setup) -> None
 
 def test_spawned_worker_receives_simulation_inputs(setup_mc: _Setup, monkeypatch: pytest.MonkeyPatch) -> None:
     # Fork can mask a missing initializer by inheriting the parent's inputs.
-    monkeypatch.setattr(
-        montecarlo, "ProcessPoolExecutor",
-        partial(ProcessPoolExecutor, mp_context=get_context("spawn")),
-    )
+    monkeypatch.setattr(montecarlo, "_pool_context", lambda: get_context("spawn"))
     sat, env, dyn, state, solver = setup_mc
     # Exercise the frozen bindings and the editable command schedule across
     # the process boundary, including the first command handled by the worker.
-    from GenADCS.backends.python.hardware import Mode, OBCStateMachine, OBCSubsystem, Telecommand, Transition
+    from GenADCS.backends.python.hardware import (
+        Mode,
+        OBCStateMachine,
+        OBCSubsystem,
+        Telecommand,
+        Transition,
+    )
 
     mission = OBCStateMachine(
         "idle", [Mode("idle", bindings={"payload": {"camera": False}}), Mode("active")],

@@ -16,15 +16,13 @@ pub struct RandomWalkBias {
 impl RandomWalkBias {
     #[new]
     #[pyo3(signature = (standard_deviation, initial_value=0.0))]
-    fn new(standard_deviation: f64, initial_value: f64) -> PyResult<(Self, PyBias)> {
+    fn new(standard_deviation: f64, initial_value: f64) -> PyResult<PyClassInitializer<Self>> {
         let inner = NativeRandomWalkBias::new(standard_deviation, initial_value)
             .map_err(PyValueError::new_err)?;
-        Ok((
-            Self { inner },
-            PyBias {
-                inner: inner.to_bias(1),
-            },
-        ))
+        Ok(PyClassInitializer::from(PyBias {
+            inner: inner.to_bias(1),
+        })
+        .add_subclass(Self { inner }))
     }
     #[getter]
     fn standard_deviation(&self) -> f64 {

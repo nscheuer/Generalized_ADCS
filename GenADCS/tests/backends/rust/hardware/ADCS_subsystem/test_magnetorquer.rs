@@ -1,14 +1,15 @@
 use super::*;
 use pyo3::types::PyList;
+use pyo3::IntoPyObjectExt;
 
 #[test]
 fn defaults_mutability_and_noise_bias_validation() {
-    Python::with_gil(|py| {
-        let position = PyList::new(py, [1, 2, 3]);
+    Python::attach(|py| {
+        let position = PyList::new(py, [1, 2, 3]).unwrap();
         let mut torquer = Magnetorquer::new(
             py,
-            position.into_py(py),
-            (0, 0, 1).into_py(py),
+            position.clone().into_py_any(py).unwrap(),
+            (0, 0, 1).into_py_any(py).unwrap(),
             0.2,
             None,
             0.0,
@@ -17,14 +18,14 @@ fn defaults_mutability_and_noise_bias_validation() {
             None,
         )
         .unwrap();
-        assert!(torquer.position.as_ref(py).is(position));
+        assert!(torquer.position.bind(py).is(position));
         assert_eq!(torquer.max_dipole, 0.2);
         assert_eq!(torquer.noise(), 0.0);
         assert_eq!(torquer.bias(), 0.0);
         assert_eq!(
             torquer
                 .misalignment
-                .as_ref(py)
+                .bind(py)
                 .extract::<(f64, f64, f64)>()
                 .unwrap(),
             (0.0, 0.0, 0.0)
@@ -54,10 +55,21 @@ fn axis_is_the_unit_vector_and_zero_or_non_finite_is_rejected() {
 #[test]
 fn max_dipole_must_be_finite_and_positive() {
     let torquer = |max_dipole: f64| {
-        MagnetorquerConfig::new([0.0; 3], [0.0, 0.0, 1.0], max_dipole, [0.0; 3], 0.0, 0.0, true)
+        MagnetorquerConfig::new(
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            max_dipole,
+            [0.0; 3],
+            0.0,
+            0.0,
+            true,
+        )
     };
     assert_eq!(torquer(0.2).unwrap().max_dipole, 0.2);
     for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-        assert_eq!(torquer(bad).unwrap_err(), "max_dipole must be finite and positive");
+        assert_eq!(
+            torquer(bad).unwrap_err(),
+            "max_dipole must be finite and positive"
+        );
     }
 }

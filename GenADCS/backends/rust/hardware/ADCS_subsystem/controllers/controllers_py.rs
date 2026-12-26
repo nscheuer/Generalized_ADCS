@@ -1,9 +1,12 @@
 use std::sync::Arc;
 
 use nalgebra::DMatrix;
-use numpy::{PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2, ToPyArray};
+use numpy::{
+    PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods, ToPyArray,
+};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::IntoPyObjectExt;
 
 use super::allocator::{
     allocate_l2 as native_allocate_l2, allocate_linfinity as native_allocate_linfinity,
@@ -22,8 +25,8 @@ use super::controller::{
     CTRL_WISNIEWSKI_PD,
 };
 use super::desaturation::{
-    hogan_schaub_u0 as native_hogan_schaub_u0, Desaturation as NativeDesaturationTrait,
-    DesatTarget as NativeDesatTarget, HoganSchaubManagement as NativeHoganSchaubManagement,
+    hogan_schaub_u0 as native_hogan_schaub_u0, DesatTarget as NativeDesatTarget,
+    Desaturation as NativeDesaturationTrait, HoganSchaubManagement as NativeHoganSchaubManagement,
     NoDesaturation as NativeNoDesaturation, DESAT_HOGAN_SCHAUB, DESAT_NONE,
 };
 use super::feedback::{
@@ -40,9 +43,9 @@ use super::lovera::Lovera as NativeLovera;
 use super::magspin::MagSpin as NativeMagSpin;
 use super::wisniewski::Wisniewski as NativeWisniewski;
 use super::wisniewski_pd::WisniewskiPD as NativeWisniewskiPD;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyIterator};
 
-fn extract_gain_input(py: Python<'_>, value: &PyAny, name: &str) -> PyResult<GainInput> {
+fn extract_gain_input(py: Python<'_>, value: &Bound<'_, PyAny>, name: &str) -> PyResult<GainInput> {
     let arr = py
         .import("numpy")?
         .call_method1("asarray", (value, "float64"))?;
@@ -75,13 +78,15 @@ fn extract_gain_input(py: Python<'_>, value: &PyAny, name: &str) -> PyResult<Gai
     )))
 }
 
-fn mat3_to_py<'py>(py: Python<'py>, m: &Mat3) -> &'py PyArray2<f64> {
+fn mat3_to_py<'py>(py: Python<'py>, m: &Mat3) -> Bound<'py, PyArray2<f64>> {
     PyArray2::from_vec2(py, &[m[0].to_vec(), m[1].to_vec(), m[2].to_vec()])
         .expect("3x3 matrix conversion")
 }
 
-fn extract_vec3(py: Python<'_>, val: &PyAny) -> PyResult<[f64; 3]> {
-    let arr = py.import("numpy")?.call_method1("asarray", (val, "float64"))?;
+fn extract_vec3(py: Python<'_>, val: &Bound<'_, PyAny>) -> PyResult<[f64; 3]> {
+    let arr = py
+        .import("numpy")?
+        .call_method1("asarray", (val, "float64"))?;
     let ro = arr.extract::<PyReadonlyArray1<f64>>()?;
     let sl = ro.as_slice()?;
     if sl.len() != 3 {
@@ -90,8 +95,10 @@ fn extract_vec3(py: Python<'_>, val: &PyAny) -> PyResult<[f64; 3]> {
     Ok([sl[0], sl[1], sl[2]])
 }
 
-fn extract_vec4(py: Python<'_>, val: &PyAny) -> PyResult<[f64; 4]> {
-    let arr = py.import("numpy")?.call_method1("asarray", (val, "float64"))?;
+fn extract_vec4(py: Python<'_>, val: &Bound<'_, PyAny>) -> PyResult<[f64; 4]> {
+    let arr = py
+        .import("numpy")?
+        .call_method1("asarray", (val, "float64"))?;
     let ro = arr.extract::<PyReadonlyArray1<f64>>()?;
     let sl = ro.as_slice()?;
     if sl.len() != 4 {
@@ -100,8 +107,10 @@ fn extract_vec4(py: Python<'_>, val: &PyAny) -> PyResult<[f64; 4]> {
     Ok([sl[0], sl[1], sl[2], sl[3]])
 }
 
-fn extract_mat3(py: Python<'_>, val: &PyAny) -> PyResult<Mat3> {
-    let arr = py.import("numpy")?.call_method1("asarray", (val, "float64"))?;
+fn extract_mat3(py: Python<'_>, val: &Bound<'_, PyAny>) -> PyResult<Mat3> {
+    let arr = py
+        .import("numpy")?
+        .call_method1("asarray", (val, "float64"))?;
     let ro = arr.extract::<PyReadonlyArray2<f64>>()?;
     let sh = ro.shape();
     if sh[0] != 3 || sh[1] != 3 {
@@ -115,17 +124,19 @@ fn extract_mat3(py: Python<'_>, val: &PyAny) -> PyResult<Mat3> {
     ])
 }
 
-fn extract_dmatrix(py: Python<'_>, val: &PyAny) -> PyResult<DMatrix<f64>> {
-    let arr = py.import("numpy")?.call_method1("asarray", (val, "float64"))?;
+fn extract_dmatrix(py: Python<'_>, val: &Bound<'_, PyAny>) -> PyResult<DMatrix<f64>> {
+    let arr = py
+        .import("numpy")?
+        .call_method1("asarray", (val, "float64"))?;
     let ro = arr.extract::<PyReadonlyArray2<f64>>()?;
     let sh = ro.shape();
     let v = ro.as_array();
     Ok(DMatrix::from_fn(sh[0], sh[1], |r, c| v[(r, c)]))
 }
 
-fn extract_sensor_names(sensors: &PyAny) -> PyResult<Vec<String>> {
+fn extract_sensor_names(sensors: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
     let mut names = Vec::new();
-    for item in sensors.iter()? {
+    for item in PyIterator::from_object(sensors)? {
         let obj = item?;
         let name: String = obj.get_type().getattr("__name__")?.extract()?;
         names.push(name);
@@ -158,7 +169,7 @@ impl PyPassthrough {
     }
 
     /// Return the fixed-width float64 parameter vector of this stage for the compiled control loop.
-    fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
+    fn to_params<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         NativePassthrough.to_params().to_pyarray(py)
     }
 }
@@ -181,7 +192,11 @@ pub struct PyMRPFeedbackLinearized {
 #[pymethods]
 impl PyMRPFeedbackLinearized {
     #[new]
-    fn new(py: Python<'_>, kp: &PyAny, kd: &PyAny) -> PyResult<(Self, PyFeedback)> {
+    fn new(
+        py: Python<'_>,
+        kp: &Bound<'_, PyAny>,
+        kd: &Bound<'_, PyAny>,
+    ) -> PyResult<(Self, PyFeedback)> {
         let kp_in = extract_gain_input(py, kp, "kp")?;
         let kd_in = extract_gain_input(py, kd, "kd")?;
         let inner =
@@ -195,12 +210,12 @@ impl PyMRPFeedbackLinearized {
     }
 
     #[getter]
-    fn kp<'py>(&self, py: Python<'py>) -> &'py PyArray2<f64> {
+    fn kp<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         mat3_to_py(py, &self.inner.kp)
     }
 
     #[getter]
-    fn kd<'py>(&self, py: Python<'py>) -> &'py PyArray2<f64> {
+    fn kd<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         mat3_to_py(py, &self.inner.kd)
     }
 
@@ -208,8 +223,11 @@ impl PyMRPFeedbackLinearized {
     fn to_matrices<'py>(
         &self,
         py: Python<'py>,
-    ) -> (&'py PyArray2<f64>, &'py PyArray2<f64>) {
-        (mat3_to_py(py, &self.inner.kp), mat3_to_py(py, &self.inner.kd))
+    ) -> (Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>) {
+        (
+            mat3_to_py(py, &self.inner.kp),
+            mat3_to_py(py, &self.inner.kd),
+        )
     }
 }
 
@@ -227,7 +245,11 @@ pub struct PyQuaternionPD {
 #[pymethods]
 impl PyQuaternionPD {
     #[new]
-    fn new(py: Python<'_>, kp: &PyAny, kd: &PyAny) -> PyResult<(Self, PyFeedback)> {
+    fn new(
+        py: Python<'_>,
+        kp: &Bound<'_, PyAny>,
+        kd: &Bound<'_, PyAny>,
+    ) -> PyResult<(Self, PyFeedback)> {
         let kp_in = extract_gain_input(py, kp, "kp")?;
         let kd_in = extract_gain_input(py, kd, "kd")?;
         let inner = NativeQuaternionPD::new(kp_in, kd_in).map_err(PyValueError::new_err)?;
@@ -240,12 +262,12 @@ impl PyQuaternionPD {
     }
 
     #[getter]
-    fn kp<'py>(&self, py: Python<'py>) -> &'py PyArray2<f64> {
+    fn kp<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         mat3_to_py(py, &self.inner.kp)
     }
 
     #[getter]
-    fn kd<'py>(&self, py: Python<'py>) -> &'py PyArray2<f64> {
+    fn kd<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         mat3_to_py(py, &self.inner.kd)
     }
 
@@ -253,8 +275,11 @@ impl PyQuaternionPD {
     fn to_matrices<'py>(
         &self,
         py: Python<'py>,
-    ) -> (&'py PyArray2<f64>, &'py PyArray2<f64>) {
-        (mat3_to_py(py, &self.inner.kp), mat3_to_py(py, &self.inner.kd))
+    ) -> (Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>) {
+        (
+            mat3_to_py(py, &self.inner.kp),
+            mat3_to_py(py, &self.inner.kd),
+        )
     }
 }
 
@@ -283,14 +308,18 @@ impl PyNoDesaturation {
 
     /// Return (gain, target_momentum, mtq_gain) as a float64 vector. The target entry is NaN when
     /// there is one target per wheel.
-    fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
+    fn to_params<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         NativeNoDesaturation.to_params().to_pyarray(py)
     }
 
     /// Return the wheel momentum target in N m s for each of n_wheels wheels. A scalar target is
     /// repeated for every wheel, and a per-wheel target of another length raises ValueError.
     /// Without momentum management the targets are zero.
-    fn target_vector<'py>(&self, py: Python<'py>, n_wheels: usize) -> PyResult<&'py PyArray1<f64>> {
+    fn target_vector<'py>(
+        &self,
+        py: Python<'py>,
+        n_wheels: usize,
+    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
         Ok(NativeNoDesaturation
             .target_vector(n_wheels)
             .map_err(PyValueError::new_err)?
@@ -319,7 +348,7 @@ impl PyHoganSchaubManagement {
     fn new(
         py: Python<'_>,
         gain: f64,
-        target_momentum: Option<&PyAny>,
+        target_momentum: Option<&Bound<'_, PyAny>>,
         mtq_gain: f64,
     ) -> PyResult<(Self, PyDesaturation)> {
         let inner = match target_momentum {
@@ -346,10 +375,10 @@ impl PyHoganSchaubManagement {
     }
 
     #[getter]
-    fn target_momentum(&self, py: Python<'_>) -> PyObject {
+    fn target_momentum(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         match &self.inner.target {
-            NativeDesatTarget::Scalar(t) => t.into_py(py),
-            NativeDesatTarget::PerWheel(v) => v.to_pyarray(py).into_py(py),
+            NativeDesatTarget::Scalar(t) => t.into_py_any(py),
+            NativeDesatTarget::PerWheel(v) => Ok(v.to_pyarray(py).into_any().unbind()),
         }
     }
 
@@ -365,14 +394,18 @@ impl PyHoganSchaubManagement {
 
     /// Return (gain, target_momentum, mtq_gain) as a float64 vector. The target entry is NaN when
     /// there is one target per wheel.
-    fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
+    fn to_params<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.to_params().to_pyarray(py)
     }
 
     /// Return the wheel momentum target in N m s for each of n_wheels wheels. A scalar target is
     /// repeated for every wheel, and a per-wheel target of another length raises ValueError.
     /// Without momentum management the targets are zero.
-    fn target_vector<'py>(&self, py: Python<'py>, n_wheels: usize) -> PyResult<&'py PyArray1<f64>> {
+    fn target_vector<'py>(
+        &self,
+        py: Python<'py>,
+        n_wheels: usize,
+    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
         Ok(self
             .inner
             .target_vector(n_wheels)
@@ -382,13 +415,18 @@ impl PyHoganSchaubManagement {
 }
 
 /// Read a scalar or 1-D per-wheel `target_momentum` from Python.
-pub(crate) fn parse_desat_target(py: Python<'_>, obj: &PyAny) -> PyResult<NativeDesatTarget> {
+pub(crate) fn parse_desat_target(
+    py: Python<'_>,
+    obj: &Bound<'_, PyAny>,
+) -> PyResult<NativeDesatTarget> {
     let arr = py
         .import("numpy")?
         .call_method1("asarray", (obj, "float64"))?;
     let ndim: usize = arr.getattr("ndim")?.extract()?;
     match ndim {
-        0 => Ok(NativeDesatTarget::Scalar(arr.call_method0("item")?.extract()?)),
+        0 => Ok(NativeDesatTarget::Scalar(
+            arr.call_method0("item")?.extract()?,
+        )),
         1 => Ok(NativeDesatTarget::PerWheel(
             arr.extract::<PyReadonlyArray1<f64>>()?.as_slice()?.to_vec(),
         )),
@@ -509,14 +547,14 @@ impl PyNoController {
     }
 
     /// Accept any sequence of onboard sensors: this controller requires no particular sensor.
-    fn validate_sensors(&self, sensors: &PyAny) -> PyResult<()> {
+    fn validate_sensors(&self, sensors: &Bound<'_, PyAny>) -> PyResult<()> {
         let _ = sensors;
         Ok(())
     }
 
     /// Return the fixed-width float64 parameter vector that the compiled control loop reads for
     /// this controller.
-    fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
+    fn to_params<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         NativeNoController.to_params().to_pyarray(py)
     }
 }
@@ -551,7 +589,7 @@ impl PyBDot {
 
     /// Raise ValueError unless sensors, the sequence of onboard sensor objects, holds a
     /// Magnetometer. Sensors are matched by class name.
-    fn validate_sensors(&self, sensors: &PyAny) -> PyResult<()> {
+    fn validate_sensors(&self, sensors: &Bound<'_, PyAny>) -> PyResult<()> {
         let names = extract_sensor_names(sensors)?;
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         self.inner
@@ -561,7 +599,7 @@ impl PyBDot {
 
     /// Return the fixed-width float64 parameter vector that the compiled control loop reads for
     /// this controller.
-    fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
+    fn to_params<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.to_params().to_pyarray(py)
     }
 }
@@ -597,7 +635,7 @@ impl PyBCross {
 
     /// Raise ValueError unless sensors, the sequence of onboard sensor objects, holds a
     /// Magnetometer and a Gyroscope. Sensors are matched by class name.
-    fn validate_sensors(&self, sensors: &PyAny) -> PyResult<()> {
+    fn validate_sensors(&self, sensors: &Bound<'_, PyAny>) -> PyResult<()> {
         let names = extract_sensor_names(sensors)?;
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         self.inner
@@ -607,7 +645,7 @@ impl PyBCross {
 
     /// Return the fixed-width float64 parameter vector that the compiled control loop reads for
     /// this controller.
-    fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
+    fn to_params<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.to_params().to_pyarray(py)
     }
 }
@@ -632,8 +670,8 @@ impl PyLovera {
     #[pyo3(signature = (kp, kd, epsilon=1.0, gyro_compensation=false))]
     fn new(
         py: Python<'_>,
-        kp: &PyAny,
-        kd: &PyAny,
+        kp: &Bound<'_, PyAny>,
+        kd: &Bound<'_, PyAny>,
         epsilon: f64,
         gyro_compensation: bool,
     ) -> PyResult<(Self, PyController)> {
@@ -655,12 +693,12 @@ impl PyLovera {
     }
 
     #[getter]
-    fn kp<'py>(&self, py: Python<'py>) -> &'py PyArray2<f64> {
+    fn kp<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         mat3_to_py(py, &self.inner.kp)
     }
 
     #[getter]
-    fn kd<'py>(&self, py: Python<'py>) -> &'py PyArray2<f64> {
+    fn kd<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         mat3_to_py(py, &self.inner.kd)
     }
 
@@ -671,7 +709,7 @@ impl PyLovera {
 
     /// Raise ValueError unless sensors, the sequence of onboard sensor objects, holds a
     /// Magnetometer. Sensors are matched by class name.
-    fn validate_sensors(&self, sensors: &PyAny) -> PyResult<()> {
+    fn validate_sensors(&self, sensors: &Bound<'_, PyAny>) -> PyResult<()> {
         let names = extract_sensor_names(sensors)?;
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         self.inner
@@ -681,7 +719,7 @@ impl PyLovera {
 
     /// Return the fixed-width float64 parameter vector that the compiled control loop reads for
     /// this controller.
-    fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
+    fn to_params<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.to_params().to_pyarray(py)
     }
 }
@@ -710,10 +748,10 @@ impl PyWisniewski {
     #[pyo3(signature = (lambda_s=None, lambda_q=None, gyro_compensation=false, **unexpected))]
     fn new(
         py: Python<'_>,
-        lambda_s: Option<&PyAny>,
-        lambda_q: Option<&PyAny>,
+        lambda_s: Option<&Bound<'_, PyAny>>,
+        lambda_q: Option<&Bound<'_, PyAny>>,
         gyro_compensation: bool,
-        unexpected: Option<&PyDict>,
+        unexpected: Option<Bound<'_, PyDict>>,
     ) -> PyResult<(Self, PyController)> {
         if let Some(extra) = unexpected {
             if extra.contains("kp")? || extra.contains("kd")? {
@@ -757,18 +795,18 @@ impl PyWisniewski {
     }
 
     #[getter]
-    fn lambda_s<'py>(&self, py: Python<'py>) -> &'py PyArray2<f64> {
+    fn lambda_s<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         mat3_to_py(py, &self.inner.lambda_s)
     }
 
     #[getter]
-    fn lambda_q<'py>(&self, py: Python<'py>) -> &'py PyArray2<f64> {
+    fn lambda_q<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         mat3_to_py(py, &self.inner.lambda_q)
     }
 
     /// Raise ValueError unless sensors, the sequence of onboard sensor objects, holds a
     /// Magnetometer. Sensors are matched by class name.
-    fn validate_sensors(&self, sensors: &PyAny) -> PyResult<()> {
+    fn validate_sensors(&self, sensors: &Bound<'_, PyAny>) -> PyResult<()> {
         let names = extract_sensor_names(sensors)?;
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         self.inner
@@ -778,7 +816,7 @@ impl PyWisniewski {
 
     /// Return the fixed-width float64 parameter vector that the compiled control loop reads for
     /// this controller.
-    fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
+    fn to_params<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.to_params().to_pyarray(py)
     }
 }
@@ -803,8 +841,8 @@ impl PyWisniewskiPD {
     #[pyo3(signature = (kp, kd, gyro_compensation=false))]
     fn new(
         py: Python<'_>,
-        kp: &PyAny,
-        kd: &PyAny,
+        kp: &Bound<'_, PyAny>,
+        kd: &Bound<'_, PyAny>,
         gyro_compensation: bool,
     ) -> PyResult<(Self, PyController)> {
         let kp_in = extract_gain_input(py, kp, "kp")?;
@@ -825,18 +863,18 @@ impl PyWisniewskiPD {
     }
 
     #[getter]
-    fn kp<'py>(&self, py: Python<'py>) -> &'py PyArray2<f64> {
+    fn kp<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         mat3_to_py(py, &self.inner.kp)
     }
 
     #[getter]
-    fn kd<'py>(&self, py: Python<'py>) -> &'py PyArray2<f64> {
+    fn kd<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         mat3_to_py(py, &self.inner.kd)
     }
 
     /// Raise ValueError unless sensors, the sequence of onboard sensor objects, holds a
     /// Magnetometer. Sensors are matched by class name.
-    fn validate_sensors(&self, sensors: &PyAny) -> PyResult<()> {
+    fn validate_sensors(&self, sensors: &Bound<'_, PyAny>) -> PyResult<()> {
         let names = extract_sensor_names(sensors)?;
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         self.inner
@@ -846,7 +884,7 @@ impl PyWisniewskiPD {
 
     /// Return the fixed-width float64 parameter vector that the compiled control loop reads for
     /// this controller.
-    fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
+    fn to_params<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.to_params().to_pyarray(py)
     }
 }
@@ -873,7 +911,7 @@ impl PyMagSpin {
     #[pyo3(signature = (axis=None, target_momentum=7e-4, tol_ss=0.26, tol_p=0.15, k=1e5, max_dipole=None))]
     fn new(
         py: Python<'_>,
-        axis: Option<&PyAny>,
+        axis: Option<&Bound<'_, PyAny>>,
         target_momentum: f64,
         tol_ss: f64,
         tol_p: f64,
@@ -882,7 +920,9 @@ impl PyMagSpin {
     ) -> PyResult<(Self, PyController)> {
         let axis_arr = match axis {
             Some(v) => {
-                let arr = py.import("numpy")?.call_method1("asarray", (v, "float64"))?;
+                let arr = py
+                    .import("numpy")?
+                    .call_method1("asarray", (v, "float64"))?;
                 let ndim: usize = arr.getattr("ndim")?.extract()?;
                 if ndim != 1 {
                     return Err(PyValueError::new_err(
@@ -911,7 +951,7 @@ impl PyMagSpin {
     }
 
     #[getter]
-    fn axis<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
+    fn axis<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.axis.to_pyarray(py)
     }
 
@@ -942,7 +982,7 @@ impl PyMagSpin {
 
     /// Raise ValueError unless sensors, the sequence of onboard sensor objects, holds a
     /// Magnetometer. Sensors are matched by class name.
-    fn validate_sensors(&self, sensors: &PyAny) -> PyResult<()> {
+    fn validate_sensors(&self, sensors: &Bound<'_, PyAny>) -> PyResult<()> {
         let names = extract_sensor_names(sensors)?;
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         self.inner
@@ -952,7 +992,7 @@ impl PyMagSpin {
 
     /// Return the fixed-width float64 parameter vector that the compiled control loop reads for
     /// this controller.
-    fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
+    fn to_params<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.to_params().to_pyarray(py)
     }
 }
@@ -993,7 +1033,7 @@ impl PyAttitudeController {
 
         let ff_py = match feedforward {
             Some(obj) => obj,
-            None => Py::new(py, PyPassthrough::new())?.into_py(py),
+            None => Py::new(py, PyPassthrough::new())?.into_py_any(py)?,
         };
         let ff_arc: Arc<dyn NativeFeedforwardTrait> =
             if ff_py.extract::<PyRef<PyPassthrough>>(py).is_ok() {
@@ -1006,7 +1046,7 @@ impl PyAttitudeController {
 
         let alloc_py = match allocator {
             Some(obj) => obj,
-            None => Py::new(py, PyL2Allocator::new())?.into_py(py),
+            None => Py::new(py, PyL2Allocator::new())?.into_py_any(py)?,
         };
         let alloc_arc: Arc<dyn NativeAllocatorTrait> =
             if alloc_py.extract::<PyRef<PyL2Allocator>>(py).is_ok() {
@@ -1025,7 +1065,7 @@ impl PyAttitudeController {
 
         let desat_py = match desaturation {
             Some(obj) => obj,
-            None => Py::new(py, PyNoDesaturation::new())?.into_py(py),
+            None => Py::new(py, PyNoDesaturation::new())?.into_py_any(py)?,
         };
         let desat_arc: Arc<dyn NativeDesaturationTrait> =
             if desat_py.extract::<PyRef<PyNoDesaturation>>(py).is_ok() {
@@ -1038,12 +1078,8 @@ impl PyAttitudeController {
                 ));
             };
 
-        let inner = NativeAttitudeController::new(
-            fb_arc,
-            Some(ff_arc),
-            Some(alloc_arc),
-            Some(desat_arc),
-        );
+        let inner =
+            NativeAttitudeController::new(fb_arc, Some(ff_arc), Some(alloc_arc), Some(desat_arc));
         Ok((
             Self {
                 inner,
@@ -1082,24 +1118,24 @@ impl PyAttitudeController {
     }
 
     /// Accept any sequence of onboard sensors: this controller requires no particular sensor.
-    fn validate_sensors(&self, sensors: &PyAny) -> PyResult<()> {
+    fn validate_sensors(&self, sensors: &Bound<'_, PyAny>) -> PyResult<()> {
         let _ = sensors;
         Ok(())
     }
 
     /// Return (feedforward kind, feedback kind, allocator kind, desaturation kind, desaturation
     /// gain, desaturation target, magnetorquer dump gain) as a float64 vector.
-    fn to_params<'py>(&self, py: Python<'py>) -> &'py PyArray1<f64> {
+    fn to_params<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         self.inner.to_params().to_pyarray(py)
     }
 }
 
 /// Desired quaternion, rate, rate derivative and feedforward torque.
 type PassthroughArrays<'py> = (
-    &'py PyArray1<f64>,
-    &'py PyArray1<f64>,
-    &'py PyArray1<f64>,
-    &'py PyArray1<f64>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
 );
 
 /// Return (q_d, w_d, w_d_dot, ff_torque): the goal attitude q_goal and body rate w_goal (rad/s) as
@@ -1108,9 +1144,9 @@ type PassthroughArrays<'py> = (
 #[pyfunction]
 fn passthrough_step<'py>(
     py: Python<'py>,
-    q_goal: &PyAny,
-    w_goal: &PyAny,
-    q_current: &PyAny,
+    q_goal: &Bound<'_, PyAny>,
+    w_goal: &Bound<'_, PyAny>,
+    q_current: &Bound<'_, PyAny>,
 ) -> PyResult<PassthroughArrays<'py>> {
     let qg = extract_vec4(py, q_goal)?;
     let wg = extract_vec3(py, w_goal)?;
@@ -1133,19 +1169,19 @@ fn passthrough_step<'py>(
 #[pyfunction]
 fn mrp_feedback_linearized_step<'py>(
     py: Python<'py>,
-    q: &PyAny,
-    omega: &PyAny,
-    q_d: &PyAny,
-    omega_d: &PyAny,
-    omega_d_dot: &PyAny,
-    ff_torque: &PyAny,
-    wheel_momenta: &PyAny,
-    total_inertia: &PyAny,
-    bus_inertia: &PyAny,
-    wheel_axes: &PyAny,
-    kp: &PyAny,
-    kd: &PyAny,
-) -> PyResult<&'py PyArray1<f64>> {
+    q: &Bound<'_, PyAny>,
+    omega: &Bound<'_, PyAny>,
+    q_d: &Bound<'_, PyAny>,
+    omega_d: &Bound<'_, PyAny>,
+    omega_d_dot: &Bound<'_, PyAny>,
+    ff_torque: &Bound<'_, PyAny>,
+    wheel_momenta: &Bound<'_, PyAny>,
+    total_inertia: &Bound<'_, PyAny>,
+    bus_inertia: &Bound<'_, PyAny>,
+    wheel_axes: &Bound<'_, PyAny>,
+    kp: &Bound<'_, PyAny>,
+    kd: &Bound<'_, PyAny>,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
     let q_v = extract_vec4(py, q)?;
     let w_v = extract_vec3(py, omega)?;
     let qd_v = extract_vec4(py, q_d)?;
@@ -1195,17 +1231,17 @@ fn mrp_feedback_linearized_step<'py>(
 #[pyfunction]
 fn quaternion_pd_step<'py>(
     py: Python<'py>,
-    q: &PyAny,
-    omega: &PyAny,
-    q_d: &PyAny,
-    omega_d: &PyAny,
-    ff_torque: &PyAny,
-    wheel_momenta: &PyAny,
-    total_inertia: &PyAny,
-    wheel_axes: &PyAny,
-    kp: &PyAny,
-    kd: &PyAny,
-) -> PyResult<&'py PyArray1<f64>> {
+    q: &Bound<'_, PyAny>,
+    omega: &Bound<'_, PyAny>,
+    q_d: &Bound<'_, PyAny>,
+    omega_d: &Bound<'_, PyAny>,
+    ff_torque: &Bound<'_, PyAny>,
+    wheel_momenta: &Bound<'_, PyAny>,
+    total_inertia: &Bound<'_, PyAny>,
+    wheel_axes: &Bound<'_, PyAny>,
+    kp: &Bound<'_, PyAny>,
+    kd: &Bound<'_, PyAny>,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
     let q_v = extract_vec4(py, q)?;
     let w_v = extract_vec3(py, omega)?;
     let qd_v = extract_vec4(py, q_d)?;
@@ -1251,10 +1287,10 @@ fn quaternion_pd_step<'py>(
 #[pyfunction]
 fn hogan_schaub_u0<'py>(
     py: Python<'py>,
-    wheel_momenta: &PyAny,
+    wheel_momenta: &Bound<'_, PyAny>,
     gain: f64,
-    target_momentum: &PyAny,
-) -> PyResult<&'py PyArray1<f64>> {
+    target_momentum: &Bound<'_, PyAny>,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
     let hm = py
         .import("numpy")?
         .call_method1("asarray", (wheel_momenta, "float64"))?
@@ -1280,12 +1316,12 @@ fn hogan_schaub_u0<'py>(
 #[pyfunction]
 fn allocate_l2<'py>(
     py: Python<'py>,
-    tau_c: &PyAny,
-    a_pinv: &PyAny,
-    null_proj: &PyAny,
-    u_0: &PyAny,
-    max_torque: &PyAny,
-) -> PyResult<&'py PyArray1<f64>> {
+    tau_c: &Bound<'_, PyAny>,
+    a_pinv: &Bound<'_, PyAny>,
+    null_proj: &Bound<'_, PyAny>,
+    u_0: &Bound<'_, PyAny>,
+    max_torque: &Bound<'_, PyAny>,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
     let tc = extract_vec3(py, tau_c)?;
     let ap = extract_dmatrix(py, a_pinv)?;
     let np_m = extract_dmatrix(py, null_proj)?;
@@ -1309,13 +1345,13 @@ fn allocate_l2<'py>(
 #[pyfunction]
 fn allocate_linfinity<'py>(
     py: Python<'py>,
-    tau_c: &PyAny,
-    a_pinv: &PyAny,
-    null_basis: &PyAny,
-    null_proj: &PyAny,
-    u_0: &PyAny,
-    max_torque: &PyAny,
-) -> PyResult<&'py PyArray1<f64>> {
+    tau_c: &Bound<'_, PyAny>,
+    a_pinv: &Bound<'_, PyAny>,
+    null_basis: &Bound<'_, PyAny>,
+    null_proj: &Bound<'_, PyAny>,
+    u_0: &Bound<'_, PyAny>,
+    max_torque: &Bound<'_, PyAny>,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
     let tc = extract_vec3(py, tau_c)?;
     let ap = extract_dmatrix(py, a_pinv)?;
     let nb = extract_dmatrix(py, null_basis)?;
@@ -1341,16 +1377,18 @@ fn allocate_linfinity<'py>(
 /// normalized effort at that torque. a_rw and a_mtq hold the wheel and magnetorquer axes as columns
 /// (3 rows), b_body is the magnetic field in body axes (tesla), and rw_max_torque (N m) and
 /// mtq_max_dipole (A m^2) are the limits. The result is zero for a zero tau_ref.
+type AllocatorOutput<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
+
 #[pyfunction]
 fn allocate_lp<'py>(
     py: Python<'py>,
-    tau_ref: &PyAny,
-    a_rw: &PyAny,
-    a_mtq: &PyAny,
-    b_body: &PyAny,
-    rw_max_torque: &PyAny,
-    mtq_max_dipole: &PyAny,
-) -> PyResult<(&'py PyArray1<f64>, &'py PyArray1<f64>)> {
+    tau_ref: &Bound<'_, PyAny>,
+    a_rw: &Bound<'_, PyAny>,
+    a_mtq: &Bound<'_, PyAny>,
+    b_body: &Bound<'_, PyAny>,
+    rw_max_torque: &Bound<'_, PyAny>,
+    mtq_max_dipole: &Bound<'_, PyAny>,
+) -> PyResult<AllocatorOutput<'py>> {
     let tr = extract_vec3(py, tau_ref)?;
     let arw = extract_dmatrix(py, a_rw)?;
     let amtq = extract_dmatrix(py, a_mtq)?;
@@ -1383,13 +1421,13 @@ fn allocate_lp<'py>(
 #[pyfunction]
 fn allocate_qp<'py>(
     py: Python<'py>,
-    tau_ref: &PyAny,
-    a_rw: &PyAny,
-    a_mtq: &PyAny,
-    b_body: &PyAny,
-    rw_max_torque: &PyAny,
-    mtq_max_dipole: &PyAny,
-) -> PyResult<(&'py PyArray1<f64>, &'py PyArray1<f64>)> {
+    tau_ref: &Bound<'_, PyAny>,
+    a_rw: &Bound<'_, PyAny>,
+    a_mtq: &Bound<'_, PyAny>,
+    b_body: &Bound<'_, PyAny>,
+    rw_max_torque: &Bound<'_, PyAny>,
+    mtq_max_dipole: &Bound<'_, PyAny>,
+) -> PyResult<AllocatorOutput<'py>> {
     let tr = extract_vec3(py, tau_ref)?;
     let arw = extract_dmatrix(py, a_rw)?;
     let amtq = extract_dmatrix(py, a_mtq)?;
@@ -1415,7 +1453,7 @@ fn allocate_qp<'py>(
     Ok((u_rw.to_pyarray(py), u_mtq.to_pyarray(py)))
 }
 
-pub fn register(module: &PyModule) -> PyResult<()> {
+pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyFeedforward>()?;
     module.add_class::<PyPassthrough>()?;
     module.add_class::<PyFeedback>()?;

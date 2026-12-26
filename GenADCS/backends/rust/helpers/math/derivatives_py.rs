@@ -3,9 +3,9 @@
 #[pyfunction]
 fn quaternion_derivative(
     py: Python<'_>,
-    q_b_from_i: &PyAny,
-    angular_velocity_b: &PyAny,
-) -> PyResult<PyObject> {
+    q_b_from_i: &Bound<'_, PyAny>,
+    angular_velocity_b: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     pyvec(
         py,
         quaternion_derivative_native(
@@ -17,7 +17,7 @@ fn quaternion_derivative(
 /// Return the 4 x 3 matrix G with dq/dt = G w for the attitude quaternion q, scalar-first from
 /// inertial to body axes, and the body angular velocity w in body axes (rad/s).
 #[pyfunction]
-fn quaternion_rate_matrix(py: Python<'_>, q_b_from_i: &PyAny) -> PyResult<PyObject> {
+fn quaternion_rate_matrix(py: Python<'_>, q_b_from_i: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     pyvec(
         py,
         quaternion_rate_matrix_native(fixed::<4>(py, q_b_from_i, "q")?),
@@ -28,9 +28,9 @@ fn quaternion_rate_matrix(py: Python<'_>, q_b_from_i: &PyAny) -> PyResult<PyObje
 #[pyfunction]
 fn angular_velocity_from_quaternion_derivative(
     py: Python<'_>,
-    q_b_from_i: &PyAny,
-    qdot_b_from_i: &PyAny,
-) -> PyResult<PyObject> {
+    q_b_from_i: &Bound<'_, PyAny>,
+    qdot_b_from_i: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     pyvec(
         py,
         angular_velocity_from_quaternion_derivative_native(
@@ -42,7 +42,10 @@ fn angular_velocity_from_quaternion_derivative(
 /// Return the 4 x 4 Jacobian of q / norm(q) with respect to q. Raises ValueError for a zero
 /// quaternion.
 #[pyfunction]
-fn quaternion_normalization_jacobian(py: Python<'_>, quaternion: &PyAny) -> PyResult<PyObject> {
+fn quaternion_normalization_jacobian(
+    py: Python<'_>,
+    quaternion: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let result =
         quaternion_normalization_jacobian_native(fixed::<4>(py, quaternion, "quaternion")?)
             .map_err(PyValueError::new_err)?;
@@ -55,9 +58,9 @@ fn quaternion_normalization_jacobian(py: Python<'_>, quaternion: &PyAny) -> PyRe
 #[pyfunction]
 fn rotated_vector_quaternion_jacobian(
     py: Python<'_>,
-    q_b_from_i: &PyAny,
-    vector_i: &PyAny,
-) -> PyResult<PyObject> {
+    q_b_from_i: &Bound<'_, PyAny>,
+    vector_i: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     pyvec(
         py,
         rotated_vector_quaternion_jacobian_native(
@@ -70,7 +73,7 @@ fn rotated_vector_quaternion_jacobian(
 /// frame from the scalar-first quaternion from inertial to body axes. Pitch lies between -pi/2 and
 /// pi/2.
 #[pyfunction]
-fn quaternion_to_euler321(py: Python<'_>, q_b_from_i: &PyAny) -> PyResult<PyObject> {
+fn quaternion_to_euler321(py: Python<'_>, q_b_from_i: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     pyvec(
         py,
         quaternion_to_euler321_native(fixed::<4>(py, q_b_from_i, "q")?),

@@ -4,7 +4,7 @@ use super::sensor_py::{bias_draw, bias_model, bias_model_object};
 use pyo3::types::{PyDict, PyTuple};
 use pyo3::{exceptions::PyValueError, prelude::*};
 
-fn arr<const N: usize>(py: Python<'_>, x: &PyAny, label: &str) -> PyResult<[f64; N]> {
+fn arr<const N: usize>(py: Python<'_>, x: &Bound<'_, PyAny>, label: &str) -> PyResult<[f64; N]> {
     let a = py
         .import("numpy")?
         .call_method1("asarray", (x, "float64"))?;
@@ -18,7 +18,7 @@ fn arr<const N: usize>(py: Python<'_>, x: &PyAny, label: &str) -> PyResult<[f64;
     v.try_into()
         .map_err(|_| PyValueError::new_err(format!("{label} must have {N} values")))
 }
-fn mat2(py: Python<'_>, x: &PyAny) -> PyResult<[[f64; 2]; 2]> {
+fn mat2(py: Python<'_>, x: &Bound<'_, PyAny>) -> PyResult<[[f64; 2]; 2]> {
     let a = py
         .import("numpy")?
         .call_method1("asarray", (x, "float64"))?;
@@ -29,8 +29,8 @@ fn mat2(py: Python<'_>, x: &PyAny) -> PyResult<[[f64; 2]; 2]> {
     let v: Vec<Vec<f64>> = a.call_method0("tolist")?.extract()?;
     Ok(std::array::from_fn(|i| std::array::from_fn(|j| v[i][j])))
 }
-fn out(py: Python<'_>, x: impl IntoPy<PyObject>) -> PyResult<PyObject> {
-    Ok(py.import("numpy")?.call_method1("asarray", (x,))?.into())
+fn out<'py>(py: Python<'py>, x: impl IntoPyObject<'py, Target = PyAny>) -> PyResult<Py<PyAny>> {
+    Ok(py.import("numpy")?.call_method1("asarray", (x,))?.unbind())
 }
 
 const MEASUREMENT_INPUTS: [(&str, &str); 2] =
@@ -66,12 +66,12 @@ impl PyFineEarthSensor {
     #[pyo3(signature=(position, orientation, misalignment, noise, bias, fov_half_angles, estimate_bias=false))]
     fn new(
         py: Python<'_>,
-        position: &PyAny,
-        orientation: &PyAny,
-        misalignment: &PyAny,
-        noise: &PyAny,
-        bias: &PyAny,
-        fov_half_angles: &PyAny,
+        position: &Bound<'_, PyAny>,
+        orientation: &Bound<'_, PyAny>,
+        misalignment: &Bound<'_, PyAny>,
+        noise: &Bound<'_, PyAny>,
+        bias: &Bound<'_, PyAny>,
+        fov_half_angles: &Bound<'_, PyAny>,
         estimate_bias: bool,
     ) -> PyResult<Self> {
         let model = bias_model(py, bias)?;
@@ -96,31 +96,31 @@ impl PyFineEarthSensor {
         Ok(Self { inner })
     }
     #[getter]
-    fn position(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn position(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         out(py, self.inner.position)
     }
     #[getter]
-    fn orientation(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn orientation(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         out(py, self.inner.orientation)
     }
     #[getter]
-    fn misalignment(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn misalignment(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         out(py, self.inner.misalignment)
     }
     #[getter]
-    fn noise(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn noise(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         out(py, self.inner.noise)
     }
     #[getter]
-    fn noise_cholesky(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn noise_cholesky(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         out(py, self.inner.noise_cholesky)
     }
     #[getter]
-    fn bias(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn bias(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         out(py, self.inner.bias)
     }
     #[getter]
-    fn bias_model(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn bias_model(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         bias_model_object(py, &self.inner.bias_model)
     }
     /// Advance the sensor bias by elapsed_seconds (s) with optional standard normal draws.
@@ -129,7 +129,7 @@ impl PyFineEarthSensor {
         &mut self,
         py: Python<'_>,
         elapsed_seconds: f64,
-        standard_normal_draw: Option<&PyAny>,
+        standard_normal_draw: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<()> {
         let draw = bias_draw(py, standard_normal_draw)?;
         self.inner
@@ -137,7 +137,7 @@ impl PyFineEarthSensor {
             .map_err(PyValueError::new_err)
     }
     #[getter]
-    fn fov_half_angles(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn fov_half_angles(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         out(py, self.inner.fov_half_angles)
     }
     #[getter]
@@ -163,15 +163,15 @@ impl PyFineEarthSensor {
     fn noiseless_biasfree_measurement(
         &self,
         py: Python<'_>,
-        args: &PyTuple,
-        kwargs: Option<&PyDict>,
-    ) -> PyResult<PyObject> {
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
         let [earth, attitude] = bind_inputs(args, kwargs, MEASUREMENT_INPUTS)?;
         out(
             py,
             self.inner.noiseless_biasfree_measurement(
-                arr(py, earth, "earth_inertial")?,
-                arr(py, attitude, "attitude")?,
+                arr(py, &earth, "earth_inertial")?,
+                arr(py, &attitude, "attitude")?,
             ),
         )
     }
@@ -182,15 +182,15 @@ impl PyFineEarthSensor {
     fn noiseless_biased_measurement(
         &self,
         py: Python<'_>,
-        args: &PyTuple,
-        kwargs: Option<&PyDict>,
-    ) -> PyResult<PyObject> {
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
         let [earth, attitude] = bind_inputs(args, kwargs, MEASUREMENT_INPUTS)?;
         out(
             py,
             self.inner.noiseless_biased_measurement(
-                arr(py, earth, "earth_inertial")?,
-                arr(py, attitude, "attitude")?,
+                arr(py, &earth, "earth_inertial")?,
+                arr(py, &attitude, "attitude")?,
             ),
         )
     }
@@ -201,15 +201,15 @@ impl PyFineEarthSensor {
     fn noisy_biasfree_measurement(
         &self,
         py: Python<'_>,
-        args: &PyTuple,
-        kwargs: Option<&PyDict>,
-    ) -> PyResult<PyObject> {
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
         let [earth, attitude] = bind_inputs(args, kwargs, MEASUREMENT_INPUTS)?;
         out(
             py,
             self.inner.noisy_biasfree_measurement(
-                arr(py, earth, "earth_inertial")?,
-                arr(py, attitude, "attitude")?,
+                arr(py, &earth, "earth_inertial")?,
+                arr(py, &attitude, "attitude")?,
             ),
         )
     }
@@ -220,20 +220,20 @@ impl PyFineEarthSensor {
     fn noisy_biased_measurement(
         &self,
         py: Python<'_>,
-        args: &PyTuple,
-        kwargs: Option<&PyDict>,
-    ) -> PyResult<PyObject> {
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
         let [earth, attitude] = bind_inputs(args, kwargs, MEASUREMENT_INPUTS)?;
         out(
             py,
             self.inner.noisy_biased_measurement(
-                arr(py, earth, "earth_inertial")?,
-                arr(py, attitude, "attitude")?,
+                arr(py, &earth, "earth_inertial")?,
+                arr(py, &attitude, "attitude")?,
             ),
         )
     }
     /// Return the measurement Jacobian with respect to the sensor bias.
-    fn jacobian_bias(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn jacobian_bias(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         out(py, self.inner.jacobian_bias())
     }
     /// Return the measurement Jacobian for the attitude error quaternion vector part.
@@ -243,9 +243,9 @@ impl PyFineEarthSensor {
     fn jacobian_relative_quaternion(
         &self,
         py: Python<'_>,
-        args: &PyTuple,
-        kwargs: Option<&PyDict>,
-    ) -> PyResult<PyObject> {
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
         let [earth, attitude, delta] = bind_inputs(
             args,
             kwargs,
@@ -258,9 +258,9 @@ impl PyFineEarthSensor {
         out(
             py,
             self.inner.jacobian_relative_quaternion(
-                arr(py, earth, "earth_inertial")?,
-                arr(py, attitude, "attitude")?,
-                arr(py, delta, "delta_quaternion")?,
+                arr(py, &earth, "earth_inertial")?,
+                arr(py, &attitude, "attitude")?,
+                arr(py, &delta, "delta_quaternion")?,
             ),
         )
     }
@@ -271,9 +271,9 @@ impl PyFineEarthSensor {
     fn jacobian_relative_mrp(
         &self,
         py: Python<'_>,
-        args: &PyTuple,
-        kwargs: Option<&PyDict>,
-    ) -> PyResult<PyObject> {
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
         let [earth, attitude, delta] = bind_inputs(
             args,
             kwargs,
@@ -286,9 +286,9 @@ impl PyFineEarthSensor {
         out(
             py,
             self.inner.jacobian_relative_mrp(
-                arr(py, earth, "earth_inertial")?,
-                arr(py, attitude, "attitude")?,
-                arr(py, delta, "delta_mrp")?,
+                arr(py, &earth, "earth_inertial")?,
+                arr(py, &attitude, "attitude")?,
+                arr(py, &delta, "delta_mrp")?,
             ),
         )
     }
@@ -299,9 +299,9 @@ impl PyFineEarthSensor {
     fn jacobian_relative_angle_vector(
         &self,
         py: Python<'_>,
-        args: &PyTuple,
-        kwargs: Option<&PyDict>,
-    ) -> PyResult<PyObject> {
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
         let [earth, attitude, delta] = bind_inputs(
             args,
             kwargs,
@@ -314,9 +314,9 @@ impl PyFineEarthSensor {
         out(
             py,
             self.inner.jacobian_relative_angle_vector(
-                arr(py, earth, "earth_inertial")?,
-                arr(py, attitude, "attitude")?,
-                arr(py, delta, "delta_angle")?,
+                arr(py, &earth, "earth_inertial")?,
+                arr(py, &attitude, "attitude")?,
+                arr(py, &delta, "delta_angle")?,
             ),
         )
     }
@@ -325,8 +325,8 @@ impl PyFineEarthSensor {
     fn availability(
         &self,
         py: Python<'_>,
-        earth_inertial: &PyAny,
-        attitude: &PyAny,
+        earth_inertial: &Bound<'_, PyAny>,
+        attitude: &Bound<'_, PyAny>,
         earth_visible: bool,
     ) -> PyResult<bool> {
         Ok(self.inner.availability(
@@ -340,10 +340,10 @@ impl PyFineEarthSensor {
     fn fisher_information_matrix(
         &self,
         py: Python<'_>,
-        earth_inertial: &PyAny,
-        attitude: &PyAny,
+        earth_inertial: &Bound<'_, PyAny>,
+        attitude: &Bound<'_, PyAny>,
         earth_visible: bool,
-    ) -> PyResult<PyObject> {
+    ) -> PyResult<Py<PyAny>> {
         out(
             py,
             self.inner.fisher_information_matrix(

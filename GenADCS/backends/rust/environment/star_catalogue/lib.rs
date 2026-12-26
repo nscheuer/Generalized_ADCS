@@ -16,8 +16,8 @@ pub use star_catalogue_py::{star_catalogue_from_py, PyStarCatalogue};
 #[path = "../../../../tests/backends/rust/environment/star_catalogue/test_star_catalogue.rs"]
 mod tests;
 
-#[pymodule]
-fn _star_catalogue(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
+#[pymodule(gil_used = true)]
+fn _star_catalogue(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("MOON_RADIUS_M", MOON_RADIUS_M)?;
     m.add_class::<PyStarCatalogue>()?;
     Ok(())

@@ -39,14 +39,14 @@ existing native environment gravity kernel. Model classes retain the Python
 
 ## Build
 
-Use Python 3.10 or newer, a C++17 compiler, CMake 3.18 or newer, Ninja,
+Use Python 3.15, a C++17 compiler, CMake 3.18 or newer, Ninja,
 Eigen 3.3 or newer, and pybind11. CMake uses ccache automatically when it is
 installed. Install Eigen through your system package manager (for example,
 `libeigen3-dev` on Debian or Ubuntu), then install Ninja, ccache, and pybind11
 using your platform package manager and Python environment:
 
 ```bash
-python -m pip install 'pybind11>=2.12' ninja
+python -m pip install 'pybind11>=3.1' ninja
 ```
 
 With the intended Python environment active, configure and build from the C++

@@ -1,4 +1,4 @@
-fn float_vector(py: Python<'_>, values: &PyAny) -> PyResult<Vec<f64>> {
+fn float_vector(py: Python<'_>, values: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
     py.import("numpy")?
         .call_method1("asarray", (values,))?
         .call_method1("astype", ("float64",))?
@@ -7,14 +7,13 @@ fn float_vector(py: Python<'_>, values: &PyAny) -> PyResult<Vec<f64>> {
         .extract()
 }
 
-fn numpy_array(py: Python<'_>, values: &[f64]) -> PyResult<PyObject> {
-    Ok(py
-        .import("numpy")?
+fn numpy_array(py: Python<'_>, values: &[f64]) -> PyResult<Py<PyAny>> {
+    py.import("numpy")?
         .call_method1("array", (values.to_vec(), "float64"))?
-        .into_py(py))
+        .into_py_any(py)
 }
 
-fn bool_vector(py: Python<'_>, values: &PyAny) -> PyResult<Vec<bool>> {
+fn bool_vector(py: Python<'_>, values: &Bound<'_, PyAny>) -> PyResult<Vec<bool>> {
     py.import("numpy")?
         .call_method1("asarray", (values,))?
         .call_method1("astype", ("bool",))?
@@ -42,10 +41,10 @@ impl PySpaceWeather {
     fn new(
         py: Python<'_>,
         start_jd: f64,
-        f107: &PyAny,
-        f107a: &PyAny,
-        ap: &PyAny,
-        estimated: Option<&PyAny>,
+        f107: &Bound<'_, PyAny>,
+        f107a: &Bound<'_, PyAny>,
+        ap: &Bound<'_, PyAny>,
+        estimated: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let mut record = SpaceWeather::new(
             start_jd,
@@ -70,10 +69,10 @@ impl PySpaceWeather {
     fn from_arrays(
         py: Python<'_>,
         start_jd: f64,
-        f107: &PyAny,
-        f107a: &PyAny,
-        ap: &PyAny,
-        estimated: Option<&PyAny>,
+        f107: &Bound<'_, PyAny>,
+        f107a: &Bound<'_, PyAny>,
+        ap: &Bound<'_, PyAny>,
+        estimated: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         Self::new(py, start_jd, f107, f107a, ap, estimated)
     }
@@ -95,7 +94,7 @@ impl PySpaceWeather {
     #[pyo3(signature = (path=None, *, allow_download=false, refresh=false))]
     fn download(
         py: Python<'_>,
-        path: Option<&PyAny>,
+        path: Option<&Bound<'_, PyAny>>,
         allow_download: bool,
         refresh: bool,
     ) -> PyResult<Self> {
@@ -105,7 +104,7 @@ impl PySpaceWeather {
         let file: std::path::PathBuf = py
             .import("GenADCS.backends.shared.space_weather")?
             .getattr("space_weather_file")?
-            .call((path,), Some(kwargs))?
+            .call((path,), Some(&kwargs))?
             .extract()?;
         Self::from_csv(file)
     }
@@ -121,26 +120,25 @@ impl PySpaceWeather {
     }
 
     #[getter]
-    fn f107(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn f107(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         numpy_array(py, self.inner.f107())
     }
 
     #[getter]
-    fn f107a(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn f107a(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         numpy_array(py, self.inner.f107a())
     }
 
     #[getter]
-    fn ap(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn ap(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         numpy_array(py, self.inner.ap())
     }
 
     #[getter]
-    fn estimated(&self, py: Python<'_>) -> PyResult<PyObject> {
-        Ok(py
-            .import("numpy")?
+    fn estimated(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        py.import("numpy")?
             .call_method1("array", (self.inner.estimated().to_vec(), "bool"))?
-            .into_py(py))
+            .into_py_any(py)
     }
 
     /// Return whether the record holds the UTC day that contains the Julian date epoch_jd.

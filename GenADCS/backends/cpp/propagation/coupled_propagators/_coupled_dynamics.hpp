@@ -43,9 +43,10 @@ struct OnboardInputs {
 
 struct Runtime {
   double mu = 0, radius = 0, mass = 1;
-  /// Called at the first reading an attitude filter could not use in a run,
-  /// with the sensor index and the time. Python sets it to raise a warning.
-  std::function<void(std::size_t, double)> report_first_skip;
+  /// First reading an attitude filter could not use in a run, as (sensor
+  /// index, time). Recorded natively; the `*_py` layer raises the Python
+  /// warning once after the loop.
+  std::optional<std::pair<std::size_t, double>> first_skip;
   Eigen::Matrix3d inertia = Eigen::Matrix3d::Identity(),
                   inverse_inertia = Eigen::Matrix3d::Identity(),
                   inverse_bus_inertia = Eigen::Matrix3d::Identity();

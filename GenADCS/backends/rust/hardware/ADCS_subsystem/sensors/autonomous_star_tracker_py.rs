@@ -1,21 +1,21 @@
 use super::sensor_py::bind_inputs;
 use super::AutonomousStarTracker;
 use pyo3::types::{PyDict, PyTuple};
-use pyo3::{exceptions::PyValueError, prelude::*};
+use pyo3::{exceptions::PyValueError, prelude::*, IntoPyObjectExt};
 
-fn floats(py: Python<'_>, x: &PyAny) -> PyResult<Vec<f64>> {
+fn floats(py: Python<'_>, x: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
     py.import("numpy")?
         .call_method1("asarray", (x, "float64"))?
         .call_method0("ravel")?
         .extract()
 }
-fn arr<const N: usize>(py: Python<'_>, x: &PyAny, name: &str) -> PyResult<[f64; N]> {
+fn arr<const N: usize>(py: Python<'_>, x: &Bound<'_, PyAny>, name: &str) -> PyResult<[f64; N]> {
     floats(py, x)?
         .try_into()
         .map_err(|_| PyValueError::new_err(format!("{name} must have {N} values")))
 }
-fn result(py: Python<'_>, x: impl IntoPy<PyObject>) -> PyResult<PyObject> {
-    Ok(py.import("numpy")?.call_method1("asarray", (x,))?.into())
+fn result<'py>(py: Python<'py>, x: impl IntoPyObject<'py, Target = PyAny>) -> PyResult<Py<PyAny>> {
+    Ok(py.import("numpy")?.call_method1("asarray", (x,))?.unbind())
 }
 
 /// Scalar-first quaternion from inertial to tracker axes.
@@ -28,7 +28,7 @@ fn result(py: Python<'_>, x: impl IntoPy<PyObject>) -> PyResult<PyObject> {
 pub struct PyAutonomousStarTracker {
     inner: AutonomousStarTracker,
     /// The catalogue object given at construction, returned unchanged.
-    star_catalogue: Option<PyObject>,
+    star_catalogue: Option<Py<PyAny>>,
 }
 #[pymethods]
 impl PyAutonomousStarTracker {
@@ -51,22 +51,24 @@ impl PyAutonomousStarTracker {
     #[pyo3(signature=(position,orientation,misalignment,saturation_value,noise,bias,fov_half_angle=None,estimate_bias=false,earth_limb_margin=0.0,*,min_stars=0,star_fov_half_angle=0.17453292519943295,star_catalogue=None,moon_exclusion_half_angle=0.0))]
     fn new(
         py: Python<'_>,
-        position: &PyAny,
-        orientation: &PyAny,
-        misalignment: &PyAny,
+        position: &Bound<'_, PyAny>,
+        orientation: &Bound<'_, PyAny>,
+        misalignment: &Bound<'_, PyAny>,
         saturation_value: f64,
-        noise: &PyAny,
-        bias: &PyAny,
+        noise: &Bound<'_, PyAny>,
+        bias: &Bound<'_, PyAny>,
         fov_half_angle: Option<f64>,
         estimate_bias: bool,
         earth_limb_margin: f64,
         min_stars: i64,
         star_fov_half_angle: f64,
-        star_catalogue: Option<&PyAny>,
+        star_catalogue: Option<&Bound<'_, PyAny>>,
         moon_exclusion_half_angle: f64,
     ) -> PyResult<Self> {
         if min_stars < 0 {
-            return Err(PyValueError::new_err("min_stars must be a nonnegative integer"));
+            return Err(PyValueError::new_err(
+                "min_stars must be a nonnegative integer",
+            ));
         }
         let star_catalogue = star_catalogue.filter(|c| !c.is_none());
         let native = star_catalogue
@@ -80,7 +82,7 @@ impl PyAutonomousStarTracker {
         // The tracker applies no bias: a model it would ignore is an error, a
         // constant vector is stored and ignored as before.
         let model = bias.hasattr("std_bias")?;
-        if model && bias.is_true()? {
+        if model && bias.is_truthy()? {
             return Err(PyValueError::new_err(
                 "AutonomousStarTracker applies no bias and cannot take a bias model",
             ));
@@ -103,35 +105,40 @@ impl PyAutonomousStarTracker {
         .map_err(PyValueError::new_err)?;
         inner.sensor.estimate_bias = estimate_bias;
         inner
-            .set_star_gates(min_stars as usize, star_fov_half_angle, native, moon_exclusion_half_angle)
+            .set_star_gates(
+                min_stars as usize,
+                star_fov_half_angle,
+                native,
+                moon_exclusion_half_angle,
+            )
             .map_err(PyValueError::new_err)?;
         Ok(Self {
             inner,
-            star_catalogue: star_catalogue.map(|c| c.into_py(py)),
+            star_catalogue: star_catalogue.map(|c| c.clone().unbind()),
         })
     }
     #[getter]
-    fn position(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn position(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         result(py, self.inner.sensor.position.to_vec())
     }
     #[getter]
-    fn orientation(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn orientation(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         result(py, self.inner.sensor.orientation.to_vec())
     }
     #[getter]
-    fn misalignment(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn misalignment(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         result(py, self.inner.sensor.misalignment.to_vec())
     }
     #[getter]
-    fn noise(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn noise(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         result(py, self.inner.sensor.noise.to_vec())
     }
     #[getter]
-    fn noise_cholesky(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn noise_cholesky(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         result(py, self.inner.noise_cholesky.to_vec())
     }
     #[getter]
-    fn bias(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn bias(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         result(py, self.inner.sensor.bias.to_vec())
     }
     #[getter]
@@ -171,7 +178,7 @@ impl PyAutonomousStarTracker {
         self.inner.min_stars > 0 && self.star_catalogue.is_none()
     }
     #[getter]
-    fn star_catalogue(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn star_catalogue(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         if let Some(c) = &self.star_catalogue {
             return Ok(c.clone_ref(py));
         }
@@ -179,11 +186,10 @@ impl PyAutonomousStarTracker {
             return Ok(py.None());
         }
         // The default catalogue chosen for min_stars > 0.
-        Ok(py
-            .import("GenADCS.backends.rust.environment.star_catalogue")?
+        py.import("GenADCS.backends.rust.environment.star_catalogue")?
             .getattr("StarCatalogue")?
             .call_method0("default")?
-            .into_py(py))
+            .into_py_any(py)
     }
     #[getter]
     fn enabled(&self) -> bool {
@@ -205,8 +211,8 @@ impl PyAutonomousStarTracker {
     fn noiseless_biasfree_measurement(
         &self,
         py: Python<'_>,
-        attitude: &PyAny,
-    ) -> PyResult<PyObject> {
+        attitude: &Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
         result(
             py,
             self.inner
@@ -214,7 +220,11 @@ impl PyAutonomousStarTracker {
         )
     }
     /// Return the inertial-to-tracker quaternion (scalar first) without noise.
-    fn noiseless_biased_measurement(&self, py: Python<'_>, attitude: &PyAny) -> PyResult<PyObject> {
+    fn noiseless_biased_measurement(
+        &self,
+        py: Python<'_>,
+        attitude: &Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
         result(
             py,
             self.inner
@@ -222,7 +232,11 @@ impl PyAutonomousStarTracker {
         )
     }
     /// Return the inertial-to-tracker quaternion (scalar first) with noise.
-    fn noisy_biasfree_measurement(&self, py: Python<'_>, attitude: &PyAny) -> PyResult<PyObject> {
+    fn noisy_biasfree_measurement(
+        &self,
+        py: Python<'_>,
+        attitude: &Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
         result(
             py,
             self.inner
@@ -230,7 +244,11 @@ impl PyAutonomousStarTracker {
         )
     }
     /// Return the inertial-to-tracker quaternion (scalar first) with noise.
-    fn noisy_biased_measurement(&self, py: Python<'_>, attitude: &PyAny) -> PyResult<PyObject> {
+    fn noisy_biased_measurement(
+        &self,
+        py: Python<'_>,
+        attitude: &Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
         result(
             py,
             self.inner
@@ -244,9 +262,9 @@ impl PyAutonomousStarTracker {
     fn residual(
         &self,
         py: Python<'_>,
-        args: &PyTuple,
-        kwargs: Option<&PyDict>,
-    ) -> PyResult<PyObject> {
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
         let [measured, estimated] = bind_inputs(
             args,
             kwargs,
@@ -258,13 +276,13 @@ impl PyAutonomousStarTracker {
         result(
             py,
             self.inner.residual(
-                arr(py, measured, "measured attitude")?,
-                arr(py, estimated, "estimated attitude")?,
+                arr(py, &measured, "measured attitude")?,
+                arr(py, &estimated, "estimated attitude")?,
             ),
         )
     }
     /// Return the measurement Jacobian for the attitude error quaternion vector part.
-    fn jacobian_relative_quaternion(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn jacobian_relative_quaternion(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         result(py, self.inner.jacobian_relative_quaternion().to_vec())
     }
     /// Return the measurement Jacobian for a body attitude error in MRPs.
@@ -274,14 +292,14 @@ impl PyAutonomousStarTracker {
     fn jacobian_relative_mrp(
         &self,
         py: Python<'_>,
-        args: &PyTuple,
-        kwargs: Option<&PyDict>,
-    ) -> PyResult<PyObject> {
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
         let [d] = bind_inputs(args, kwargs, [("delta_mrp", "d")])?;
         result(
             py,
             self.inner
-                .jacobian_relative_mrp(arr(py, d, "delta MRP")?)
+                .jacobian_relative_mrp(arr(py, &d, "delta MRP")?)
                 .to_vec(),
         )
     }
@@ -292,14 +310,14 @@ impl PyAutonomousStarTracker {
     fn jacobian_relative_angle_vector(
         &self,
         py: Python<'_>,
-        args: &PyTuple,
-        kwargs: Option<&PyDict>,
-    ) -> PyResult<PyObject> {
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
         let [d] = bind_inputs(args, kwargs, [("delta_angle", "d")])?;
         result(
             py,
             self.inner
-                .jacobian_relative_angle_vector(arr(py, d, "delta angle")?)
+                .jacobian_relative_angle_vector(arr(py, &d, "delta angle")?)
                 .to_vec(),
         )
     }
@@ -308,11 +326,11 @@ impl PyAutonomousStarTracker {
     fn availability(
         &self,
         py: Python<'_>,
-        attitude: Option<&PyAny>,
-        earth_inertial: Option<&PyAny>,
-        sun_inertial: Option<&PyAny>,
-        moon_inertial: Option<&PyAny>,
-        position: Option<&PyAny>,
+        attitude: Option<&Bound<'_, PyAny>>,
+        earth_inertial: Option<&Bound<'_, PyAny>>,
+        sun_inertial: Option<&Bound<'_, PyAny>>,
+        moon_inertial: Option<&Bound<'_, PyAny>>,
+        position: Option<&Bound<'_, PyAny>>,
         earth_radius: f64,
     ) -> PyResult<bool> {
         Ok(self.inner.availability_with_stars(
@@ -331,7 +349,7 @@ impl PyAutonomousStarTracker {
         ))
     }
     /// Return the Fisher information matrix for the body attitude error.
-    fn fisher_information_matrix(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn fisher_information_matrix(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         result(py, self.inner.fisher_information_matrix().to_vec())
     }
 }

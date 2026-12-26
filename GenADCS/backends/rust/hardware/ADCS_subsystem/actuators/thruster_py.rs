@@ -6,11 +6,11 @@
 /// noise level in N. The thruster starts off unless enabled=True.
 #[pyclass(name = "Thruster")]
 pub struct Thruster {
-    position: PyObject,
-    orientation: PyObject,
+    position: Py<PyAny>,
+    orientation: Py<PyAny>,
     thrust: f64,
     isp: f64,
-    misalignment: PyObject,
+    misalignment: Py<PyAny>,
     noise: f64,
     bias: f64,
     #[pyo3(get, set)]
@@ -26,17 +26,20 @@ impl Thruster {
     #[pyo3(signature = (position, orientation, thrust, isp, misalignment=None, noise=0.0, bias=0.0, enabled=false, name=None))]
     fn new(
         py: Python<'_>,
-        position: PyObject,
-        orientation: PyObject,
+        position: Py<PyAny>,
+        orientation: Py<PyAny>,
         thrust: f64,
         isp: f64,
-        misalignment: Option<PyObject>,
+        misalignment: Option<Py<PyAny>>,
         noise: f64,
         bias: f64,
         enabled: bool,
         name: Option<String>,
     ) -> PyResult<Self> {
-        let misalignment = misalignment.unwrap_or_else(|| (0.0, 0.0, 0.0).into_py(py));
+        let misalignment = match misalignment {
+            Some(m) => m,
+            None => (0.0, 0.0, 0.0).into_py_any(py)?,
+        };
         let pos_vec = thruster_vec3(py, &position)?;
         let ori_vec = thruster_vec3(py, &orientation)?;
         let mis_vec = thruster_vec3(py, &misalignment)?;
@@ -67,24 +70,24 @@ impl Thruster {
     }
 
     #[getter]
-    fn position(&self, py: Python<'_>) -> PyObject {
+    fn position(&self, py: Python<'_>) -> Py<PyAny> {
         self.position.clone_ref(py)
     }
 
     #[setter]
-    fn set_position(&mut self, py: Python<'_>, value: PyObject) -> PyResult<()> {
+    fn set_position(&mut self, py: Python<'_>, value: Py<PyAny>) -> PyResult<()> {
         self.native.position = thruster_vec3(py, &value)?;
         self.position = value;
         Ok(())
     }
 
     #[getter]
-    fn orientation(&self, py: Python<'_>) -> PyObject {
+    fn orientation(&self, py: Python<'_>) -> Py<PyAny> {
         self.orientation.clone_ref(py)
     }
 
     #[setter]
-    fn set_orientation(&mut self, py: Python<'_>, value: PyObject) -> PyResult<()> {
+    fn set_orientation(&mut self, py: Python<'_>, value: Py<PyAny>) -> PyResult<()> {
         let v = thruster_vec3(py, &value)?;
         if v[0] * v[0] + v[1] * v[1] + v[2] * v[2] <= 0.0 {
             return Err(PyValueError::new_err(
@@ -129,12 +132,12 @@ impl Thruster {
     }
 
     #[getter]
-    fn misalignment(&self, py: Python<'_>) -> PyObject {
+    fn misalignment(&self, py: Python<'_>) -> Py<PyAny> {
         self.misalignment.clone_ref(py)
     }
 
     #[setter]
-    fn set_misalignment(&mut self, py: Python<'_>, value: PyObject) -> PyResult<()> {
+    fn set_misalignment(&mut self, py: Python<'_>, value: Py<PyAny>) -> PyResult<()> {
         self.native.misalignment = thruster_vec3(py, &value)?;
         self.misalignment = value;
         Ok(())
@@ -171,7 +174,7 @@ impl Thruster {
     }
 }
 
-fn thruster_vec3(py: Python<'_>, value: &PyObject) -> PyResult<[f64; 3]> {
+fn thruster_vec3(py: Python<'_>, value: &Py<PyAny>) -> PyResult<[f64; 3]> {
     let values = python_vector(py, value)?;
     values
         .try_into()

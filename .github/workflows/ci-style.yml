@@ -21,7 +21,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: '3.15'
           cache: pip
           cache-dependency-path: |
             .github/scripts/style-requirements.txt
@@ -32,6 +32,7 @@ jobs:
         with:
           toolchain: 1.100.1
           components: clippy, rustfmt
+      - uses: ./.github/actions/setup-hdf5
       - name: Install checkers and Python dependencies
         run: python -m pip install -r .github/scripts/style-requirements.txt -e .
       - name: Check changed lines against the target branch

@@ -24,7 +24,9 @@ fn classification_char(value: &str) -> PyResult<char> {
     let mut chars = value.chars();
     match (chars.next(), chars.next()) {
         (Some(c), None) => Ok(c),
-        _ => Err(PyValueError::new_err("classification must be 'U', 'C', or 'S'")),
+        _ => Err(PyValueError::new_err(
+            "classification must be 'U', 'C', or 'S'",
+        )),
     }
 }
 
@@ -40,7 +42,9 @@ impl Sgp4OrbitPropagatorPy {
     #[new]
     fn new(dt: f64, line1: &str, line2: &str) -> PyResult<Self> {
         if !dt.is_finite() || dt <= 0.0 {
-            return Err(PyValueError::new_err("dt must be finite and positive seconds"));
+            return Err(PyValueError::new_err(
+                "dt must be finite and positive seconds",
+            ));
         }
         let record = tle::tle_record(line1, line2, true).map_err(value_error)?;
         check_sgp4(record.init_error).map_err(value_error)?;
@@ -58,10 +62,12 @@ impl Sgp4OrbitPropagatorPy {
     #[pyo3(signature=(y, julian_date, residual_s=0.0))]
     fn step(&self, y: Vec<f64>, julian_date: f64, residual_s: f64) -> PyResult<Vec<f64>> {
         if y.len() < BASE_SIZE {
-            return Err(PyValueError::new_err("packed state must contain at least 13 values"));
+            return Err(PyValueError::new_err(
+                "packed state must contain at least 13 values",
+            ));
         }
-        let (r, v) = sgp4_orbit_at(&self.record, julian_date, residual_s + self.dt)
-            .map_err(value_error)?;
+        let (r, v) =
+            sgp4_orbit_at(&self.record, julian_date, residual_s + self.dt).map_err(value_error)?;
         let mut out = y;
         out[POSITION..VELOCITY].copy_from_slice(&r);
         out[VELOCITY..BASE_SIZE].copy_from_slice(&v);
@@ -80,7 +86,7 @@ impl Sgp4OrbitPropagatorPy {
     ) -> PyResult<(Vec<f64>, Vec<Vec<f64>>)> {
         let record = self.record.clone();
         let dt = self.dt;
-        py.allow_threads(move || {
+        py.detach(move || {
             if residual_s == 0.0 {
                 integrate_sgp4_native(y, julian_date, dt, tf, record_every, &record)
             } else {
@@ -94,7 +100,12 @@ impl Sgp4OrbitPropagatorPy {
 /// Return SGP4 status and TEME position (km) and velocity (km/s) at tsince minutes.
 #[pyfunction]
 #[pyo3(signature=(line1, line2, tsince, verify_checksum=true))]
-fn sgp4_tle_teme(line1: &str, line2: &str, tsince: f64, verify_checksum: bool) -> PyResult<(i32, Vec<f64>, Vec<f64>)> {
+fn sgp4_tle_teme(
+    line1: &str,
+    line2: &str,
+    tsince: f64,
+    verify_checksum: bool,
+) -> PyResult<(i32, Vec<f64>, Vec<f64>)> {
     let record = tle::tle_record(line1, line2, verify_checksum).map_err(value_error)?;
     let (code, r, v) = sgp4_teme(&record, tsince);
     Ok((code, r.to_vec(), v.to_vec()))
@@ -111,7 +122,12 @@ fn sgp4_tle_gcrf(line1: &str, line2: &str, jd_utc: f64) -> PyResult<(i32, Vec<f6
 /// Parse two TLE lines into mean elements with a UTC Julian date epoch.
 #[pyfunction]
 #[pyo3(signature=(line1, line2, verify_checksum=true))]
-fn parse_tle(py: Python<'_>, line1: &str, line2: &str, verify_checksum: bool) -> PyResult<PyObject> {
+fn parse_tle(
+    py: Python<'_>,
+    line1: &str,
+    line2: &str,
+    verify_checksum: bool,
+) -> PyResult<Py<PyAny>> {
     let t = tle::parse_tle(line1, line2, verify_checksum).map_err(value_error)?;
     let out = PyDict::new(py);
     out.set_item("satnum", t.satnum)?;
@@ -229,7 +245,7 @@ fn osculating_tle(
     .map_err(value_error)
 }
 
-pub(crate) fn register_sgp4(m: &PyModule) -> PyResult<()> {
+pub(crate) fn register_sgp4(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Sgp4OrbitPropagatorPy>()?;
     m.add_function(wrap_pyfunction!(sgp4_tle_teme, m)?)?;
     m.add_function(wrap_pyfunction!(sgp4_tle_gcrf, m)?)?;

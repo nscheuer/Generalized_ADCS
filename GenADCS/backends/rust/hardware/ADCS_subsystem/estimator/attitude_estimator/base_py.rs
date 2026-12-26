@@ -19,9 +19,9 @@ pub(super) use saturation_help;
 pub(crate) fn propagation_options(
     py: Python<'_>,
     propagation: &str,
-    inertia: Option<&PyAny>,
-    disturbance_torques: Option<&PyAny>,
-    control_noise: Option<&PyAny>,
+    inertia: Option<&Bound<'_, PyAny>>,
+    disturbance_torques: Option<&Bound<'_, PyAny>>,
+    control_noise: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<PropagationOptions> {
     let inertia = match inertia.filter(|v| !v.is_none()) {
         Some(value) => Some(matrix::<3>(py, value, "inertia")?),
@@ -50,7 +50,7 @@ pub(crate) fn propagation_options(
 
 /// Read the quaternion argument of a filter step function, rejecting a zero
 /// quaternion as Python's quaternion normalization does.
-pub(crate) fn quaternion(py: Python<'_>, value: &PyAny) -> PyResult<[f64; 4]> {
+pub(crate) fn quaternion(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<[f64; 4]> {
     let q = vector::<4>(py, value, "quaternion")?;
     if math_native::qnorm(q) == 0.0 {
         return Err(PyValueError::new_err("quaternion must have nonzero norm"));
@@ -58,7 +58,11 @@ pub(crate) fn quaternion(py: Python<'_>, value: &PyAny) -> PyResult<[f64; 4]> {
     Ok(q)
 }
 
-fn vector<const N: usize>(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<[f64; N]> {
+fn vector<const N: usize>(
+    py: Python<'_>,
+    value: &Bound<'_, PyAny>,
+    label: &str,
+) -> PyResult<[f64; N]> {
     let array = py
         .import("numpy")?
         .call_method1("asarray", (value, "float64"))?;
@@ -73,7 +77,11 @@ fn vector<const N: usize>(py: Python<'_>, value: &PyAny, label: &str) -> PyResul
         .try_into()
         .map_err(|_| PyValueError::new_err(format!("{label} must have shape ({N},)")))
 }
-fn matrix<const N: usize>(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<[[f64; N]; N]> {
+fn matrix<const N: usize>(
+    py: Python<'_>,
+    value: &Bound<'_, PyAny>,
+    label: &str,
+) -> PyResult<[[f64; N]; N]> {
     let array = py
         .import("numpy")?
         .call_method1("asarray", (value, "float64"))?;
@@ -86,7 +94,10 @@ fn matrix<const N: usize>(py: Python<'_>, value: &PyAny, label: &str) -> PyResul
     let rows: Vec<Vec<f64>> = array.call_method0("tolist")?.extract()?;
     Ok(std::array::from_fn(|i| std::array::from_fn(|j| rows[i][j])))
 }
-fn as_array(py: Python<'_>, values: impl IntoPy<PyObject>) -> PyResult<PyObject> {
+fn as_array<'py>(
+    py: Python<'py>,
+    values: impl IntoPyObject<'py, Target = PyAny>,
+) -> PyResult<Py<PyAny>> {
     Ok(py
         .import("numpy")?
         .call_method1("asarray", (values,))?
@@ -117,15 +128,15 @@ impl PyAttitudeEstimator {
     #[pyo3(signature=(quaternion,rate,covariance,acceleration_psd,record=None,propagation="dynamics",inertia=None,disturbance_torques=None,control_noise=None, saturation_policy="discard", saturation_inflation=None))]
     fn new(
         py: Python<'_>,
-        quaternion: &PyAny,
-        rate: &PyAny,
-        covariance: &PyAny,
-        acceleration_psd: &PyAny,
-        record: Option<&PyAny>,
+        quaternion: &Bound<'_, PyAny>,
+        rate: &Bound<'_, PyAny>,
+        covariance: &Bound<'_, PyAny>,
+        acceleration_psd: &Bound<'_, PyAny>,
+        record: Option<&Bound<'_, PyAny>>,
         propagation: &str,
-        inertia: Option<&PyAny>,
-        disturbance_torques: Option<&PyAny>,
-        control_noise: Option<&PyAny>,
+        inertia: Option<&Bound<'_, PyAny>>,
+        disturbance_torques: Option<&Bound<'_, PyAny>>,
+        control_noise: Option<&Bound<'_, PyAny>>,
         saturation_policy: &str,
         saturation_inflation: Option<f64>,
     ) -> PyResult<Self> {
@@ -161,15 +172,19 @@ impl PyAttitudeEstimator {
         self.inner.options.propagation.name()
     }
     #[getter]
-    fn inertia(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn inertia(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         match self.inner.options.inertia {
             Some(j) => as_array(py, j.to_vec()),
             None => Ok(py.None()),
         }
     }
     #[getter]
-    fn disturbance_torques(&self, py: Python<'_>) -> PyObject {
-        pyo3::types::PyTuple::new(py, self.inner.options.disturbance_torques.clone()).into()
+    fn disturbance_torques(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(
+            pyo3::types::PyTuple::new(py, self.inner.options.disturbance_torques.clone())?
+                .into_any()
+                .unbind(),
+        )
     }
     #[getter]
     fn saturation_policy(&self) -> &'static str {
@@ -180,45 +195,45 @@ impl PyAttitudeEstimator {
         self.inner.options.saturation.inflation
     }
     #[getter]
-    fn control_noise(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn control_noise(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         match &self.inner.options.control_noise {
             Some(noise) => as_array(py, noise.clone()),
             None => Ok(py.None()),
         }
     }
     #[getter]
-    fn quaternion(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn quaternion(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         as_array(py, self.inner.quaternion.to_vec())
     }
     #[setter]
-    fn set_quaternion(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
+    fn set_quaternion(&mut self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
         self.inner.quaternion = vector(py, value, "quaternion")?;
         Ok(())
     }
     #[getter]
-    fn rate(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn rate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         as_array(py, self.inner.rate.to_vec())
     }
     #[setter]
-    fn set_rate(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
+    fn set_rate(&mut self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
         self.inner.rate = vector(py, value, "rate")?;
         Ok(())
     }
     #[getter]
-    fn covariance(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn covariance(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         as_array(py, self.inner.covariance.to_vec())
     }
     #[setter]
-    fn set_covariance(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
+    fn set_covariance(&mut self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
         self.inner.covariance = matrix(py, value, "covariance")?;
         Ok(())
     }
     #[getter]
-    fn acceleration_psd(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn acceleration_psd(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         as_array(py, self.inner.acceleration_psd.to_vec())
     }
     #[setter]
-    fn set_acceleration_psd(&mut self, py: Python<'_>, value: &PyAny) -> PyResult<()> {
+    fn set_acceleration_psd(&mut self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let arr = py
             .import("numpy")?
             .call_method1("asarray", (value, "float64"))?;
@@ -231,7 +246,7 @@ impl PyAttitudeEstimator {
         Ok(())
     }
     #[getter]
-    fn record(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn record(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         Ok(py
             .import("builtins")?
             .getattr("frozenset")?
@@ -239,13 +254,13 @@ impl PyAttitudeEstimator {
             .into())
     }
     #[setter]
-    fn set_record(&mut self, value: &PyAny) -> PyResult<()> {
+    fn set_record(&mut self, value: &Bound<'_, PyAny>) -> PyResult<()> {
         self.inner.record = value.extract::<Vec<String>>()?;
         Ok(())
     }
     /// Return (quaternion, rate, covariance, acceleration_psd) of the configured initial estimate
     /// as independent arrays for one simulation run.
-    fn prepare(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn prepare(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let (q, w, p, a) = self.inner.prepare();
         let values = [
             as_array(py, q.to_vec())?,
@@ -253,6 +268,6 @@ impl PyAttitudeEstimator {
             as_array(py, p.to_vec())?,
             as_array(py, a.to_vec())?,
         ];
-        Ok(pyo3::types::PyTuple::new(py, values).into())
+        Ok(pyo3::types::PyTuple::new(py, values)?.into_any().unbind())
     }
 }

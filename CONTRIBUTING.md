@@ -34,7 +34,7 @@ If you are new to the project, these are good first contributions:
 
 ## Development Setup
 
-For all three backends, use an activated CPython 3.12 environment in the
+For all three backends, use an activated CPython 3.15 environment in the
 [checkout](INSTALL.md). Run `just -f build.python.just build` to install
 the pinned requirements and the editable package. Build the native
 extensions in the same environment before running cross-backend tests.
