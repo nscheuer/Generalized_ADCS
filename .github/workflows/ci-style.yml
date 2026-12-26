@@ -32,6 +32,7 @@ jobs:
         with:
           toolchain: 1.100.1
           components: clippy, rustfmt
+      - uses: ./.github/actions/setup-hdf5
       - name: Install checkers and Python dependencies
         run: python -m pip install -r .github/scripts/style-requirements.txt -e .
       - name: Check changed lines against the target branch

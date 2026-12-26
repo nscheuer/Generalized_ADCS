@@ -9,6 +9,9 @@ instead, like the Python ``SatelliteGeometry``.
 import numpy as np
 
 from GenADCS.backends.python.hardware.satellite_geometry import SatelliteGeometry
+from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.desaturation.hoganschaubdesaturation import (
+    HoganSchaubManagement,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.base import (
     OrbitEstimate,
 )
@@ -84,7 +87,8 @@ def test_satellite_result_equality() -> None:
         return SatelliteResult(
             np.array([0.0, 1.0]),
             {"satellite_rate": np.zeros((2, 3))},
-            {"geometry": {"mass": 1.0}},
+            {"geometry": {"mass": 1.0, "inertia": np.eye(3)}},
+            estimated_bias_sensors=[{"sensor": 0, "kind": "Gyroscope", "axis": "x"}],
         )
 
     assert make() == make()
@@ -92,6 +96,17 @@ def test_satellite_result_equality() -> None:
     changed = make()
     changed.fields["satellite_rate"][0, 0] = 1.0
     assert make() != changed
+    changed_cfg = make()
+    changed_cfg.satellite_config["geometry"]["inertia"][0, 0] = 2.0
+    assert make() != changed_cfg
+
+
+def test_hogan_schaub_management_equality() -> None:
+    first = HoganSchaubManagement(0.5, np.array([0.1, 0.2, 0.3]), 0.1)
+    assert first == HoganSchaubManagement(0.5, np.array([0.1, 0.2, 0.3]), 0.1)
+    assert type(first == HoganSchaubManagement(0.5, np.array([0.1, 0.2, 0.3]), 0.1)) is bool
+    assert first != HoganSchaubManagement(0.5, np.array([0.1, 0.2, 0.4]), 0.1)
+    assert HoganSchaubManagement(0.5, 0.0) == HoganSchaubManagement(0.5, 0.0)
 
 
 def test_satellite_with_dipole_equality() -> None:

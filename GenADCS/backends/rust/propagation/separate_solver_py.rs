@@ -243,13 +243,22 @@ pub(super) fn simulate_uncoupled(
         );
         (result, sampler, ctrl_ctx, signal_error)
     });
-    // Warn before converting a failure, so an interrupted or failed run
-    // still reports its first skip.
-    warn_first_skip(py, sampler.first_skip)?;
+    // On failure or interruption, warn best-effort so -W error cannot mask
+    // the original error or KeyboardInterrupt.
     if let Some(error) = signal_error {
+        let _ = warn_first_skip(py, sampler.first_skip);
         return Err(error);
     }
-    let (times, states) = result.map_err(PyValueError::new_err)?;
+    let (times, states) = match result {
+        Ok(pair) => {
+            warn_first_skip(py, sampler.first_skip)?;
+            pair
+        }
+        Err(error) => {
+            let _ = warn_first_skip(py, sampler.first_skip);
+            return Err(PyValueError::new_err(error));
+        }
+    };
     let width = states.first().map_or(0, Vec::len);
     let array = Array2::from_shape_vec(
         (states.len(), width),

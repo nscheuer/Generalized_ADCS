@@ -828,13 +828,15 @@ def _pool_context() -> Any:
     Python 3.14 changed the Linux default from fork to forkserver, so
     passing no ``mp_context`` no longer guarantees that workers inherit
     the Numba kernels warmed by the first run. Ask for fork explicitly
-    where it exists; other platforms keep their only (spawn) method and
-    reuse the Numba file cache instead. Tests that need a spawned worker
-    to prove the initializer patches this helper.
+    on Linux only; macOS and Windows keep their default (spawn) method
+    and reuse the Numba file cache instead (forking on macOS is unsafe
+    with system frameworks). Tests that need a spawned worker to prove
+    the initializer patches this helper.
     """
     import multiprocessing
+    import sys
 
-    if "fork" in multiprocessing.get_all_start_methods():
+    if sys.platform == "linux":
         return multiprocessing.get_context("fork")
     return multiprocessing.get_context()
 

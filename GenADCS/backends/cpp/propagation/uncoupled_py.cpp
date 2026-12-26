@@ -61,7 +61,17 @@ void warn_first_skip(const omni::propagation::Runtime &runtime) {
 }
 
 // Run the loop with the GIL released, then warn. Warn before rethrowing too,
-// so a run that fails or is interrupted still reports its first skip.
+// so a run that fails or is interrupted still reports its first skip; ignore
+// errors from the warning itself (e.g. -W error) so the real failure escapes.
+void warn_first_skip_best_effort(const omni::propagation::Runtime &runtime) {
+  try {
+    warn_first_skip(runtime);
+  } catch (const py::error_already_set &) {
+    // Discard the warning failure (e.g. UserWarning turned into an exception).
+  } catch (...) {
+  }
+}
+
 template <typename Run>
 auto run_warned(const omni::propagation::Runtime &runtime, Run &&run) {
   try {
@@ -69,7 +79,7 @@ auto run_warned(const omni::propagation::Runtime &runtime, Run &&run) {
     warn_first_skip(runtime);
     return result;
   } catch (...) {
-    warn_first_skip(runtime);
+    warn_first_skip_best_effort(runtime);
     throw;
   }
 }
@@ -1184,7 +1194,9 @@ void bind_uncoupled(py::module_ &module) {
         const auto *estimator = estimator_object.is_none() ? nullptr :
             estimator_object.cast<const hardware::estimator::AttitudeEstimator *>();
         const int sensor_every = adcs.attr("N").cast<int>();
-        const auto [orbit_estimator, use_estimated_orbit] = orbit_option(adcs);
+        const auto orbit = orbit_option(adcs);
+        const auto *orbit_estimator = orbit.first;
+        const bool use_estimated_orbit = orbit.second;
         const auto model = model_from_python(model_runtime, model_adcs);
         auto ctrl_ctx = build_control_context(adcs, obc, mu, native_runtime,
                                               sensors,
@@ -1238,7 +1250,9 @@ void bind_uncoupled(py::module_ &module) {
                                   estimator == nullptr && !ctrl_ctx.active)
                                      ? 0
                                      : adcs.attr("N").cast<int>();
-        const auto [orbit_estimator, use_estimated_orbit] = orbit_option(adcs);
+        const auto orbit = orbit_option(adcs);
+        const auto *orbit_estimator = orbit.first;
+        const bool use_estimated_orbit = orbit.second;
         return run_warned(native_runtime, [&] {
           py::gil_scoped_release release;
           return omni::propagation::simulate_coupled(
@@ -1327,7 +1341,8 @@ void bind_uncoupled(py::module_ &module) {
               members, initial_julian_date, dt, tf, record_every, std::move(fields), progress,
               progress_chunk_steps, check_interrupted, threads);
         } catch (...) {
-          warn_all();
+          for (const auto &member : members)
+            warn_first_skip_best_effort(member.runtime);
           throw;
         }
         warn_all();

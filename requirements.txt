@@ -20,6 +20,7 @@
 # Keep it consistent with pyproject.toml: the two silently drifting apart is
 # how `rich` ended up undeclared, which made `pip install .` produce a package
 # that could not be imported (fixed in 0.1.8).
+# pytest-xdist==3.8.0 and PyYAML==6.0.4 match uv.lock in this branch.
 asciichartpy==1.5.25
 certifi==2026.10.23
 cmake==4.5.1

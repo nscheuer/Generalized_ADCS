@@ -16,6 +16,23 @@ from .field_specs import FIELD_SPECS, RESULT_FIELDS, SENSOR_FIELDS as SENSOR_FIE
 from .satellite_configuration import to_satellite as rebuild_satellite
 
 
+def _values_equal(left: Any, right: Any) -> bool:
+    """Compare nested config/metadata values, using ``np.array_equal`` on arrays."""
+    if isinstance(left, np.ndarray) or isinstance(right, np.ndarray):
+        return np.array_equal(np.asarray(left), np.asarray(right))
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(
+            _values_equal(left[key], right[key]) for key in left
+        )
+    if isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)):
+        return (
+            type(left) is type(right)
+            and len(left) == len(right)
+            and all(_values_equal(a, b) for a, b in zip(left, right, strict=True))
+        )
+    return bool(left == right)
+
+
 @dataclass(slots=True, eq=False)
 class SatelliteResult:
     """Samples for one satellite at elapsed times in seconds.
@@ -49,8 +66,8 @@ class SatelliteResult:
                 np.array_equal(np.asarray(self.fields[name]), np.asarray(other.fields[name]))
                 for name in self.fields
             )
-            and self.satellite_config == other.satellite_config
-            and self.estimated_bias_sensors == other.estimated_bias_sensors
+            and _values_equal(self.satellite_config, other.satellite_config)
+            and _values_equal(self.estimated_bias_sensors, other.estimated_bias_sensors)
             and self._backend == other._backend
         )
 

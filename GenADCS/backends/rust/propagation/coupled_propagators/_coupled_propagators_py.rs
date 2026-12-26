@@ -352,10 +352,18 @@ pub(super) fn simulate_coupled(
         (traj, sampler, ctrl_ctx)
     });
     let (traj, sampler, ctrl_ctx) = result;
-    // Warn before converting a failure, so a run that errors or is
-    // interrupted still reports its first skip.
-    warn_first_skip(py, sampler.first_skip)?;
-    let (times, states) = traj.map_err(integration_error)?;
+    // On failure, emit the skip warning best-effort so a warning-as-error
+    // filter does not replace the integration error or KeyboardInterrupt.
+    let (times, states) = match traj {
+        Ok(pair) => {
+            warn_first_skip(py, sampler.first_skip)?;
+            pair
+        }
+        Err(error) => {
+            let _ = warn_first_skip(py, sampler.first_skip);
+            return Err(integration_error(error));
+        }
+    };
     let width = states.first().map_or(0, Vec::len);
     let array = Array2::from_shape_vec(
         (states.len(), width),
@@ -698,9 +706,9 @@ pub(super) fn simulate_constellation_coupled(
     let (times, members) = match result {
         Ok(pair) => pair,
         Err(error) => {
-            // Warn before converting the failure, as in simulate_coupled.
+            // Best-effort on failure so -W error cannot mask the real error.
             for first_skip in first_skips {
-                warn_first_skip(py, first_skip)?;
+                let _ = warn_first_skip(py, first_skip);
             }
             return Err(integration_error(error));
         }

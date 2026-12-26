@@ -26,8 +26,27 @@ runs:
       shell: pwsh
       run: |
         $zip = "$env:RUNNER_TEMP/hdf5.zip"
+        $dest = "$env:RUNNER_TEMP/hdf5"
         Invoke-WebRequest -Uri 'https://github.com/HDFGroup/hdf5/releases/download/hdf5_1.14.6/hdf5-1.14.6-win-vs2022_cl.zip' -OutFile $zip
-        Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP/hdf5" -Force
-        $dir = Get-ChildItem "$env:RUNNER_TEMP/hdf5" -Directory | Select-Object -First 1
-        if (-not (Test-Path (Join-Path $dir.FullName 'include/hdf5.h'))) { throw "HDF5 headers missing in $($dir.FullName)" }
-        "HDF5_DIR=$($dir.FullName)" >> $env:GITHUB_ENV
+        Expand-Archive -Path $zip -DestinationPath $dest -Force
+        $header = Get-ChildItem $dest -Recurse -Filter 'hdf5.h' |
+          Where-Object { $_.Directory.Name -eq 'include' } |
+          Select-Object -First 1
+        if (-not $header) {
+          Get-ChildItem $dest -Recurse -Filter '*.zip' | ForEach-Object {
+            Expand-Archive -Path $_.FullName -DestinationPath $dest -Force
+          }
+          $header = Get-ChildItem $dest -Recurse -Filter 'hdf5.h' |
+            Where-Object { $_.Directory.Name -eq 'include' } |
+            Select-Object -First 1
+        }
+        if (-not $header) {
+          $listing = (Get-ChildItem $dest -Recurse | Select-Object -First 40 -ExpandProperty FullName) -join "`n"
+          throw "HDF5 headers (include/hdf5.h) missing under $dest`nFound:`n$listing"
+        }
+        $root = $header.Directory.Parent.FullName
+        "HDF5_DIR=$root" >> $env:GITHUB_ENV
+        $bin = Join-Path $root 'bin'
+        if (Test-Path $bin) {
+          "$bin" >> $env:GITHUB_PATH
+        }
