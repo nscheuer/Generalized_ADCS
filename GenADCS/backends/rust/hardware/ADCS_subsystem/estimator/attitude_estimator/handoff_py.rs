@@ -1,7 +1,7 @@
 use pyo3::exceptions::{PyKeyError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::IntoPyObjectExt;
 use pyo3::types::{PySlice, PyTuple};
+use pyo3::IntoPyObjectExt;
 
 use super::handoff::{AttitudeEstimate, EstimateBlock, EstimateHandoffReport};
 
@@ -103,9 +103,11 @@ impl PyAttitudeEstimate {
     }
     #[getter]
     fn blocks(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Ok(PyTuple::new(py, self.inner.blocks.iter().map(|b| (b.name(), b.size)))?
-            .into_any()
-            .unbind())
+        Ok(
+            PyTuple::new(py, self.inner.blocks.iter().map(|b| (b.name(), b.size)))?
+                .into_any()
+                .unbind(),
+        )
     }
     #[getter]
     fn names(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -215,15 +217,21 @@ pub struct PyEstimateHandoffReport {
 impl PyEstimateHandoffReport {
     #[getter]
     fn copied(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Ok(PyTuple::new(py, self.inner.copied.clone())?.into_any().unbind())
+        Ok(PyTuple::new(py, self.inner.copied.clone())?
+            .into_any()
+            .unbind())
     }
     #[getter]
     fn kept(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Ok(PyTuple::new(py, self.inner.kept.clone())?.into_any().unbind())
+        Ok(PyTuple::new(py, self.inner.kept.clone())?
+            .into_any()
+            .unbind())
     }
     #[getter]
     fn dropped(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Ok(PyTuple::new(py, self.inner.dropped.clone())?.into_any().unbind())
+        Ok(PyTuple::new(py, self.inner.dropped.clone())?
+            .into_any()
+            .unbind())
     }
     fn __repr__(&self) -> String {
         format!(
@@ -235,7 +243,10 @@ impl PyEstimateHandoffReport {
 
 /// Accept an estimate from any backend: it only needs `quaternion`,
 /// `blocks`, `mean` and `covariance`.
-pub(crate) fn estimate_from_py(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<AttitudeEstimate> {
+pub(crate) fn estimate_from_py(
+    py: Python<'_>,
+    value: &Bound<'_, PyAny>,
+) -> PyResult<AttitudeEstimate> {
     if let Ok(estimate) = value.extract::<PyRef<'_, PyAttitudeEstimate>>() {
         return Ok(estimate.inner.clone());
     }

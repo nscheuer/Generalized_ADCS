@@ -9,7 +9,11 @@ fn axis_angle_to_dcm(py: Python<'_>, axis: &Bound<'_, PyAny>, angle: f64) -> PyR
 /// Return the product of a 3 x 3 direction cosine matrix and a 3-vector. A GCRF-to-body matrix maps
 /// GCRF coordinates into body axes.
 #[pyfunction]
-fn rotate_vector(py: Python<'_>, dcm_b_from_i: &Bound<'_, PyAny>, vector_i: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+fn rotate_vector(
+    py: Python<'_>,
+    dcm_b_from_i: &Bound<'_, PyAny>,
+    vector_i: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let matrix = mat3(py, dcm_b_from_i, "dcm")?;
     let vector = fixed::<3>(py, vector_i, "vector")?;
     pyvec(py, rotate_vector_dcm_native(matrix, vector))
@@ -27,7 +31,11 @@ fn inverse_dcm(py: Python<'_>, dcm_b_from_i: &Bound<'_, PyAny>) -> PyResult<Py<P
 /// Return the matrix product of the left and the right direction cosine matrix, which applies the
 /// right one first.
 #[pyfunction]
-fn compose_dcm(py: Python<'_>, left: &Bound<'_, PyAny>, right: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+fn compose_dcm(
+    py: Python<'_>,
+    left: &Bound<'_, PyAny>,
+    right: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let left = mat3(py, left, "left")?;
     let right = mat3(py, right, "right")?;
     Ok(pymat(py, &compose_dcm_native(left, right)))
@@ -36,7 +44,11 @@ fn compose_dcm(py: Python<'_>, left: &Bound<'_, PyAny>, right: &Bound<'_, PyAny>
 /// Return the target matrix times the transpose of the reference matrix, the rotation from
 /// reference to target.
 #[pyfunction]
-fn relative_dcm(py: Python<'_>, target: &Bound<'_, PyAny>, reference: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+fn relative_dcm(
+    py: Python<'_>,
+    target: &Bound<'_, PyAny>,
+    reference: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let target = mat3(py, target, "target")?;
     let reference = mat3(py, reference, "reference")?;
     Ok(pymat(py, &relative_dcm_native(target, reference)))

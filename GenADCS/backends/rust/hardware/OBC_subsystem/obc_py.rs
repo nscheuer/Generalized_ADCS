@@ -5,8 +5,8 @@ use adcs_subsystem::goals::goals_py::altitude_km;
 use adcs_subsystem::goals::{Goal, NoGoal};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::IntoPyObjectExt;
 use pyo3::types::{PyBool, PyDict, PyInt, PyIterator, PyTuple};
+use pyo3::IntoPyObjectExt;
 
 use super::fdir::{
     ACEMonitor as NativeACEMonitor, AngularRateMonitor as NativeAngularRateMonitor,
@@ -390,7 +390,11 @@ fn extract_trigger(t_ref: &Bound<'_, PyAny>) -> PyResult<NativeTrigger> {
 
 #[pymethods]
 impl PyTrigger {
-    fn __and__(slf: &Bound<'_, PyTrigger>, py: Python<'_>, other: Py<PyAny>) -> PyResult<Py<PyAnd>> {
+    fn __and__(
+        slf: &Bound<'_, PyTrigger>,
+        py: Python<'_>,
+        other: Py<PyAny>,
+    ) -> PyResult<Py<PyAnd>> {
         PyAnd::from_pair(py, slf.clone().into_any().unbind(), other)
     }
 
@@ -681,7 +685,11 @@ impl PyAnd {
 impl PyAnd {
     #[new]
     #[pyo3(signature = (triggers, *rest))]
-    fn new(py: Python<'_>, triggers: &Bound<'_, PyAny>, rest: &Bound<'_, PyTuple>) -> PyResult<(Self, PyTrigger)> {
+    fn new(
+        py: Python<'_>,
+        triggers: &Bound<'_, PyAny>,
+        rest: &Bound<'_, PyTuple>,
+    ) -> PyResult<(Self, PyTrigger)> {
         let mut flat_native = Vec::new();
         let mut flat_py = Vec::new();
         for item in trigger_items(triggers, rest)? {
@@ -756,7 +764,11 @@ impl PyOr {
 impl PyOr {
     #[new]
     #[pyo3(signature = (triggers, *rest))]
-    fn new(py: Python<'_>, triggers: &Bound<'_, PyAny>, rest: &Bound<'_, PyTuple>) -> PyResult<(Self, PyTrigger)> {
+    fn new(
+        py: Python<'_>,
+        triggers: &Bound<'_, PyAny>,
+        rest: &Bound<'_, PyTuple>,
+    ) -> PyResult<(Self, PyTrigger)> {
         let mut flat_native = Vec::new();
         let mut flat_py = Vec::new();
         for item in trigger_items(triggers, rest)? {
@@ -1189,8 +1201,8 @@ pub struct PyAltitudeBelow {
 impl PyAltitudeBelow {
     #[new]
     fn new(alt_m: f64) -> PyResult<(Self, PyTrigger)> {
-        let inner = NativeThresholdTrigger::new(alt_m, "AltitudeBelow")
-            .map_err(PyValueError::new_err)?;
+        let inner =
+            NativeThresholdTrigger::new(alt_m, "AltitudeBelow").map_err(PyValueError::new_err)?;
         Ok((Self { inner }, PyTrigger))
     }
 
@@ -1213,8 +1225,8 @@ pub struct PyAltitudeAbove {
 impl PyAltitudeAbove {
     #[new]
     fn new(alt_m: f64) -> PyResult<(Self, PyTrigger)> {
-        let inner = NativeThresholdTrigger::new(alt_m, "AltitudeAbove")
-            .map_err(PyValueError::new_err)?;
+        let inner =
+            NativeThresholdTrigger::new(alt_m, "AltitudeAbove").map_err(PyValueError::new_err)?;
         Ok((Self { inner }, PyTrigger))
     }
 
@@ -1444,10 +1456,7 @@ impl PyMode {
                     ));
                 }
                 let m_name: String = tup.get_item(0)?.extract()?;
-                native_bindings.adcs = Some(ADCSBinding::ModeAndGoal(
-                    m_name,
-                    Arc::new(NoGoal),
-                ));
+                native_bindings.adcs = Some(ADCSBinding::ModeAndGoal(m_name, Arc::new(NoGoal)));
             } else if !adcs_val.is_none() {
                 native_bindings.adcs = Some(ADCSBinding::GoalOnly(Arc::new(NoGoal)));
             }
@@ -1458,8 +1467,10 @@ impl PyMode {
         if let Some(a_val) = d.get_item("actuators")? {
             native_bindings.actuators = parse_mask(&a_val)?;
         }
-        let native_subs: Vec<NativeMode> =
-            submodes.iter().map(|m| m.borrow(py).inner.clone()).collect();
+        let native_subs: Vec<NativeMode> = submodes
+            .iter()
+            .map(|m| m.borrow(py).inner.clone())
+            .collect();
         let inner = NativeMode::new(
             name,
             native_subs,
@@ -1708,9 +1719,7 @@ impl PyOBCSubsystem {
             _ => None,
         };
         let native_fdir = match &fdir {
-            Some(obj) if !obj.is_none(py) => {
-                Some(obj.extract::<PyRef<PyFDIR>>(py)?.inner.clone())
-            }
+            Some(obj) if !obj.is_none(py) => Some(obj.extract::<PyRef<PyFDIR>>(py)?.inner.clone()),
             _ => None,
         };
         let (timeline_py, native_tl) = parse_timeline(py, timeline)?;
@@ -1808,9 +1817,11 @@ impl PyOBCSubsystem {
             ));
         };
         let mod_puml = py.import("GenADCS.backends.shared.obc_puml")?;
-        let res = mod_puml
-            .getattr("export_state_machine_puml")?
-            .call1((sm.clone_ref(py), path, title))?;
+        let res = mod_puml.getattr("export_state_machine_puml")?.call1((
+            sm.clone_ref(py),
+            path,
+            title,
+        ))?;
         Ok(res.into_py_any(py)?)
     }
 }

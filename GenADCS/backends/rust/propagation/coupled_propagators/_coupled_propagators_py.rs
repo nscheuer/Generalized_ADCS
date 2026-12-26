@@ -16,8 +16,9 @@ use super::sensor_sampling_py::{
 };
 use super::simulation_sampling::SimulationSampler;
 use super::{
-    check_integration_state, dop853_vec, integrate_dop853_native, integrate_dop853_scheduled, integrate_rk4_native,
-    integrate_rk4_observed, project_wheel_momentum, rk4_into, rk4_vec, tick_index, IntegrationError, Rk4Workspace, Runtime,
+    check_integration_state, dop853_vec, integrate_dop853_native, integrate_dop853_scheduled,
+    integrate_rk4_native, integrate_rk4_observed, project_wheel_momentum, rk4_into, rk4_vec,
+    tick_index, IntegrationError, Rk4Workspace, Runtime,
 };
 
 /// Cooperative Ctrl-C flag checked by native integration loops.
@@ -278,41 +279,40 @@ pub(super) fn simulate_coupled(
             check_interrupted()?;
             Python::attach(|py| py.check_signals())
         };
-        let mut observe =
-            |t: f64,
-             state: &[f64],
-             recorded: bool,
-             step: Option<usize>,
-             rt: &mut Runtime|
-             -> Result<bool, String> {
-                // Ticks follow the whole step count, never t over the tick interval.
-                let t = step.map_or(t, |k| k as f64 * dt);
-                let on_obc = tick_index(step, obc_every).is_some();
-                let sensor_tick = tick_index(step, sensor_every);
-                let on_sensor = sensor_tick.is_some();
-                let mut mutated = false;
+        let mut observe = |t: f64,
+                           state: &[f64],
+                           recorded: bool,
+                           step: Option<usize>,
+                           rt: &mut Runtime|
+         -> Result<bool, String> {
+            // Ticks follow the whole step count, never t over the tick interval.
+            let t = step.map_or(t, |k| k as f64 * dt);
+            let on_obc = tick_index(step, obc_every).is_some();
+            let sensor_tick = tick_index(step, sensor_every);
+            let on_sensor = sensor_tick.is_some();
+            let mut mutated = false;
+            if let Some(ctx) = ctrl_ctx.as_mut() {
+                if on_obc || on_sensor {
+                    ctx.step_state_machines(t, state, &mut sampler, rt, on_obc, on_sensor)?;
+                    mutated = true;
+                }
+            }
+            if let Some(tick) = sensor_tick {
+                let requests = ctrl_ctx.as_ref().and_then(|ctx| ctx.requested_commands());
+                sampler.sample_with_requests(state, t, tick, rt, requests)?;
                 if let Some(ctx) = ctrl_ctx.as_mut() {
-                    if on_obc || on_sensor {
-                        ctx.step_state_machines(t, state, &mut sampler, rt, on_obc, on_sensor)?;
-                        mutated = true;
-                    }
+                    ctx.step_control(t, state, &sampler, rt)?;
+                    mutated = true;
                 }
-                if let Some(tick) = sensor_tick {
-                    let requests = ctrl_ctx.as_ref().and_then(|ctx| ctx.requested_commands());
-                    sampler.sample_with_requests(state, t, tick, rt, requests)?;
-                    if let Some(ctx) = ctrl_ctx.as_mut() {
-                        ctx.step_control(t, state, &sampler, rt)?;
-                        mutated = true;
-                    }
+            }
+            if recorded {
+                sampler.record(on_sensor);
+                if let Some(ctx) = ctrl_ctx.as_mut() {
+                    ctx.record(t, state)?;
                 }
-                if recorded {
-                    sampler.record(on_sensor);
-                    if let Some(ctx) = ctrl_ctx.as_mut() {
-                        ctx.record(t, state)?;
-                    }
-                }
-                Ok(mutated)
-            };
+            }
+            Ok(mutated)
+        };
         // RK4 already observes every step. Adaptive propagation still has to
         // stop at ADCS and OBC ticks even when no output row is due.
         let traj = if adaptive {
@@ -419,7 +419,9 @@ pub(super) fn simulate_constellation_coupled(
 ) -> PyResult<Py<PyAny>> {
     let n_sats = ys.len();
     if n_sats == 0 {
-        return Err(PyValueError::new_err("constellation must contain at least one satellite"));
+        return Err(PyValueError::new_err(
+            "constellation must contain at least one satellite",
+        ));
     }
     if runtimes.len() != n_sats
         || sensorss.len() != n_sats
@@ -427,10 +429,14 @@ pub(super) fn simulate_constellation_coupled(
         || estimators.len() != n_sats
         || sensor_everys.len() != n_sats
     {
-        return Err(PyValueError::new_err("constellation argument lengths must match"));
+        return Err(PyValueError::new_err(
+            "constellation argument lengths must match",
+        ));
     }
     if !dt.is_finite() || dt <= 0.0 || !tf.is_finite() || tf < 0.0 || record_every == 0 {
-        return Err(PyValueError::new_err("invalid constellation simulation interval"));
+        return Err(PyValueError::new_err(
+            "invalid constellation simulation interval",
+        ));
     }
 
     let adcs_list = adcss.unwrap_or_else(|| vec![None; n_sats]);
@@ -441,7 +447,9 @@ pub(super) fn simulate_constellation_coupled(
     let model_runtime_list = model_runtimes.unwrap_or_else(|| vec![None; n_sats]);
     let model_adcs_list = model_adcss.unwrap_or_else(|| vec![None; n_sats]);
     if model_runtime_list.len() != n_sats || model_adcs_list.len() != n_sats {
-        return Err(PyValueError::new_err("model_runtimes/model_adcss lengths must match"));
+        return Err(PyValueError::new_err(
+            "model_runtimes/model_adcss lengths must match",
+        ));
     }
 
     let mut state_vecs = Vec::with_capacity(n_sats);
@@ -461,7 +469,9 @@ pub(super) fn simulate_constellation_coupled(
             (Some(hardware), Some(model_adcs)) => {
                 let entries = run_estimators(estimators[i].as_ref(), adcs_list[i].as_ref())?
                     .into_iter()
-                    .map(|e| pyo3::types::PyTuple::new(py, [e, hardware.clone(), model_adcs.clone()]))
+                    .map(|e| {
+                        pyo3::types::PyTuple::new(py, [e, hardware.clone(), model_adcs.clone()])
+                    })
                     .collect::<PyResult<Vec<_>>>()?;
                 Some(pyo3::types::PyList::new(py, entries)?.into_any())
             }
@@ -729,7 +739,11 @@ pub(super) fn simulate_constellation_coupled(
         if let Some(ctx) = member.control.as_ref() {
             attach_control_logs_to_pydict(py, samples_dict.bind(py), ctx)?;
         }
-        out.append((times.clone().into_pyarray(py), array.into_pyarray(py), samples_dict))?;
+        out.append((
+            times.clone().into_pyarray(py),
+            array.into_pyarray(py),
+            samples_dict,
+        ))?;
     }
     Ok(out.into_py_any(py)?)
 }

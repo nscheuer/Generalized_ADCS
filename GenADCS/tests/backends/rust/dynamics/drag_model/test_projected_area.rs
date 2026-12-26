@@ -1,6 +1,6 @@
 use super::*;
-use pyo3::IntoPyObjectExt;
 use pyo3::types::PyList;
+use pyo3::IntoPyObjectExt;
 fn vec(py: Python<'_>, x: &[f64]) -> Py<PyAny> {
     x.to_vec().into_py_any(py).unwrap()
 }

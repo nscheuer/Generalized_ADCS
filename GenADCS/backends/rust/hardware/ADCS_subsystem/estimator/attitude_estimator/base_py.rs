@@ -58,7 +58,11 @@ pub(crate) fn quaternion(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<[
     Ok(q)
 }
 
-fn vector<const N: usize>(py: Python<'_>, value: &Bound<'_, PyAny>, label: &str) -> PyResult<[f64; N]> {
+fn vector<const N: usize>(
+    py: Python<'_>,
+    value: &Bound<'_, PyAny>,
+    label: &str,
+) -> PyResult<[f64; N]> {
     let array = py
         .import("numpy")?
         .call_method1("asarray", (value, "float64"))?;
@@ -73,7 +77,11 @@ fn vector<const N: usize>(py: Python<'_>, value: &Bound<'_, PyAny>, label: &str)
         .try_into()
         .map_err(|_| PyValueError::new_err(format!("{label} must have shape ({N},)")))
 }
-fn matrix<const N: usize>(py: Python<'_>, value: &Bound<'_, PyAny>, label: &str) -> PyResult<[[f64; N]; N]> {
+fn matrix<const N: usize>(
+    py: Python<'_>,
+    value: &Bound<'_, PyAny>,
+    label: &str,
+) -> PyResult<[[f64; N]; N]> {
     let array = py
         .import("numpy")?
         .call_method1("asarray", (value, "float64"))?;
@@ -86,7 +94,10 @@ fn matrix<const N: usize>(py: Python<'_>, value: &Bound<'_, PyAny>, label: &str)
     let rows: Vec<Vec<f64>> = array.call_method0("tolist")?.extract()?;
     Ok(std::array::from_fn(|i| std::array::from_fn(|j| rows[i][j])))
 }
-fn as_array<'py>(py: Python<'py>, values: impl IntoPyObject<'py, Target = PyAny>) -> PyResult<Py<PyAny>> {
+fn as_array<'py>(
+    py: Python<'py>,
+    values: impl IntoPyObject<'py, Target = PyAny>,
+) -> PyResult<Py<PyAny>> {
     Ok(py
         .import("numpy")?
         .call_method1("asarray", (values,))?

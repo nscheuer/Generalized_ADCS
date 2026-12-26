@@ -83,10 +83,8 @@ impl WheelMomentumState {
             ));
         }
         let values = if let Some(source) = subsystem {
-            let wheels = pyo3::types::PyIterator::from_object(
-                &source.getattr("reaction_wheels")?,
-            )?
-            .collect::<PyResult<Vec<_>>>()?;
+            let wheels = pyo3::types::PyIterator::from_object(&source.getattr("reaction_wheels")?)?
+                .collect::<PyResult<Vec<_>>>()?;
             let speed = wheel_speed
                 .map(|v| values(py, v, "wheel_speed", None))
                 .transpose()?;

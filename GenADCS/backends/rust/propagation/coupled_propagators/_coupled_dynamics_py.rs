@@ -242,7 +242,9 @@ impl Runtime {
             .call_method0("tolist")?
             .extract()?;
         if !profiles.is_empty() && profiles.len() != factors.len() {
-            return Err(PyValueError::new_err("disturbance profiles must match factors"));
+            return Err(PyValueError::new_err(
+                "disturbance profiles must match factors",
+            ));
         }
         let body_disturbances = BodyDisturbances {
             torque_nominal,
@@ -322,7 +324,11 @@ pub(super) fn derivative(
 
 /// Enforce wheel momentum limits (N m s) and adjust the body rate (rad/s).
 #[pyfunction]
-pub(super) fn project(py: Python<'_>, y: &Bound<'_, PyAny>, runtime: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+pub(super) fn project(
+    py: Python<'_>,
+    y: &Bound<'_, PyAny>,
+    runtime: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let mut y = numbers(py, y)?;
     let runtime = Runtime::from_py(py, runtime)?;
     project_wheel_momentum(&mut y, &runtime).map_err(PyValueError::new_err)?;

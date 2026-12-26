@@ -1,7 +1,7 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::IntoPyObjectExt;
 use pyo3::types::PyDict;
+use pyo3::IntoPyObjectExt;
 
 use super::base::{
     measurement_covariance, rk4_state_and_stm, two_body_derivative, two_body_gradient, Mat6,
@@ -46,7 +46,10 @@ pub(super) fn matrix<const N: usize>(
     Ok(std::array::from_fn(|i| std::array::from_fn(|j| rows[i][j])))
 }
 
-pub(super) fn array<'py>(py: Python<'py>, values: impl IntoPyObject<'py, Target = PyAny>) -> PyResult<Py<PyAny>> {
+pub(super) fn array<'py>(
+    py: Python<'py>,
+    values: impl IntoPyObject<'py, Target = PyAny>,
+) -> PyResult<Py<PyAny>> {
     Ok(py
         .import("numpy")?
         .call_method1("asarray", (values,))?
@@ -220,7 +223,11 @@ impl PyOrbitEstimator {
 /// Return the time derivative of x, the GCRF position (m) and velocity (m/s), as velocity (m/s) and
 /// acceleration (m/s^2) for point-mass Earth gravity, plus J2 when gravity_degree is 2 or more.
 #[pyfunction(name = "two_body_derivative")]
-fn py_two_body_derivative(py: Python<'_>, x: &Bound<'_, PyAny>, gravity_degree: i32) -> PyResult<Py<PyAny>> {
+fn py_two_body_derivative(
+    py: Python<'_>,
+    x: &Bound<'_, PyAny>,
+    gravity_degree: i32,
+) -> PyResult<Py<PyAny>> {
     let x: Vec6 = vector(py, x, "x")?;
     array(py, two_body_derivative(&x, gravity_degree).to_vec())
 }

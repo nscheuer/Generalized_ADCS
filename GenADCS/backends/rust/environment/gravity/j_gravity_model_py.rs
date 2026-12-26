@@ -61,10 +61,7 @@ struct JGravityModelPy {
 }
 
 impl JGravityModelPy {
-    fn configured(
-        degrees: Vec<i32>,
-        coefficients: Option<Vec<f64>>,
-    ) -> PyResult<Self> {
+    fn configured(degrees: Vec<i32>, coefficients: Option<Vec<f64>>) -> PyResult<Self> {
         Ok(Self {
             inner: JGravityModel::configured(degrees, coefficients).map_err(to_py_error)?,
         })
@@ -82,7 +79,9 @@ impl JGravityModelPy {
 
     #[getter]
     fn degrees(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Ok(PyTuple::new(py, self.inner.degrees().iter())?.into_any().unbind())
+        Ok(PyTuple::new(py, self.inner.degrees().iter())?
+            .into_any()
+            .unbind())
     }
 
     #[getter]
@@ -92,7 +91,11 @@ impl JGravityModelPy {
 
     #[getter]
     fn zonal_coefficients(&self, py: Python<'_>) -> Py<PyAny> {
-        self.inner.zonal_coefficients().to_pyarray(py).into_any().unbind()
+        self.inner
+            .zonal_coefficients()
+            .to_pyarray(py)
+            .into_any()
+            .unbind()
     }
 
     #[classattr]

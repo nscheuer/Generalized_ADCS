@@ -56,8 +56,8 @@ impl PyMagnetometer {
             None => vector::<3>(py, bias, "bias")?,
         };
         let n = matrix3(py, noise)?;
-        let mut inner = Native::new(&p, &o, &m, saturation_value, &n, &b)
-            .map_err(PyValueError::new_err)?;
+        let mut inner =
+            Native::new(&p, &o, &m, saturation_value, &n, &b).map_err(PyValueError::new_err)?;
         if let Some(model) = model {
             inner
                 .set_bias_model(&model)
@@ -219,7 +219,10 @@ impl PyMagnetometer {
         array(
             py,
             self.inner
-                .noisy_biasfree_measurement(vector(py, &field, "field")?, vector(py, &q, "attitude")?)
+                .noisy_biasfree_measurement(
+                    vector(py, &field, "field")?,
+                    vector(py, &q, "attitude")?,
+                )
                 .to_vec(),
         )
     }

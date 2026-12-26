@@ -1,6 +1,6 @@
 use super::*;
-use pyo3::IntoPyObjectExt;
 use pyo3::types::{PyList, PyTuple};
+use pyo3::IntoPyObjectExt;
 
 #[test]
 fn defaults_are_empty_and_independent() {
@@ -10,13 +10,15 @@ fn defaults_are_empty_and_independent() {
         assert!(first
             .forces(py)
             .unwrap()
-            .bind(py).cast::<PyTuple>()
+            .bind(py)
+            .cast::<PyTuple>()
             .unwrap()
             .is_empty());
         assert!(first
             .torques(py)
             .unwrap()
-            .bind(py).cast::<PyTuple>()
+            .bind(py)
+            .cast::<PyTuple>()
             .unwrap()
             .is_empty());
         first.forces.push("drag".into_py_any(py).unwrap());
@@ -24,13 +26,15 @@ fn defaults_are_empty_and_independent() {
         assert!(second
             .forces(py)
             .unwrap()
-            .bind(py).cast::<PyTuple>()
+            .bind(py)
+            .cast::<PyTuple>()
             .unwrap()
             .is_empty());
         assert!(second
             .torques(py)
             .unwrap()
-            .bind(py).cast::<PyTuple>()
+            .bind(py)
+            .cast::<PyTuple>()
             .unwrap()
             .is_empty());
     });
@@ -49,13 +53,15 @@ fn constructor_and_property_setters_preserve_elements() {
         let forces = config.forces(py).unwrap();
         let torques = config.torques(py).unwrap();
         assert!(forces
-            .bind(py).cast::<PyTuple>()
+            .bind(py)
+            .cast::<PyTuple>()
             .unwrap()
             .get_item(0)
             .unwrap()
             .is(&force));
         assert!(torques
-            .bind(py).cast::<PyTuple>()
+            .bind(py)
+            .cast::<PyTuple>()
             .unwrap()
             .get_item(0)
             .unwrap()
@@ -69,7 +75,8 @@ fn constructor_and_property_setters_preserve_elements() {
         config.set_forces(py, vec![replacement.clone().into_py_any(py).unwrap()]);
         let exposed = config.forces(py).unwrap();
         assert!(exposed
-            .bind(py).cast::<PyTuple>()
+            .bind(py)
+            .cast::<PyTuple>()
             .unwrap()
             .get_item(0)
             .unwrap()
@@ -81,7 +88,8 @@ fn constructor_and_property_setters_preserve_elements() {
 fn getters_return_read_only_tuples_of_the_same_python_items() {
     Python::attach(|py| {
         let item = PyList::empty(py);
-        let config = DynamicsConfig::new(py, Some(vec![item.clone().into_py_any(py).unwrap()]), None);
+        let config =
+            DynamicsConfig::new(py, Some(vec![item.clone().into_py_any(py).unwrap()]), None);
         let first = config.forces(py).unwrap();
         let tuple = first.bind(py).cast::<PyTuple>().unwrap();
         assert!(tuple.get_item(0).unwrap().is(item));
@@ -104,7 +112,12 @@ fn missing_collections_default_independently_and_supplied_collections_are_copied
         let source = PyList::new(py, ["gravity", "srp"]).unwrap();
         let config = DynamicsConfig::new(
             py,
-            Some(source.iter().map(|item| item.into_py_any(py).unwrap()).collect()),
+            Some(
+                source
+                    .iter()
+                    .map(|item| item.into_py_any(py).unwrap())
+                    .collect(),
+            ),
             None,
         );
         source.append("later").unwrap();
@@ -131,7 +144,8 @@ fn setters_replace_collections_without_changing_the_other_collection() {
         let torques = config.torques(py).unwrap();
         assert_eq!(
             forces
-                .bind(py).cast::<PyTuple>()
+                .bind(py)
+                .cast::<PyTuple>()
                 .unwrap()
                 .get_item(0)
                 .unwrap()
@@ -141,7 +155,8 @@ fn setters_replace_collections_without_changing_the_other_collection() {
         );
         assert_eq!(
             torques
-                .bind(py).cast::<PyTuple>()
+                .bind(py)
+                .cast::<PyTuple>()
                 .unwrap()
                 .get_item(0)
                 .unwrap()
@@ -154,7 +169,8 @@ fn setters_replace_collections_without_changing_the_other_collection() {
         assert!(config
             .torques(py)
             .unwrap()
-            .bind(py).cast::<PyTuple>()
+            .bind(py)
+            .cast::<PyTuple>()
             .unwrap()
             .is_empty());
     });

@@ -95,13 +95,15 @@ impl PyAttitudeQUEST {
     /// Return the unit scalar-first Hamilton quaternion that maps references onto bodies. bodies
     /// and references are (n, 3) arrays with n of 2 or more; each row is a finite nonzero direction
     /// in body or reference axes and need not have unit length.
-    fn resolve(&self, py: Python<'_>, bodies: &Bound<'_, PyAny>, references: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    fn resolve(
+        &self,
+        py: Python<'_>,
+        bodies: &Bound<'_, PyAny>,
+        references: &Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
         let b = vec_n3(py, bodies, "bodies")?;
         let r = vec_n3(py, references, "references")?;
-        let q = self
-            .inner
-            .resolve(&b, &r)
-            .map_err(PyValueError::new_err)?;
+        let q = self.inner.resolve(&b, &r).map_err(PyValueError::new_err)?;
         out(py, q)
     }
 }
@@ -181,7 +183,8 @@ impl PyAttitudeTRIAD {
     #[new]
     #[pyo3(signature = (*, record=None))]
     fn new(record: Option<Vec<String>>) -> PyResult<PyClassInitializer<Self>> {
-        let inner = AttitudeTRIAD::new(record.unwrap_or_default()).map_err(PyValueError::new_err)?;
+        let inner =
+            AttitudeTRIAD::new(record.unwrap_or_default()).map_err(PyValueError::new_err)?;
         let base = PyAttitudeEstimator {
             inner: inner.base.clone(),
         };

@@ -1,6 +1,6 @@
 use super::*;
-use pyo3::IntoPyObjectExt;
 use pyo3::types::PyList;
+use pyo3::IntoPyObjectExt;
 #[test]
 fn srp_force_torque_illumination_and_collision() {
     pyo3::Python::initialize();

@@ -1,7 +1,7 @@
 use super::sensor_py::bind_inputs;
 use super::AutonomousStarTracker;
 use pyo3::types::{PyDict, PyTuple};
-use pyo3::{IntoPyObjectExt, exceptions::PyValueError, prelude::*};
+use pyo3::{exceptions::PyValueError, prelude::*, IntoPyObjectExt};
 
 fn floats(py: Python<'_>, x: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
     py.import("numpy")?
@@ -66,7 +66,9 @@ impl PyAutonomousStarTracker {
         moon_exclusion_half_angle: f64,
     ) -> PyResult<Self> {
         if min_stars < 0 {
-            return Err(PyValueError::new_err("min_stars must be a nonnegative integer"));
+            return Err(PyValueError::new_err(
+                "min_stars must be a nonnegative integer",
+            ));
         }
         let star_catalogue = star_catalogue.filter(|c| !c.is_none());
         let native = star_catalogue
@@ -103,7 +105,12 @@ impl PyAutonomousStarTracker {
         .map_err(PyValueError::new_err)?;
         inner.sensor.estimate_bias = estimate_bias;
         inner
-            .set_star_gates(min_stars as usize, star_fov_half_angle, native, moon_exclusion_half_angle)
+            .set_star_gates(
+                min_stars as usize,
+                star_fov_half_angle,
+                native,
+                moon_exclusion_half_angle,
+            )
             .map_err(PyValueError::new_err)?;
         Ok(Self {
             inner,
@@ -214,7 +221,11 @@ impl PyAutonomousStarTracker {
         )
     }
     /// Return the inertial-to-tracker quaternion (scalar first) without noise.
-    fn noiseless_biased_measurement(&self, py: Python<'_>, attitude: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    fn noiseless_biased_measurement(
+        &self,
+        py: Python<'_>,
+        attitude: &Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
         result(
             py,
             self.inner
@@ -222,7 +233,11 @@ impl PyAutonomousStarTracker {
         )
     }
     /// Return the inertial-to-tracker quaternion (scalar first) with noise.
-    fn noisy_biasfree_measurement(&self, py: Python<'_>, attitude: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    fn noisy_biasfree_measurement(
+        &self,
+        py: Python<'_>,
+        attitude: &Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
         result(
             py,
             self.inner
@@ -230,7 +245,11 @@ impl PyAutonomousStarTracker {
         )
     }
     /// Return the inertial-to-tracker quaternion (scalar first) with noise.
-    fn noisy_biased_measurement(&self, py: Python<'_>, attitude: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    fn noisy_biased_measurement(
+        &self,
+        py: Python<'_>,
+        attitude: &Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
         result(
             py,
             self.inner

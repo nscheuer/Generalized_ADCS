@@ -1,7 +1,7 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::IntoPyObjectExt;
 use pyo3::pyclass_init::PyClassInitializer;
+use pyo3::IntoPyObjectExt;
 
 use super::attitude_mekf_py::{parse_sensor_config, reference_rows, warn_skipped};
 use super::augmented_attitude_mekf::AUGMENTED_DIAGNOSTIC_FIELDS;
@@ -67,8 +67,9 @@ impl PyAugmentedAttitudeUKF {
         let estimate = handoff_py::estimate_from_py(py, estimate)?;
         let info = handoff_py::sensor_info(sensors)?;
         let refs: Vec<(&str, bool)> = info.iter().map(|(n, b)| (n.as_str(), *b)).collect();
-        let (inner, report) = AugmentedEstimateHandoff::import_estimate(&slf.inner, &estimate, &refs)
-            .map_err(PyValueError::new_err)?;
+        let (inner, report) =
+            AugmentedEstimateHandoff::import_estimate(&slf.inner, &estimate, &refs)
+                .map_err(PyValueError::new_err)?;
         let base = AttitudeEstimator::new(
             inner.base.quaternion,
             inner.base.rate,
@@ -169,7 +170,11 @@ impl PyAugmentedAttitudeUKF {
         };
         let t_psd = parse_psd_spec(py, external_torque_psd)?;
         let mut options = super::base_py::propagation_options(
-            py, propagation, inertia, disturbance_torques, control_noise,
+            py,
+            propagation,
+            inertia,
+            disturbance_torques,
+            control_noise,
         )?;
         options.saturation =
             super::process_model::SaturationSettings::new(saturation_policy, saturation_inflation)
@@ -384,7 +389,9 @@ impl PyAugmentedAttitudeUKF {
                 let s = item?;
                 let cls_name = s.get_type().name()?.extract::<String>()?;
                 let est_bias = if s.hasattr("estimate_bias")? {
-                    s.getattr("estimate_bias")?.extract::<bool>().unwrap_or(false)
+                    s.getattr("estimate_bias")?
+                        .extract::<bool>()
+                        .unwrap_or(false)
                 } else {
                     false
                 };

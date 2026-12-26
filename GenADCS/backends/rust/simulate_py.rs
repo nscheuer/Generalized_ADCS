@@ -104,8 +104,8 @@ fn takes_samples(
 ) -> PyResult<bool> {
     // The flight view carries _wheel_speed_config when wheel momentum is
     // measured; sampling must run even with no sensors/estimator/controller.
-    let has_wheel_speed = flight.hasattr("_wheel_speed_config")?
-        && !flight.getattr("_wheel_speed_config")?.is_none();
+    let has_wheel_speed =
+        flight.hasattr("_wheel_speed_config")? && !flight.getattr("_wheel_speed_config")?.is_none();
     let has_sensor = !adcs.getattr("sensors")?.is_none() && adcs.getattr("sensors")?.len()? > 0;
     let has_ctrl = optional_attr(adcs, "controller")?.is_some();
     let has_adcs_sm = optional_attr(adcs, "state_machine")?.is_some();

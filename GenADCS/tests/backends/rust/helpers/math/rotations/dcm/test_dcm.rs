@@ -8,7 +8,9 @@ fn construction_rotation_inverse_and_composition() {
     Python::attach(|py| {
         let axis = vec![0., 0., 2.].into_py_any(py).unwrap();
         let a = DCM::from_axis_angle(py, axis.bind(py), std::f64::consts::FRAC_PI_2).unwrap();
-        let rv = vec![0., 0., std::f64::consts::FRAC_PI_2].into_py_any(py).unwrap();
+        let rv = vec![0., 0., std::f64::consts::FRAC_PI_2]
+            .into_py_any(py)
+            .unwrap();
         let b = DCM::from_rotation_vector(py, rv.bind(py)).unwrap();
         near(a.m, b.m);
         near(DCM::identity().m, M::identity());
@@ -22,7 +24,9 @@ fn construction_rotation_inverse_and_composition() {
         near(a.inverse().m * a.m, M::identity());
         near(a.conjugate().m, a.inverse().m);
         near(
-            a.multiply(py, b.into_py_any(py).unwrap().bind(py)).unwrap().m,
+            a.multiply(py, b.into_py_any(py).unwrap().bind(py))
+                .unwrap()
+                .m,
             a.m * a.m,
         );
         near(
@@ -32,9 +36,16 @@ fn construction_rotation_inverse_and_composition() {
             a.m,
         );
         near(
-            DCM::from_quaternion(py, a.to_quaternion(py).unwrap().into_py_any(py).unwrap().bind(py))
-                .unwrap()
-                .m,
+            DCM::from_quaternion(
+                py,
+                a.to_quaternion(py)
+                    .unwrap()
+                    .into_py_any(py)
+                    .unwrap()
+                    .bind(py),
+            )
+            .unwrap()
+            .m,
             a.m,
         );
     });

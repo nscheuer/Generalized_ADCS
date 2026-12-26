@@ -8,13 +8,13 @@ instead, like the Python ``SatelliteGeometry``.
 
 import numpy as np
 
-from GenADCS.backends.python.hardware.satellite_geometry import SatelliteGeometry
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.desaturation.hoganschaubdesaturation import (
     HoganSchaubManagement,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.base import (
     OrbitEstimate,
 )
+from GenADCS.backends.python.hardware.satellite_geometry import SatelliteGeometry
 from GenADCS.backends.python.state import (
     AttitudeState,
     InternalState,

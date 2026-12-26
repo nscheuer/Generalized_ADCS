@@ -4,8 +4,8 @@ use crate::runtime_codes::{
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::IntoPyObjectExt;
 use pyo3::pyclass_init::PyClassInitializer;
+use pyo3::IntoPyObjectExt;
 
 use super::attitude_mekf_py::{parse_sensor_config, warn_skipped};
 use super::augmented_attitude_mekf::{
@@ -21,7 +21,11 @@ use super::handoff_py;
 use super::process_model::{ProcessInputs, ProcessModel, ENVIRONMENT_SIZE};
 use super::{attitude_ekf, attitude_mekf, attitude_sequential_srukf, attitude_sequential_ukf};
 
-pub(crate) fn vector<const N: usize>(py: Python<'_>, value: &Bound<'_, PyAny>, label: &str) -> PyResult<[f64; N]> {
+pub(crate) fn vector<const N: usize>(
+    py: Python<'_>,
+    value: &Bound<'_, PyAny>,
+    label: &str,
+) -> PyResult<[f64; N]> {
     let arr = py
         .import("numpy")?
         .call_method1("asarray", (value, "float64"))?;
@@ -37,7 +41,11 @@ pub(crate) fn vector<const N: usize>(py: Python<'_>, value: &Bound<'_, PyAny>, l
         .map_err(|_| PyValueError::new_err(format!("{label} must have shape ({N},)")))
 }
 
-pub(crate) fn dyn_vector(py: Python<'_>, value: &Bound<'_, PyAny>, label: &str) -> PyResult<Vec<f64>> {
+pub(crate) fn dyn_vector(
+    py: Python<'_>,
+    value: &Bound<'_, PyAny>,
+    label: &str,
+) -> PyResult<Vec<f64>> {
     let arr = py
         .import("numpy")?
         .call_method1("asarray", (value, "float64"))?;
@@ -68,7 +76,11 @@ pub(crate) fn matrix<const R: usize, const C: usize>(
     Ok(std::array::from_fn(|i| std::array::from_fn(|j| rows[i][j])))
 }
 
-pub(crate) fn dyn_square_matrix(py: Python<'_>, value: &Bound<'_, PyAny>, label: &str) -> PyResult<Vec<Vec<f64>>> {
+pub(crate) fn dyn_square_matrix(
+    py: Python<'_>,
+    value: &Bound<'_, PyAny>,
+    label: &str,
+) -> PyResult<Vec<Vec<f64>>> {
     let arr = py
         .import("numpy")?
         .call_method1("asarray", (value, "float64"))?;
@@ -93,7 +105,10 @@ pub(crate) fn parse_acc_psd(py: Python<'_>, acceleration_psd: &Bound<'_, PyAny>)
     }
 }
 
-pub(crate) fn parse_psd_spec(py: Python<'_>, value: Option<&Bound<'_, PyAny>>) -> PyResult<PsdSpec> {
+pub(crate) fn parse_psd_spec(
+    py: Python<'_>,
+    value: Option<&Bound<'_, PyAny>>,
+) -> PyResult<PsdSpec> {
     let Some(v) = value else {
         return Ok(PsdSpec::Scalar(0.0));
     };
@@ -142,7 +157,10 @@ pub(crate) fn parse_inertia_vec6(py: Python<'_>, value: &Bound<'_, PyAny>) -> Py
     ))
 }
 
-pub(crate) fn out<'py>(py: Python<'py>, value: impl IntoPyObject<'py, Target = PyAny>) -> PyResult<Py<PyAny>> {
+pub(crate) fn out<'py>(
+    py: Python<'py>,
+    value: impl IntoPyObject<'py, Target = PyAny>,
+) -> PyResult<Py<PyAny>> {
     Ok(py
         .import("numpy")?
         .call_method1("asarray", (value,))?
@@ -197,8 +215,9 @@ impl PyAugmentedAttitudeMEKF {
         let estimate = handoff_py::estimate_from_py(py, estimate)?;
         let info = handoff_py::sensor_info(sensors)?;
         let refs: Vec<(&str, bool)> = info.iter().map(|(n, b)| (n.as_str(), *b)).collect();
-        let (inner, report) = AugmentedEstimateHandoff::import_estimate(&slf.inner, &estimate, &refs)
-            .map_err(PyValueError::new_err)?;
+        let (inner, report) =
+            AugmentedEstimateHandoff::import_estimate(&slf.inner, &estimate, &refs)
+                .map_err(PyValueError::new_err)?;
         let base = AttitudeEstimator::new(
             inner.quaternion,
             inner.rate,
@@ -289,7 +308,11 @@ impl PyAugmentedAttitudeMEKF {
         };
         let t_psd = parse_psd_spec(py, external_torque_psd)?;
         let mut options = super::base_py::propagation_options(
-            py, propagation, inertia, disturbance_torques, control_noise,
+            py,
+            propagation,
+            inertia,
+            disturbance_torques,
+            control_noise,
         )?;
         options.saturation =
             super::process_model::SaturationSettings::new(saturation_policy, saturation_inflation)
@@ -479,7 +502,9 @@ impl PyAugmentedAttitudeMEKF {
                 let s = item?;
                 let cls_name = s.get_type().name()?.extract::<String>()?;
                 let est_bias = if s.hasattr("estimate_bias")? {
-                    s.getattr("estimate_bias")?.extract::<bool>().unwrap_or(false)
+                    s.getattr("estimate_bias")?
+                        .extract::<bool>()
+                        .unwrap_or(false)
                 } else {
                     false
                 };
@@ -622,7 +647,11 @@ pub(crate) fn parse_meta(
     })
 }
 
-pub(crate) fn flat_matrix(py: Python<'_>, value: &Bound<'_, PyAny>, label: &str) -> PyResult<(Vec<f64>, usize)> {
+pub(crate) fn flat_matrix(
+    py: Python<'_>,
+    value: &Bound<'_, PyAny>,
+    label: &str,
+) -> PyResult<(Vec<f64>, usize)> {
     let m = dyn_square_matrix(py, value, label)?;
     let n = m.len();
     let mut flat = Vec::with_capacity(n * n);

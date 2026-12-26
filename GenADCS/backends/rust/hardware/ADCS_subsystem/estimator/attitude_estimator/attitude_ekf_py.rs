@@ -1,7 +1,7 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::IntoPyObjectExt;
 use pyo3::pyclass_init::PyClassInitializer;
+use pyo3::IntoPyObjectExt;
 
 use super::attitude_ekf::{self, AttitudeEKF, Mat7};
 use super::attitude_mekf_py::{parse_sensor_config, warn_skipped};
@@ -11,7 +11,11 @@ use super::base_py::PyAttitudeEstimator;
 use super::handoff::EstimateHandoff;
 use super::handoff_py;
 
-fn vector<const N: usize>(py: Python<'_>, value: &Bound<'_, PyAny>, label: &str) -> PyResult<[f64; N]> {
+fn vector<const N: usize>(
+    py: Python<'_>,
+    value: &Bound<'_, PyAny>,
+    label: &str,
+) -> PyResult<[f64; N]> {
     let arr = py
         .import("numpy")?
         .call_method1("asarray", (value, "float64"))?;
@@ -56,7 +60,9 @@ fn tuple3(py: Python<'_>, q: [f64; 4], w: [f64; 3], p: Mat7) -> PyResult<Py<PyAn
     let a = out(py, q.to_vec())?;
     let b = out(py, w.to_vec())?;
     let c = out(py, p.to_vec())?;
-    Ok(pyo3::types::PyTuple::new(py, [a, b, c])?.into_any().unbind())
+    Ok(pyo3::types::PyTuple::new(py, [a, b, c])?
+        .into_any()
+        .unbind())
 }
 
 fn parse_psd(py: Python<'_>, acceleration_psd: &Bound<'_, PyAny>) -> PyResult<Mat3> {
@@ -113,7 +119,9 @@ impl PyAttitudeEKF {
         let estimate = handoff_py::estimate_from_py(py, estimate)?;
         let _ = sensors;
         let mut inner = slf.inner.clone();
-        let report = inner.import_estimate(&estimate).map_err(PyValueError::new_err)?;
+        let report = inner
+            .import_estimate(&estimate)
+            .map_err(PyValueError::new_err)?;
         let base = AttitudeEstimator::new(
             inner.quaternion,
             inner.rate,

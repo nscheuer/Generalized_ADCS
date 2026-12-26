@@ -107,7 +107,9 @@ impl Noise {
     #[getter]
     fn bounds(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         match &self.inner.bounds {
-            Some((lo, hi)) => Ok((result(py, lo.clone())?, result(py, hi.clone())?).into_py_any(py)?),
+            Some((lo, hi)) => {
+                Ok((result(py, lo.clone())?, result(py, hi.clone())?).into_py_any(py)?)
+            }
             None => Ok(py.None()),
         }
     }

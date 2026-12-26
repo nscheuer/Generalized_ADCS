@@ -30,8 +30,7 @@ fn class_constructors_rotation_and_validation() {
         let id = Rodrigues::identity();
         assert_eq!(id.p, [0.; 3]);
         let axis = vec![0., 0., 1.].into_py_any(py).unwrap();
-        let p =
-            Rodrigues::from_axis_angle(py, axis.bind(py), std::f64::consts::FRAC_PI_2).unwrap();
+        let p = Rodrigues::from_axis_angle(py, axis.bind(py), std::f64::consts::FRAC_PI_2).unwrap();
         let x = vec![1., 0., 0.].into_py_any(py).unwrap();
         let y = p.rotate(py, x.bind(py)).unwrap();
         assert!((fixed::<3>(py, y.bind(py), "y").unwrap()[1] - 1.).abs() < 1e-12);
@@ -43,10 +42,14 @@ fn class_constructors_rotation_and_validation() {
         let m = p.to_dcm(py).unwrap();
         let from_m = Rodrigues::from_dcm(py, m.bind(py)).unwrap();
         assert!((from_m.p[2] - p.p[2]).abs() < 1e-12);
-        let reflection = vec![vec![1., 0., 0.], vec![0., 1., 0.], vec![0., 0., -1.]].into_py_any(py).unwrap();
+        let reflection = vec![vec![1., 0., 0.], vec![0., 1., 0.], vec![0., 0., -1.]]
+            .into_py_any(py)
+            .unwrap();
         assert!(Rodrigues::from_dcm(py, reflection.bind(py)).is_err());
         let inverse = p.inverse(py).unwrap();
-        let result = p.multiply(py, inverse.into_py_any(py).unwrap().bind(py)).unwrap();
+        let result = p
+            .multiply(py, inverse.into_py_any(py).unwrap().bind(py))
+            .unwrap();
         assert!(result.norm() < 1e-12);
         assert!(Rodrigues::from_axis_angle(py, axis.bind(py), std::f64::consts::PI).is_err());
         let bad = vec![f64::NAN, 0., 0.].into_py_any(py).unwrap();

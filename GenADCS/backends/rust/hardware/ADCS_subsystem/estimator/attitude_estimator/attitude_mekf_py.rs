@@ -5,8 +5,8 @@ use crate::runtime_codes::{
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::IntoPyObjectExt;
 use pyo3::pyclass_init::PyClassInitializer;
+use pyo3::IntoPyObjectExt;
 
 use super::attitude_mekf::{self, AttitudeMEKF, SensorConfig};
 use super::base::{AttitudeEstimator, Mat3, Mat6};
@@ -16,7 +16,11 @@ use super::direction_correction;
 use super::handoff::EstimateHandoff;
 use super::handoff_py;
 
-fn vector<const N: usize>(py: Python<'_>, value: &Bound<'_, PyAny>, label: &str) -> PyResult<[f64; N]> {
+fn vector<const N: usize>(
+    py: Python<'_>,
+    value: &Bound<'_, PyAny>,
+    label: &str,
+) -> PyResult<[f64; N]> {
     let arr = py
         .import("numpy")?
         .call_method1("asarray", (value, "float64"))?;
@@ -75,7 +79,9 @@ fn tuple3(py: Python<'_>, q: [f64; 4], w: [f64; 3], p: Mat6) -> PyResult<Py<PyAn
     let a = out(py, q.to_vec())?;
     let b = out(py, w.to_vec())?;
     let c = out(py, p.to_vec())?;
-    Ok(pyo3::types::PyTuple::new(py, [a, b, c])?.into_any().unbind())
+    Ok(pyo3::types::PyTuple::new(py, [a, b, c])?
+        .into_any()
+        .unbind())
 }
 
 fn rows(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Vec<Vec<f64>>> {
@@ -266,9 +272,15 @@ impl PyAttitudeMEKF {
         let estimate = handoff_py::estimate_from_py(py, estimate)?;
         let _ = sensors;
         let mut base = slf.as_ref().inner.clone();
-        let report = base.import_estimate(&estimate).map_err(PyValueError::new_err)?;
-        let init = PyClassInitializer::from(PyAttitudeEstimator { inner: base.clone() })
-            .add_subclass(Self { _inner: AttitudeMEKF::new(base) });
+        let report = base
+            .import_estimate(&estimate)
+            .map_err(PyValueError::new_err)?;
+        let init = PyClassInitializer::from(PyAttitudeEstimator {
+            inner: base.clone(),
+        })
+        .add_subclass(Self {
+            _inner: AttitudeMEKF::new(base),
+        });
         handoff_py::handoff_result(py, Py::new(py, init)?.into_py_any(py)?, report)
     }
 

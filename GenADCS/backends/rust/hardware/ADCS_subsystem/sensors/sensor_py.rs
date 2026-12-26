@@ -110,7 +110,10 @@ pub(super) fn bias_model_object(py: Python<'_>, model: &Bias) -> PyResult<Py<PyA
 }
 
 /// The optional standard-normal draw of `advance_bias`.
-pub(super) fn bias_draw(py: Python<'_>, draw: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Vec<f64>>> {
+pub(super) fn bias_draw(
+    py: Python<'_>,
+    draw: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Option<Vec<f64>>> {
     draw.map(|values| model_values(py, values)).transpose()
 }
 
@@ -149,7 +152,10 @@ pub(super) fn matrix3(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Vec<
     Ok(matrix)
 }
 
-pub(super) fn array<'py>(py: Python<'py>, values: impl IntoPyObject<'py, Target = PyAny>) -> PyResult<Py<PyAny>> {
+pub(super) fn array<'py>(
+    py: Python<'py>,
+    values: impl IntoPyObject<'py, Target = PyAny>,
+) -> PyResult<Py<PyAny>> {
     Ok(py
         .import("numpy")?
         .call_method1("asarray", (values,))?

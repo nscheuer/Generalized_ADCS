@@ -31,15 +31,14 @@ class InternalState:
     :type wheel_momentum: np.ndarray
 
     """
+
     wheel_momentum: np.ndarray = field(default_factory=lambda: np.empty(0))
 
     def __eq__(self, other: object) -> bool:
         # See AttitudeState: array fields need np.array_equal for a bool result.
         if not isinstance(other, InternalState):
             return NotImplemented
-        return np.array_equal(
-            np.asarray(self.wheel_momentum), np.asarray(other.wheel_momentum)
-        )
+        return np.array_equal(np.asarray(self.wheel_momentum), np.asarray(other.wheel_momentum))
 
     __hash__ = None  # type: ignore[assignment]
 

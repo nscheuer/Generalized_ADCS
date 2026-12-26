@@ -25,10 +25,7 @@ fn extract_augmented_runtime_state(
 ) -> PyResult<super::augmented_attitude_mekf::AugmentedRuntimeState> {
     let q = array::<4>(py, e, "quaternion")?;
     let w = array::<3>(py, e, "rate")?;
-    let cov_rows: Vec<Vec<f64>> = e
-        .getattr("covariance")?
-        .call_method0("tolist")?
-        .extract()?;
+    let cov_rows: Vec<Vec<f64>> = e.getattr("covariance")?.call_method0("tolist")?.extract()?;
     let n_total = cov_rows.len();
     let mut flat_cov = Vec::with_capacity(n_total * n_total);
     for row in &cov_rows {
@@ -89,7 +86,10 @@ pub(super) fn saturation_for(estimator: Option<&Bound<'_, PyAny>>) -> PyResult<S
 }
 
 /// Read the propagation options from an estimator object.
-fn extract_propagation_options(py: Python<'_>, e: &Bound<'_, PyAny>) -> PyResult<PropagationOptions> {
+fn extract_propagation_options(
+    py: Python<'_>,
+    e: &Bound<'_, PyAny>,
+) -> PyResult<PropagationOptions> {
     let propagation: String = e.getattr("propagation")?.extract()?;
     let inertia_value = e.getattr("inertia")?;
     let inertia = if inertia_value.is_none() {
@@ -189,9 +189,15 @@ fn build_process_model(
 }
 
 /// Return a filter's options and whether to use measured wheel impulse.
-fn filter_options(py: Python<'_>, e: &Bound<'_, PyAny>) -> PyResult<Option<(PropagationOptions, bool)>> {
+fn filter_options(
+    py: Python<'_>,
+    e: &Bound<'_, PyAny>,
+) -> PyResult<Option<(PropagationOptions, bool)>> {
     match e.get_type().name()?.extract::<String>()?.as_str() {
-        "AttitudeMEKF" | "AttitudeEKF" | "AttitudeSequentialUKF" | "AttitudeBatchedUKF"
+        "AttitudeMEKF"
+        | "AttitudeEKF"
+        | "AttitudeSequentialUKF"
+        | "AttitudeBatchedUKF"
         | "AttitudeSequentialSRUKF" => Ok(Some((extract_propagation_options(py, e)?, false))),
         "AugmentedAttitudeMEKF" | "AugmentedAttitudeUKF" | "AugmentedAttitudeSRUKF" => {
             let mut options = extract_propagation_options(py, e)?;
@@ -219,9 +225,9 @@ pub(super) fn process_model_for(
     model: Option<&ModelSatellite>,
 ) -> PyResult<Option<ProcessModel>> {
     match filter_options(py, e)? {
-        Some((options, impulse)) if options.propagation == Propagation::Dynamics => {
-            Ok(Some(build_process_model(r, &options, impulse, adcs, model)?))
-        }
+        Some((options, impulse)) if options.propagation == Propagation::Dynamics => Ok(Some(
+            build_process_model(r, &options, impulse, adcs, model)?,
+        )),
         _ => Ok(None),
     }
 }
@@ -277,7 +283,10 @@ pub(super) fn run_estimators<'py>(
 
 /// The plain record of each sensor. Python resolves classes and required
 /// fields once, so the readers below take every field as given.
-fn sensor_records<'py>(py: Python<'py>, sensors: &'py Bound<'py, PyAny>) -> PyResult<Vec<Bound<'py, PyAny>>> {
+fn sensor_records<'py>(
+    py: Python<'py>,
+    sensors: &'py Bound<'py, PyAny>,
+) -> PyResult<Vec<Bound<'py, PyAny>>> {
     py.import("GenADCS.backends.shared.sensor_records")?
         .getattr("lower_sensors")?
         .call1((sensors,))?
@@ -318,7 +327,8 @@ fn sensor_spec(record: &Bound<'_, PyAny>, kind: usize, offset: usize) -> PyResul
     // value, which is also what the estimator is told.
     if kind != SENSOR_AUTONOMOUS_STAR_TRACKER {
         let model = record.getattr("bias_model")?;
-        let (lower, upper): (Bound<'_, PyAny>, Bound<'_, PyAny>) = model.getattr("bounds")?.extract()?;
+        let (lower, upper): (Bound<'_, PyAny>, Bound<'_, PyAny>) =
+            model.getattr("bounds")?.extract()?;
         fill(&mut c.bias, &record.getattr("bias")?)?;
         fill(&mut c.bias_drift, &model.getattr("drift_rate")?)?;
         fill(&mut c.bias_std, &model.getattr("std_bias")?)?;
@@ -365,7 +375,11 @@ fn sensor_spec(record: &Bound<'_, PyAny>, kind: usize, offset: usize) -> PyResul
 }
 
 /// A star tracker's gates, or `None` when it uses none (the default).
-fn star_gate(py: Python<'_>, record: &Bound<'_, PyAny>, environment: &Bound<'_, PyAny>) -> PyResult<Option<StarGate>> {
+fn star_gate(
+    py: Python<'_>,
+    record: &Bound<'_, PyAny>,
+    environment: &Bound<'_, PyAny>,
+) -> PyResult<Option<StarGate>> {
     let min_stars: usize = record.getattr("min_stars")?.extract()?;
     let moon: f64 = record.getattr("moon_exclusion_half_angle")?.extract()?;
     if min_stars == 0 && moon == 0.0 {
@@ -420,7 +434,10 @@ fn star_gates(
 /// satellite inertia an augmented filter falls back on.
 
 /// Build the Python list-of-lists form of a 3x3 inertia matrix.
-fn inertia_list<'py>(py: Python<'py>, inertia: &[[f64; 3]; 3]) -> PyResult<Bound<'py, pyo3::types::PyList>> {
+fn inertia_list<'py>(
+    py: Python<'py>,
+    inertia: &[[f64; 3]; 3],
+) -> PyResult<Bound<'py, pyo3::types::PyList>> {
     let rows: Vec<_> = inertia
         .iter()
         .map(|row| pyo3::types::PyList::new(py, row))
@@ -656,7 +673,6 @@ fn sampling_magnetic_model(
     model.map(Some).map_err(PyValueError::new_err)
 }
 
-
 /// Sensor specs of a sensor list and the reading width of each sensor kind.
 fn sensor_specs(records: &[Bound<'_, PyAny>]) -> PyResult<(Vec<SensorSpec>, [usize; 8])> {
     let mut counts = [0; 8];
@@ -742,7 +758,8 @@ pub(super) fn estimator_model_for<'py>(
         return Ok(None);
     };
     for entry in entries.try_iter()? {
-        let (owner, hardware, adcs): (Bound<'py, PyAny>, Bound<'py, PyAny>, Bound<'py, PyAny>) = entry?.extract()?;
+        let (owner, hardware, adcs): (Bound<'py, PyAny>, Bound<'py, PyAny>, Bound<'py, PyAny>) =
+            entry?.extract()?;
         if owner.is(e) && !hardware.is_none() {
             return Ok(Some((model_satellite(py, &hardware, &adcs)?, adcs)));
         }
@@ -876,11 +893,15 @@ pub(super) fn build_sampler_and_runtime(
         sampling_magnetic_model(runtime_py, &r, counts[1] > 0, need_aug_mag)?;
     sampler.star_gates = star_gates;
     if let Some(model) = controller_model {
-        sampler.check_model(&model, &r).map_err(PyValueError::new_err)?;
+        sampler
+            .check_model(&model, &r)
+            .map_err(PyValueError::new_err)?;
         sampler.controller_model = Some(model);
     }
     if let Some((model, _)) = subsystem_model {
-        sampler.check_model(&model, &r).map_err(PyValueError::new_err)?;
+        sampler
+            .check_model(&model, &r)
+            .map_err(PyValueError::new_err)?;
         sampler.set_estimator_model(Some(model));
     }
     sampler.set_saturation(saturation_for(estimator)?);
@@ -916,7 +937,9 @@ pub(super) fn attach_orbit_estimator(
         .collect::<PyResult<_>>()?;
     let frame: String = e.getattr("measurement_noise_frame")?.extract()?;
     let estimator = match e.get_type().name()?.extract::<String>()?.as_str() {
-        "OrbitGNSS" => adcs_subsystem::estimator::orbit_estimator::orbit_gnss::orbit_gnss(&frame, record),
+        "OrbitGNSS" => {
+            adcs_subsystem::estimator::orbit_estimator::orbit_gnss::orbit_gnss(&frame, record)
+        }
         "OrbitEKF" => {
             let p = array::<36>(py, &e, "covariance")?;
             let q = array::<36>(py, &e, "process_noise")?;
@@ -930,7 +953,11 @@ pub(super) fn attach_orbit_estimator(
                 record,
             )
         }
-        other => return Err(PyValueError::new_err(format!("unsupported Rust orbit estimator {other}"))),
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unsupported Rust orbit estimator {other}"
+            )))
+        }
     }
     .map_err(PyValueError::new_err)?;
     sampler
@@ -970,7 +997,10 @@ pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: SimulationSampler) -> P
         ] {
             result.set_item(
                 name,
-                values.slice(numpy::ndarray::s![.., start..end]).to_owned().into_pyarray(py),
+                values
+                    .slice(numpy::ndarray::s![.., start..end])
+                    .to_owned()
+                    .into_pyarray(py),
             )?;
         }
     }
@@ -1017,7 +1047,11 @@ pub(super) fn sampler_to_pydict(py: Python<'_>, sampler: SimulationSampler) -> P
             let mut aug_slices: Vec<(&str, usize, usize)> = Vec::new();
             aug_slices.push(("estimated_sensor_biases", 96, 96 + m.n_bias));
             if m.estimate_inertia {
-                aug_slices.push(("estimated_inertia", 96 + m.idx_inertia, 96 + m.idx_inertia + 6));
+                aug_slices.push((
+                    "estimated_inertia",
+                    96 + m.idx_inertia,
+                    96 + m.idx_inertia + 6,
+                ));
             }
             if m.estimate_residual_dipole {
                 aug_slices.push((
@@ -1056,7 +1090,11 @@ fn array<const N: usize>(py: Python<'_>, s: &Bound<'_, PyAny>, name: &str) -> Py
         .map_err(|_| PyValueError::new_err(format!("{name} must contain {N} values")))
 }
 /// Read an optional variable-length float attribute (``None`` or a 1-D array).
-fn optional_f64_vec(py: Python<'_>, s: &Bound<'_, PyAny>, name: &str) -> PyResult<Option<Vec<f64>>> {
+fn optional_f64_vec(
+    py: Python<'_>,
+    s: &Bound<'_, PyAny>,
+    name: &str,
+) -> PyResult<Option<Vec<f64>>> {
     let attr = s.getattr(name)?;
     if attr.is_none() {
         return Ok(None);
@@ -1117,7 +1155,11 @@ struct SensorSet {
 
 impl SensorSet {
     /// Read every sensor, in order, and number its columns within its kind.
-    fn from_py(py: Python<'_>, sensors: &Bound<'_, PyAny>, environment: &Bound<'_, PyAny>) -> PyResult<Self> {
+    fn from_py(
+        py: Python<'_>,
+        sensors: &Bound<'_, PyAny>,
+        environment: &Bound<'_, PyAny>,
+    ) -> PyResult<Self> {
         let records = sensor_records(py, sensors)?;
         let (specs, counts) = sensor_specs(&records)?;
         let star_gates = star_gates(py, &records, &specs, environment)?;
@@ -1140,7 +1182,11 @@ impl SensorSet {
 }
 
 /// Load the ephemeris that Sun sensors and star trackers need.
-fn load_sun_ephemeris(r: &mut Runtime, runtime: &Bound<'_, PyAny>, environment: &Bound<'_, PyAny>) -> PyResult<()> {
+fn load_sun_ephemeris(
+    r: &mut Runtime,
+    runtime: &Bound<'_, PyAny>,
+    environment: &Bound<'_, PyAny>,
+) -> PyResult<()> {
     if environment.getattr("ephemeris")?.is_none() {
         return Err(PyValueError::new_err(
             "Sun and star tracker sensors require an ephemeris",

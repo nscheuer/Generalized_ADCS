@@ -133,7 +133,10 @@ impl MRP {
     fn conjugate(&self, py: Python<'_>) -> PyResult<Self> {
         Self::from_quaternion(
             py,
-            self.to_quaternion(py)?.conjugate().into_py_any(py)?.bind(py),
+            self.to_quaternion(py)?
+                .conjugate()
+                .into_py_any(py)?
+                .bind(py),
         )
     }
     /// Return the inverse rotation.

@@ -42,7 +42,10 @@ fn angular_velocity_from_quaternion_derivative(
 /// Return the 4 x 4 Jacobian of q / norm(q) with respect to q. Raises ValueError for a zero
 /// quaternion.
 #[pyfunction]
-fn quaternion_normalization_jacobian(py: Python<'_>, quaternion: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+fn quaternion_normalization_jacobian(
+    py: Python<'_>,
+    quaternion: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let result =
         quaternion_normalization_jacobian_native(fixed::<4>(py, quaternion, "quaternion")?)
             .map_err(PyValueError::new_err)?;

@@ -1,4 +1,8 @@
-fn wheel_axes(py: Python<'_>, value: &Bound<'_, PyAny>, expected: usize) -> PyResult<Vec<[f64; 3]>> {
+fn wheel_axes(
+    py: Python<'_>,
+    value: &Bound<'_, PyAny>,
+    expected: usize,
+) -> PyResult<Vec<[f64; 3]>> {
     let rows: Vec<Vec<f64>> = py
         .import("numpy")?
         .call_method1("asarray", (value,))?

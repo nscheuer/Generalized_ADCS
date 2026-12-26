@@ -1,11 +1,11 @@
 //! The simulation sampler runs the orbit estimator on the GNSS readings and,
 //! when selected, hands its estimate to the attitude references and the goal.
 use crate::simulation_sampling::{SensorSpec, SimulationSampler};
-use numpy::PyArrayMethods;
-use pyo3::types::PyDictMethods;
 use crate::{BodyDisturbances, Runtime};
 use adcs_subsystem::estimator::orbit_estimator::orbit_ekf::orbit_ekf;
 use adcs_subsystem::estimator::orbit_estimator::orbit_gnss::orbit_gnss;
+use numpy::PyArrayMethods;
+use pyo3::types::PyDictMethods;
 
 fn runtime() -> Runtime {
     let eye = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -267,7 +267,13 @@ fn completed_sensor_histories_transfer_their_buffers_to_numpy() {
     pyo3::Python::attach(|py| {
         let output = crate::sensor_sampling_py::sampler_to_pydict(py, s).unwrap();
         for (name, ptr) in [("gnss_clean", clean), ("gnss_reading", reading)] {
-            let field = output.bind(py).cast::<pyo3::types::PyDict>().unwrap().get_item(name).unwrap().unwrap();
+            let field = output
+                .bind(py)
+                .cast::<pyo3::types::PyDict>()
+                .unwrap()
+                .get_item(name)
+                .unwrap()
+                .unwrap();
             let array = field.cast::<numpy::PyArray2<f64>>().unwrap();
             assert_eq!(array.data().cast_const(), ptr);
             let rows = array.readonly();

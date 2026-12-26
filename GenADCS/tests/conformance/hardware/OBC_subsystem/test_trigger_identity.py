@@ -53,9 +53,9 @@ def test_a_non_trigger_is_a_type_error() -> None:
 def test_non_trigger_on_the_left_of_and_is_unsupported() -> None:
     # A plain object has no __and__ and Trigger defines no __rand__.
     with pytest.raises(TypeError, match="unsupported operand"):
-        object() & obc.After(0.5)
+        _ = object() & obc.After(0.5)  # type: ignore[operator]
 
 
 def test_non_trigger_on_the_right_of_and_is_named() -> None:
     with pytest.raises(TypeError, match="expected Trigger, got object"):
-        obc.After(0.5) & object()
+        _ = obc.After(0.5) & object()  # type: ignore[operator]

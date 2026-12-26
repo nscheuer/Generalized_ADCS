@@ -1,6 +1,6 @@
 use super::*;
-use pyo3::IntoPyObjectExt;
 use pyo3::types::PyList;
+use pyo3::IntoPyObjectExt;
 
 #[test]
 fn constructor_fields_defaults_and_noise_bias_validation() {
@@ -79,14 +79,23 @@ fn rotor_inertia_and_limits_must_be_finite_and_positive() {
         )
     };
     // The stored orientation is the vector the caller gave.
-    assert_eq!(wheel(0.04, 0.2, 5.0).unwrap().orientation, vec![0.0, 0.0, 2.0]);
+    assert_eq!(
+        wheel(0.04, 0.2, 5.0).unwrap().orientation,
+        vec![0.0, 0.0, 2.0]
+    );
     for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         assert_eq!(
             wheel(bad, 0.2, 5.0).unwrap_err(),
             "rotational_inertia must be finite and positive"
         );
-        assert_eq!(wheel(0.04, bad, 5.0).unwrap_err(), "max_torque must be finite and positive");
-        assert_eq!(wheel(0.04, 0.2, bad).unwrap_err(), "max_momentum must be finite and positive");
+        assert_eq!(
+            wheel(0.04, bad, 5.0).unwrap_err(),
+            "max_torque must be finite and positive"
+        );
+        assert_eq!(
+            wheel(0.04, 0.2, bad).unwrap_err(),
+            "max_momentum must be finite and positive"
+        );
     }
 }
 
@@ -109,17 +118,29 @@ fn wheel_vector_setters_preserve_both_copies_on_error() {
         )
         .unwrap();
         let valid = PyList::new(py, [0.25, -0.75, 2.0]).unwrap();
-        wheel.set_position(py, valid.clone().into_py_any(py).unwrap()).unwrap();
-        wheel.set_orientation(py, valid.clone().into_py_any(py).unwrap()).unwrap();
-        wheel.set_misalignment(py, valid.clone().into_py_any(py).unwrap()).unwrap();
+        wheel
+            .set_position(py, valid.clone().into_py_any(py).unwrap())
+            .unwrap();
+        wheel
+            .set_orientation(py, valid.clone().into_py_any(py).unwrap())
+            .unwrap();
+        wheel
+            .set_misalignment(py, valid.clone().into_py_any(py).unwrap())
+            .unwrap();
         let before = wheel.native.clone();
         assert_eq!(before.position, [0.25, -0.75, 2.0]);
         assert_eq!(before.orientation, before.position);
         assert_eq!(before.misalignment, before.position);
 
-        assert!(wheel.set_position(py, ("bad", 0, 1).into_py_any(py).unwrap()).is_err());
-        assert!(wheel.set_orientation(py, (0, 0, 0).into_py_any(py).unwrap()).is_err());
-        assert!(wheel.set_misalignment(py, (1, 2).into_py_any(py).unwrap()).is_err());
+        assert!(wheel
+            .set_position(py, ("bad", 0, 1).into_py_any(py).unwrap())
+            .is_err());
+        assert!(wheel
+            .set_orientation(py, (0, 0, 0).into_py_any(py).unwrap())
+            .is_err());
+        assert!(wheel
+            .set_misalignment(py, (1, 2).into_py_any(py).unwrap())
+            .is_err());
         assert_eq!(wheel.native, before);
         assert!(wheel.position.bind(py).is(&valid));
         assert!(wheel.orientation.bind(py).is(&valid));
@@ -131,7 +152,15 @@ fn wheel_vector_setters_preserve_both_copies_on_error() {
 fn native_wheel_constructor_names_the_invalid_vector() {
     let wheel = |position, orientation, misalignment| {
         ReactionWheelData::new(
-            position, orientation, 0.02, 0.1, 2.0, misalignment, 0.0, 0.0, true,
+            position,
+            orientation,
+            0.02,
+            0.1,
+            2.0,
+            misalignment,
+            0.0,
+            0.0,
+            true,
         )
     };
     let origin = vec![0.0; 3];

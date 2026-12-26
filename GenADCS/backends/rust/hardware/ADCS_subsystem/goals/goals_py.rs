@@ -209,7 +209,11 @@ impl PyQuaternionGoal {
         quaternion: &Bound<'_, PyAny>,
         rate: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<(Self, PyGoal)> {
-        let q = extract_vec::<4>(py, quaternion, "quaternion must be a finite 4-element vector")?;
+        let q = extract_vec::<4>(
+            py,
+            quaternion,
+            "quaternion must be a finite 4-element vector",
+        )?;
         let r = match rate {
             Some(val) => Some(extract_vec::<3>(
                 py,
@@ -349,14 +353,18 @@ impl PyVectorGoal {
         let br = body_roll
             .map(|v| extract_vec::<3>(py, v, "body_roll must be a finite 3-element vector"))
             .transpose()?;
-        let inner = NativeVectorGoal::new(iv, ba, ir, br, constrain_roll)
-            .map_err(PyValueError::new_err)?;
+        let inner =
+            NativeVectorGoal::new(iv, ba, ir, br, constrain_roll).map_err(PyValueError::new_err)?;
         Ok((Self { inner }, PyGoal))
     }
 
     #[getter]
     fn inertial_vector(&self, py: Python<'_>) -> Py<PyAny> {
-        self.inner.inertial_vector.to_pyarray(py).into_any().unbind()
+        self.inner
+            .inertial_vector
+            .to_pyarray(py)
+            .into_any()
+            .unbind()
     }
 
     #[getter]
@@ -373,7 +381,9 @@ impl PyVectorGoal {
 
     #[getter]
     fn body_roll(&self, py: Python<'_>) -> Option<Py<PyAny>> {
-        self.inner.body_roll.map(|v| v.to_pyarray(py).into_any().unbind())
+        self.inner
+            .body_roll
+            .map(|v| v.to_pyarray(py).into_any().unbind())
     }
 
     #[getter]
@@ -441,7 +451,11 @@ impl PyTwoVectorGoal {
 
     #[getter]
     fn inertial_second(&self, py: Python<'_>) -> Py<PyAny> {
-        self.inner.inertial_second.to_pyarray(py).into_any().unbind()
+        self.inner
+            .inertial_second
+            .to_pyarray(py)
+            .into_any()
+            .unbind()
     }
 
     #[getter]
@@ -953,7 +967,11 @@ impl PyCoordinateFMCGoal {
     ) -> PyResult<(Self, PyGoal)> {
         let alt_km = altitude_km(py, alt_km, alt)?;
         let inner = NativeCoordinateFMCGoal::new(
-            lat, lon, Some(alt_km), Some(fmc_level), Some(max_off_nadir_deg),
+            lat,
+            lon,
+            Some(alt_km),
+            Some(fmc_level),
+            Some(max_off_nadir_deg),
         )
         .map_err(PyValueError::new_err)?
         .with_constrain_roll(constrain_roll);
@@ -977,7 +995,12 @@ impl PyCoordinateFMCGoal {
 
     #[getter]
     fn target_ecef_m(&self, py: Python<'_>) -> Py<PyAny> {
-        self.inner.coordinate.target_ecef_m.to_pyarray(py).into_any().unbind()
+        self.inner
+            .coordinate
+            .target_ecef_m
+            .to_pyarray(py)
+            .into_any()
+            .unbind()
     }
 
     #[getter]

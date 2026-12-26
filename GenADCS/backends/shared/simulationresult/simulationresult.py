@@ -51,7 +51,7 @@ class SatelliteResult:
 
     times_s: np.ndarray
     fields: dict[str, np.ndarray]
-    satellite_config: dict
+    satellite_config: dict[str, Any]
     estimated_bias_sensors: list[dict[str, Any]] | None = None
     _backend: str = field(default="", init=False, repr=False)
 

@@ -42,7 +42,9 @@ fn class_constructors_rotation_and_group_operations() {
         let pd = MRP::from_dcm(py, m.bind(py)).unwrap();
         assert!((pd.p[2] - p.p[2]).abs() < 1e-12);
         let inverse = p.inverse(py).unwrap();
-        let product = p.multiply(py, inverse.into_py_any(py).unwrap().bind(py)).unwrap();
+        let product = p
+            .multiply(py, inverse.into_py_any(py).unwrap().bind(py))
+            .unwrap();
         assert!(product.norm() < 1e-12);
         let shadow = p.switch_shadow_set().unwrap();
         let shadow_m = shadow.to_dcm(py).unwrap();
@@ -51,7 +53,9 @@ fn class_constructors_rotation_and_group_operations() {
         // The shadow set has a norm above one; normalized() returns the primary set.
         assert!(shadow.norm() > 1.);
         assert!((shadow.normalized().p[2] - p.p[2]).abs() < 1e-12);
-        let reflection = vec![vec![1., 0., 0.], vec![0., 1., 0.], vec![0., 0., -1.]].into_py_any(py).unwrap();
+        let reflection = vec![vec![1., 0., 0.], vec![0., 1., 0.], vec![0., 0., -1.]]
+            .into_py_any(py)
+            .unwrap();
         assert!(MRP::from_dcm(py, reflection.bind(py)).is_err());
     });
 }

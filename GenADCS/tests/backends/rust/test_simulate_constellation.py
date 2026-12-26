@@ -3,7 +3,9 @@
 import numpy as np
 
 import GenADCS as g
-from GenADCS.backends.rust.simulate_constellation import _sensor_every
+from GenADCS.backends.rust.simulate_constellation import (
+    _sensor_every,  # pyright: ignore[reportPrivateUsage, reportUnknownVariableType]
+)
 from GenADCS.backends.shared.onboard_inputs import flight_view
 
 

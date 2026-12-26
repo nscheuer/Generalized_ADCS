@@ -1,6 +1,6 @@
 use super::*;
-use pyo3::IntoPyObjectExt;
 use pyo3::types::PyList;
+use pyo3::IntoPyObjectExt;
 
 #[test]
 fn defaults_mutability_and_noise_bias_validation() {
@@ -55,10 +55,21 @@ fn axis_is_the_unit_vector_and_zero_or_non_finite_is_rejected() {
 #[test]
 fn max_dipole_must_be_finite_and_positive() {
     let torquer = |max_dipole: f64| {
-        MagnetorquerConfig::new([0.0; 3], [0.0, 0.0, 1.0], max_dipole, [0.0; 3], 0.0, 0.0, true)
+        MagnetorquerConfig::new(
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            max_dipole,
+            [0.0; 3],
+            0.0,
+            0.0,
+            true,
+        )
     };
     assert_eq!(torquer(0.2).unwrap().max_dipole, 0.2);
     for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-        assert_eq!(torquer(bad).unwrap_err(), "max_dipole must be finite and positive");
+        assert_eq!(
+            torquer(bad).unwrap_err(),
+            "max_dipole must be finite and positive"
+        );
     }
 }

@@ -16,7 +16,10 @@ fn relative_quaternion_argument_order() {
     let reference = [h, h, 0., 0.];
     let target = [h, 0., h, 0.];
     let expected = [0.5, -0.5, 0.5, 0.5];
-    near(&relative_quaternion_native(reference, target).unwrap(), &expected);
+    near(
+        &relative_quaternion_native(reference, target).unwrap(),
+        &expected,
+    );
 }
 
 #[test]
@@ -48,7 +51,9 @@ fn rotation_construction_roundtrips_and_invalid_inputs() {
         let axis = vec![0., 0., 2.].into_py_any(py).unwrap();
         let a =
             Quaternion::from_axis_angle(py, axis.bind(py), std::f64::consts::FRAC_PI_2).unwrap();
-        let rv = vec![0., 0., std::f64::consts::FRAC_PI_2].into_py_any(py).unwrap();
+        let rv = vec![0., 0., std::f64::consts::FRAC_PI_2]
+            .into_py_any(py)
+            .unwrap();
         let b = Quaternion::from_rotation_vector(py, rv.bind(py)).unwrap();
         same(a.q, b.q);
         let x = vec![1., 0., 0.].into_py_any(py).unwrap();
@@ -69,13 +74,17 @@ fn rotation_construction_roundtrips_and_invalid_inputs() {
         );
         let m = a.to_dcm(py).unwrap();
         same(Quaternion::from_dcm(py, m.bind(py)).unwrap().q, a.q);
-        assert!(
-            Quaternion::from_axis_angle(py, vec![0., 0., 0.].into_py_any(py).unwrap().bind(py), 1.).is_err()
-        );
+        assert!(Quaternion::from_axis_angle(
+            py,
+            vec![0., 0., 0.].into_py_any(py).unwrap().bind(py),
+            1.
+        )
+        .is_err());
         assert!(Quaternion::from_dcm(
             py,
             vec![vec![-1., 0., 0.], vec![0., 1., 0.], vec![0., 0., 1.]]
-                .into_py_any(py).unwrap()
+                .into_py_any(py)
+                .unwrap()
                 .bind(py)
         )
         .is_err());

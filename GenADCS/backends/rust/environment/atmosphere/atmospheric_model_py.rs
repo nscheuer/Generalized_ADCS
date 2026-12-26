@@ -50,7 +50,11 @@ impl AtmosphericModel {
     /// Raise an error: the base model has no density. Use a concrete model such as NRLMSISE00 or
     /// SMADAtmosphere.
     #[staticmethod]
-    fn density(py: Python<'_>, position_inertial_m: &Bound<'_, PyAny>, epoch_jd: f64) -> PyResult<f64> {
+    fn density(
+        py: Python<'_>,
+        position_inertial_m: &Bound<'_, PyAny>,
+        epoch_jd: f64,
+    ) -> PyResult<f64> {
         atmospheric_density(py, position_inertial_m, epoch_jd)
     }
 

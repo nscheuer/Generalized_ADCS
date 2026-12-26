@@ -13,7 +13,11 @@ impl MagneticFieldModel {
     }
 
     /// Raise NotImplementedError: the base class has no field. Use IGRF14, WMM or CHAOS8.
-    fn field_inertial_tesla(&self, position_inertial_m: &Bound<'_, PyAny>, epoch_jd: f64) -> PyResult<()> {
+    fn field_inertial_tesla(
+        &self,
+        position_inertial_m: &Bound<'_, PyAny>,
+        epoch_jd: f64,
+    ) -> PyResult<()> {
         // The arguments carry the Python backend's names. This base class reads none.
         let _ = (position_inertial_m, epoch_jd);
         Err(pyo3::exceptions::PyNotImplementedError::new_err(
@@ -57,8 +61,8 @@ pub(super) fn magnetic_field_inertial_tesla(
     h: &Bound<'_, PyAny>,
     nmax: i64,
 ) -> PyResult<Py<PyAny>> {
-    let nmax = usize::try_from(nmax)
-        .map_err(|_| PyValueError::new_err("nmax must be nonnegative"))?;
+    let nmax =
+        usize::try_from(nmax).map_err(|_| PyValueError::new_err("nmax must be nonnegative"))?;
     let position = vec3_from_py(py, position_inertial_m)?;
     let g = coefficients_from_py(py, g)?;
     let h = coefficients_from_py(py, h)?;

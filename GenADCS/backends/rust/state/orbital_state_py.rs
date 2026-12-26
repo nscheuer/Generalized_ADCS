@@ -124,7 +124,11 @@ impl OrbitalState {
         let mut chars = classification.chars();
         let class = match (chars.next(), chars.next()) {
             (Some(c), None) => c,
-            _ => return Err(PyValueError::new_err("classification must be 'U', 'C', or 'S'")),
+            _ => {
+                return Err(PyValueError::new_err(
+                    "classification must be 'U', 'C', or 'S'",
+                ))
+            }
         };
         let core = crate::orbital_state::OrbitalState {
             position: self.position,
@@ -132,7 +136,8 @@ impl OrbitalState {
             julian_date: self.julian_date,
             keplerian_elements: self.keplerian_elements,
         };
-        core.to_tle(satellite_number, class).map_err(PyValueError::new_err)
+        core.to_tle(satellite_number, class)
+            .map_err(PyValueError::new_err)
     }
     #[getter(_position)]
     fn get_position(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -190,7 +195,10 @@ impl OrbitalState {
     #[getter(_keplerian_elements)]
     fn get_keplerian_elements(&self, py: Python<'_>) -> Py<PyAny> {
         match &self.keplerian_elements {
-            Some(values) => values.clone().into_py_any(py).expect("keplerian elements convert"),
+            Some(values) => values
+                .clone()
+                .into_py_any(py)
+                .expect("keplerian elements convert"),
             None => py.None(),
         }
     }
@@ -368,7 +376,11 @@ impl OrbitalState {
         })
     }
 }
-fn optional_vec3(py: Python<'_>, value: Option<&Bound<'_, PyAny>>, name: &str) -> PyResult<Option<Vector3>> {
+fn optional_vec3(
+    py: Python<'_>,
+    value: Option<&Bound<'_, PyAny>>,
+    name: &str,
+) -> PyResult<Option<Vector3>> {
     value.map(|v| vector3(py, v, name)).transpose()
 }
 fn option_vec3(py: Python<'_>, value: Option<Vector3>) -> PyResult<Py<PyAny>> {

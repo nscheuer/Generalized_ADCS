@@ -4,7 +4,11 @@ use pyo3::IntoPyObjectExt;
 
 use super::satellite_panel::SatellitePanel as NativeSatellitePanel;
 
-fn fixed_values<const N: usize>(py: Python<'_>, value: &Bound<'_, PyAny>, name: &str) -> PyResult<[f64; N]> {
+fn fixed_values<const N: usize>(
+    py: Python<'_>,
+    value: &Bound<'_, PyAny>,
+    name: &str,
+) -> PyResult<[f64; N]> {
     let values: Vec<f64> = py
         .import("numpy")?
         .call_method1("asarray", (value,))?

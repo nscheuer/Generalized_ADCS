@@ -1,12 +1,19 @@
 use super::*;
-use pyo3::IntoPyObjectExt;
 use pyo3::types::{PyList, PyModule, PyTuple};
+use pyo3::IntoPyObjectExt;
 
 fn dependencies(
     py: Python<'_>,
     wheel_count: usize,
     date: f64,
-) -> (Py<PyAny>, Py<PyAny>, Py<PyAny>, Py<PyAny>, Py<PyAny>, Py<PyAny>) {
+) -> (
+    Py<PyAny>,
+    Py<PyAny>,
+    Py<PyAny>,
+    Py<PyAny>,
+    Py<PyAny>,
+    Py<PyAny>,
+) {
     let types = PyModule::import(py, "types").unwrap();
     let namespace = types.getattr("SimpleNamespace").unwrap();
     let wheels = PyList::empty(py);
@@ -52,7 +59,14 @@ fn dependencies(
 
 fn construct(
     py: Python<'_>,
-    values: &(Py<PyAny>, Py<PyAny>, Py<PyAny>, Py<PyAny>, Py<PyAny>, Py<PyAny>),
+    values: &(
+        Py<PyAny>,
+        Py<PyAny>,
+        Py<PyAny>,
+        Py<PyAny>,
+        Py<PyAny>,
+        Py<PyAny>,
+    ),
     backend: &str,
 ) -> PyResult<SimulationConfig> {
     SimulationConfig::new(
@@ -106,12 +120,7 @@ fn all_supported_backends_are_accepted_and_invalid_backend_rejected_before_state
                 Err(error) => error,
             };
             assert!(error.is_instance_of::<PyValueError>(py));
-            assert!(values
-                .2
-                .bind(py)
-                .getattr("wheel_count")
-                .unwrap()
-                .is_none());
+            assert!(values.2.bind(py).getattr("wheel_count").unwrap().is_none());
         }
     });
 }
@@ -124,7 +133,8 @@ fn derived_snapshots_are_getter_only_and_julian_date_is_copied() {
         assert_eq!(
             config
                 .state_record(py)
-                .bind(py).cast::<PyList>()
+                .bind(py)
+                .cast::<PyList>()
                 .unwrap()
                 .len(),
             1
@@ -199,11 +209,7 @@ fn dependency_properties_are_mutable_and_snapshot_fields_remain_fixed() {
             "new-satellite"
         );
         assert_eq!(
-            config
-                .environment(py)
-                .bind(py)
-                .extract::<String>()
-                .unwrap(),
+            config.environment(py).bind(py).extract::<String>().unwrap(),
             "new-environment"
         );
         assert_eq!(
@@ -211,11 +217,7 @@ fn dependency_properties_are_mutable_and_snapshot_fields_remain_fixed() {
             "new-state"
         );
         assert_eq!(
-            config
-                .propagator(py)
-                .bind(py)
-                .extract::<String>()
-                .unwrap(),
+            config.propagator(py).bind(py).extract::<String>().unwrap(),
             "new-propagator"
         );
         assert_eq!(

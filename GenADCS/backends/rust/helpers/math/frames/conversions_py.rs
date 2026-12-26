@@ -3,7 +3,11 @@
 use super::*;
 use pyo3::exceptions::PyValueError;
 
-fn optional_fixed3(py: Python<'_>, value: Option<&Bound<'_, PyAny>>, name: &str) -> PyResult<Option<V>> {
+fn optional_fixed3(
+    py: Python<'_>,
+    value: Option<&Bound<'_, PyAny>>,
+    name: &str,
+) -> PyResult<Option<V>> {
     value.map(|value| vec3(py, value, name)).transpose()
 }
 
@@ -104,7 +108,10 @@ pub(super) fn convert_vector(
 /// Convert an ECEF position (m) to WGS84 geodetic latitude (deg), longitude (deg) and height above
 /// the ellipsoid (km).
 #[pyfunction]
-pub(super) fn ecef_to_geodetic(py: Python<'_>, position_ecef_m: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+pub(super) fn ecef_to_geodetic(
+    py: Python<'_>,
+    position_ecef_m: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let position = vec3(py, position_ecef_m, "position_ecef_m")?;
     pyarr(
         py,

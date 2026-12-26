@@ -1,6 +1,10 @@
 fn quaternion4(py: Python<'_>, q: &Bound<'_, PyAny>) -> PyResult<[f64; 4]> {
-    let values: Vec<f64> = py.import("numpy")?.call_method1("asarray", (q,))?
-        .call_method1("astype", ("float64",))?.call_method0("tolist")?.extract()?;
+    let values: Vec<f64> = py
+        .import("numpy")?
+        .call_method1("asarray", (q,))?
+        .call_method1("astype", ("float64",))?
+        .call_method0("tolist")?
+        .extract()?;
     if values.len() != 4 || values.iter().any(|value| !value.is_finite()) {
         return Err(PyValueError::new_err("q_b_from_i must be finite 4-vector"));
     }
@@ -27,7 +31,11 @@ fn body_to_inertial_matrix(py: Python<'_>, q_b_from_i: &Bound<'_, PyAny>) -> PyR
 /// Map a 3-vector from GCRF coordinates into body axes with the scalar-first attitude quaternion
 /// from GCRF to body axes.
 #[pyfunction]
-fn inertial_to_body(py: Python<'_>, vector_i: &Bound<'_, PyAny>, q_b_from_i: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+fn inertial_to_body(
+    py: Python<'_>,
+    vector_i: &Bound<'_, PyAny>,
+    q_b_from_i: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     pyarr(
         py,
         inertial_to_body_native(
@@ -39,7 +47,11 @@ fn inertial_to_body(py: Python<'_>, vector_i: &Bound<'_, PyAny>, q_b_from_i: &Bo
 /// Map a 3-vector from body axes into GCRF coordinates with the scalar-first attitude quaternion
 /// from GCRF to body axes.
 #[pyfunction]
-fn body_to_inertial(py: Python<'_>, vector_b: &Bound<'_, PyAny>, q_b_from_i: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+fn body_to_inertial(
+    py: Python<'_>,
+    vector_b: &Bound<'_, PyAny>,
+    q_b_from_i: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     pyarr(
         py,
         body_to_inertial_native(
@@ -106,12 +118,21 @@ fn finite_argument(value: f64, name: &str) -> PyResult<()> {
 /// TT, and xp and yp are the polar motion angles in rad.
 #[pyfunction]
 #[pyo3(signature=(jd_ut1,jd_tt,xp=0.0,yp=0.0))]
-fn gcrf_to_ecef_matrix(py: Python<'_>, jd_ut1: f64, jd_tt: f64, xp: f64, yp: f64) -> PyResult<Py<PyAny>> {
+fn gcrf_to_ecef_matrix(
+    py: Python<'_>,
+    jd_ut1: f64,
+    jd_tt: f64,
+    xp: f64,
+    yp: f64,
+) -> PyResult<Py<PyAny>> {
     finite_argument(jd_ut1, "jd_ut1")?;
     finite_argument(jd_tt, "jd_tt")?;
     finite_argument(xp, "xp")?;
     finite_argument(yp, "yp")?;
-    Ok(pymat(py, &gcrf_to_ecef_matrix_native(jd_ut1, jd_tt, xp, yp)))
+    Ok(pymat(
+        py,
+        &gcrf_to_ecef_matrix_native(jd_ut1, jd_tt, xp, yp),
+    ))
 }
 /// Return the time derivative (1/s) of the GCRF-to-ECEF rotation matrix. jd_ut1 and jd_tt are the
 /// Julian dates in UT1 and TT, and xp and yp are the polar motion angles in rad, taken as constant.
@@ -137,12 +158,21 @@ fn gcrf_to_ecef_matrix_rate(
 /// jd_tt are the Julian dates in UT1 and TT, and xp and yp are the polar motion angles in rad.
 #[pyfunction]
 #[pyo3(signature=(jd_ut1,jd_tt,xp=0.0,yp=0.0))]
-fn ecef_to_gcrf_matrix(py: Python<'_>, jd_ut1: f64, jd_tt: f64, xp: f64, yp: f64) -> PyResult<Py<PyAny>> {
+fn ecef_to_gcrf_matrix(
+    py: Python<'_>,
+    jd_ut1: f64,
+    jd_tt: f64,
+    xp: f64,
+    yp: f64,
+) -> PyResult<Py<PyAny>> {
     finite_argument(jd_ut1, "jd_ut1")?;
     finite_argument(jd_tt, "jd_tt")?;
     finite_argument(xp, "xp")?;
     finite_argument(yp, "yp")?;
-    Ok(pymat(py, &ecef_to_gcrf_matrix_native(jd_ut1, jd_tt, xp, yp)))
+    Ok(pymat(
+        py,
+        &ecef_to_gcrf_matrix_native(jd_ut1, jd_tt, xp, yp),
+    ))
 }
 /// Return the 3 x 3 rotation from GCRF to TEME for a Julian date in TT.
 #[pyfunction]

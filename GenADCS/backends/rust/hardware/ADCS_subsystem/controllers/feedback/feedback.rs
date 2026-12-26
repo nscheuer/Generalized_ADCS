@@ -80,11 +80,7 @@ mod tests {
     use super::{to_gain_matrix, GainInput};
 
     fn diag(a: f64, b: f64, c: f64) -> GainInput {
-        GainInput::Matrix([
-            [a, 0.0, 0.0],
-            [0.0, b, 0.0],
-            [0.0, 0.0, c],
-        ])
+        GainInput::Matrix([[a, 0.0, 0.0], [0.0, b, 0.0], [0.0, 0.0, c]])
     }
 
     #[test]
@@ -114,11 +110,7 @@ mod tests {
 
     #[test]
     fn nonsymmetric_gain_is_rejected() {
-        let skewed = GainInput::Matrix([
-            [1.0, 0.5, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.0, 0.0, 1.0],
-        ]);
+        let skewed = GainInput::Matrix([[1.0, 0.5, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
         assert!(to_gain_matrix(skewed, "kp", false).is_err());
     }
 }

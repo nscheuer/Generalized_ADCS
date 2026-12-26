@@ -84,10 +84,9 @@ impl State {
                         orbit.julian_date,
                     )
                 }
-                (_, _, Some(elements)) => crate::orbital_state::OrbitalState::new_keplerian(
-                    elements,
-                    orbit.julian_date,
-                ),
+                (_, _, Some(elements)) => {
+                    crate::orbital_state::OrbitalState::new_keplerian(elements, orbit.julian_date)
+                }
             }
             .map_err(PyValueError::new_err)?,
             crate::internal_state::InternalState::new(internal.wheel_momentum.clone())
@@ -138,13 +137,12 @@ impl State {
     ) -> PyResult<Self> {
         // NumPy structured scalars also have a dtype. Indexing one with 0
         // would select its quaternion instead of the whole record.
-        let value: Bound<'_, PyAny> = if
-            record.is_instance(&py.import("numpy")?.getattr("ndarray")?)?
-        {
-            record.get_item(0)?
-        } else {
-            record.clone()
-        };
+        let value: Bound<'_, PyAny> =
+            if record.is_instance(&py.import("numpy")?.getattr("ndarray")?)? {
+                record.get_item(0)?
+            } else {
+                record.clone()
+            };
         let attitude = Py::new(
             py,
             crate::attitude_state_py::AttitudeState {

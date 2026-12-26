@@ -18,7 +18,11 @@ pub struct AttitudeState {
 #[pymethods]
 impl AttitudeState {
     #[new]
-    fn new(py: Python<'_>, orientation: &Bound<'_, PyAny>, rates: &Bound<'_, PyAny>) -> PyResult<Self> {
+    fn new(
+        py: Python<'_>,
+        orientation: &Bound<'_, PyAny>,
+        rates: &Bound<'_, PyAny>,
+    ) -> PyResult<Self> {
         let orientation = quaternion(py, orientation)?;
         let rates = vector3(py, rates, "rates")?;
         let core = crate::attitude_state::AttitudeState::new(orientation, rates)

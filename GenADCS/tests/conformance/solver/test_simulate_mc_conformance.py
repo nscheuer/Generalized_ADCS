@@ -10,8 +10,11 @@ import numpy as np
 import pytest
 
 import GenADCS as g
-from GenADCS.backends.python.dynamics import ProjectedAreaDragForceModel
-from GenADCS.backends.python.dynamics import SentmanDragForceModel, SentmanDragTorqueModel
+from GenADCS.backends.python.dynamics import (
+    ProjectedAreaDragForceModel,
+    SentmanDragForceModel,
+    SentmanDragTorqueModel,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
 from GenADCS.backends.shared import montecarlo
 
@@ -232,7 +235,13 @@ def test_spawned_worker_receives_simulation_inputs(setup_mc: _Setup, monkeypatch
     sat, env, dyn, state, solver = setup_mc
     # Exercise the frozen bindings and the editable command schedule across
     # the process boundary, including the first command handled by the worker.
-    from GenADCS.backends.python.hardware import Mode, OBCStateMachine, OBCSubsystem, Telecommand, Transition
+    from GenADCS.backends.python.hardware import (
+        Mode,
+        OBCStateMachine,
+        OBCSubsystem,
+        Telecommand,
+        Transition,
+    )
 
     mission = OBCStateMachine(
         "idle", [Mode("idle", bindings={"payload": {"camera": False}}), Mode("active")],

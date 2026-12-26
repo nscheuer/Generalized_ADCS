@@ -27,9 +27,9 @@ class AttitudeState:
         # returns an array, not a bool, on Python 3.13+.
         if not isinstance(other, AttitudeState):
             return NotImplemented
-        return np.array_equal(_components(self.orientation), _components(other.orientation)) and np.array_equal(
-            np.asarray(self.rates), np.asarray(other.rates)
-        )
+        return np.array_equal(
+            _components(self.orientation), _components(other.orientation)
+        ) and np.array_equal(np.asarray(self.rates), np.asarray(other.rates))
 
     __hash__ = None  # type: ignore[assignment]
 

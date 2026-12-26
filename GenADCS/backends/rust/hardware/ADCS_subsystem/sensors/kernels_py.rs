@@ -54,7 +54,10 @@ fn out<'py>(py: Python<'py>, value: impl IntoPyObject<'py, Target = PyAny>) -> P
 }
 // Direct callers of the bindings supply their own standard-normal draws.
 // The sensor classes and simulation samplers manage their draws separately.
-fn required_draw<'a>(draw: Option<&'a Bound<'a, PyAny>>, sensor: &str) -> PyResult<&'a Bound<'a, PyAny>> {
+fn required_draw<'a>(
+    draw: Option<&'a Bound<'a, PyAny>>,
+    sensor: &str,
+) -> PyResult<&'a Bound<'a, PyAny>> {
     draw.ok_or_else(|| {
         PyValueError::new_err(format!(
             "{sensor} requires noise_draw when noise is enabled"

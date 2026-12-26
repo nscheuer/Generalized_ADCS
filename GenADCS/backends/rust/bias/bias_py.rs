@@ -2,8 +2,8 @@
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::IntoPyObjectExt;
 use pyo3::types::PyTuple;
+use pyo3::IntoPyObjectExt;
 
 use crate::bias::{Bias as CoreBias, BIAS_STREAM};
 

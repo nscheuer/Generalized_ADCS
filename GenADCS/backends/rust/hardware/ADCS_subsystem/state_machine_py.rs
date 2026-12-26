@@ -3,20 +3,20 @@ use std::sync::Arc;
 
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::IntoPyObjectExt;
 use pyo3::types::{PyDict, PyTuple};
+use pyo3::IntoPyObjectExt;
 
-use super::controllers::{Controller, NoController};
 use super::controllers::controllers_py::{
     PyAttitudeController, PyBCross, PyBDot, PyLovera, PyMagSpin, PyNoController, PyWisniewski,
     PyWisniewskiPD,
 };
-use crate::estimator::attitude_estimator::PyAttitudeEstimator;
+use super::controllers::{Controller, NoController};
 use super::goals::{Goal, NoGoal};
 use super::state_machine::{
     ADCSMode as NativeADCSMode, ADCSStateMachine as NativeADCSStateMachine, ADCSTimelineTarget,
     DeviceMaskSpec, GOAL_NONE, GOAL_PARAM_WIDTH,
 };
+use crate::estimator::attitude_estimator::PyAttitudeEstimator;
 
 fn parse_mask(val: &Bound<'_, PyAny>) -> PyResult<DeviceMaskSpec> {
     let mut map = BTreeMap::new();

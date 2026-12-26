@@ -137,7 +137,9 @@ impl Rodrigues {
             Some(pyvec(py, quatarg(py, other)?)?.bind(py)),
             "Hamilton",
         )?;
-        let q = a.multiply(py, b.into_py_any(py)?.bind(py))?.into_py_any(py)?;
+        let q = a
+            .multiply(py, b.into_py_any(py)?.bind(py))?
+            .into_py_any(py)?;
         Self::from_quaternion(py, q.bind(py))
     }
     /// Return this rotation times the inverse of reference, the rotation from reference to this
@@ -149,7 +151,9 @@ impl Rodrigues {
             Some(pyvec(py, quatarg(py, reference)?)?.bind(py)),
             "Hamilton",
         )?;
-        let q = a.relative_to(py, b.into_py_any(py)?.bind(py))?.into_py_any(py)?;
+        let q = a
+            .relative_to(py, b.into_py_any(py)?.bind(py))?
+            .into_py_any(py)?;
         Self::from_quaternion(py, q.bind(py))
     }
     fn __mul__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Self> {

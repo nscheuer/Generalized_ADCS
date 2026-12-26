@@ -1,4 +1,7 @@
-fn smad_float_array(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<(usize, Vec<usize>, Vec<f64>)> {
+fn smad_float_array(
+    py: Python<'_>,
+    value: &Bound<'_, PyAny>,
+) -> PyResult<(usize, Vec<usize>, Vec<f64>)> {
     let array = py
         .import("numpy")?
         .call_method1("asarray", (value,))?

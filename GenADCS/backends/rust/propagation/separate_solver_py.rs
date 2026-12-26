@@ -9,7 +9,9 @@ use super::control_loop_py::{
 };
 use super::dynamics_py::numbers;
 use super::propagators_py::warn_first_skip;
-use super::sensor_sampling_py::{attach_orbit_estimator, build_sampler_and_runtime, sampler_to_pydict};
+use super::sensor_sampling_py::{
+    attach_orbit_estimator, build_sampler_and_runtime, sampler_to_pydict,
+};
 use super::separate_solver::{integrate_uncoupled_native, integrate_uncoupled_on_orbit};
 use super::{tick_index, Runtime};
 
@@ -182,38 +184,37 @@ pub(super) fn simulate_uncoupled(
     )?;
     let (result, sampler, ctrl_ctx, signal_error) = py.detach(move || {
         let mut signal_error = None;
-        let mut observe =
-            |t: f64,
-             state: &[f64],
-             recorded: bool,
-             step: Option<usize>,
-             rt: &mut Runtime|
-             -> Result<(), String> {
-                // Ticks follow the whole step count, never t over the tick interval.
-                let t = step.map_or(t, |k| k as f64 * dt);
-                let on_obc = tick_index(step, obc_every).is_some();
-                let sensor_tick = tick_index(step, sensor_every);
-                let on_sensor = sensor_tick.is_some();
+        let mut observe = |t: f64,
+                           state: &[f64],
+                           recorded: bool,
+                           step: Option<usize>,
+                           rt: &mut Runtime|
+         -> Result<(), String> {
+            // Ticks follow the whole step count, never t over the tick interval.
+            let t = step.map_or(t, |k| k as f64 * dt);
+            let on_obc = tick_index(step, obc_every).is_some();
+            let sensor_tick = tick_index(step, sensor_every);
+            let on_sensor = sensor_tick.is_some();
+            if let Some(ctx) = ctrl_ctx.as_mut() {
+                if on_obc || on_sensor {
+                    ctx.step_state_machines(t, state, &mut sampler, rt, on_obc, on_sensor)?;
+                }
+            }
+            if let Some(tick) = sensor_tick {
+                let requests = ctrl_ctx.as_ref().and_then(|ctx| ctx.requested_commands());
+                sampler.sample_with_requests(state, t, tick, rt, requests)?;
                 if let Some(ctx) = ctrl_ctx.as_mut() {
-                    if on_obc || on_sensor {
-                        ctx.step_state_machines(t, state, &mut sampler, rt, on_obc, on_sensor)?;
-                    }
+                    ctx.step_control(t, state, &sampler, rt)?;
                 }
-                if let Some(tick) = sensor_tick {
-                    let requests = ctrl_ctx.as_ref().and_then(|ctx| ctx.requested_commands());
-                    sampler.sample_with_requests(state, t, tick, rt, requests)?;
-                    if let Some(ctx) = ctrl_ctx.as_mut() {
-                        ctx.step_control(t, state, &sampler, rt)?;
-                    }
+            }
+            if recorded {
+                sampler.record(on_sensor);
+                if let Some(ctx) = ctrl_ctx.as_mut() {
+                    ctx.record(t, state)?;
                 }
-                if recorded {
-                    sampler.record(on_sensor);
-                    if let Some(ctx) = ctrl_ctx.as_mut() {
-                        ctx.record(t, state)?;
-                    }
-                }
-                Ok(())
-            };
+            }
+            Ok(())
+        };
         let result = integrate_uncoupled_on_orbit(
             y,
             jd,

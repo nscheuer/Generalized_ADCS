@@ -45,9 +45,7 @@ fn getter_is_read_only_and_setter_validates() {
         assert!(state.set_wheel_momentum(py, bad.bind(py)).is_err());
         assert_eq!(state.wheel_momentum[0], 1.0);
         let replacement = vec![9.0].into_py_any(py).unwrap();
-        state
-            .set_wheel_momentum(py, replacement.bind(py))
-            .unwrap();
+        state.set_wheel_momentum(py, replacement.bind(py)).unwrap();
         assert_eq!(state.wheel_momentum, vec![9.0]);
     });
 }

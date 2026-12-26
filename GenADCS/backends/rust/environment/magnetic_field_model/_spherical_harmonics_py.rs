@@ -22,7 +22,12 @@ pub(super) fn _schmidt_table(py: Python<'_>, nmax: usize) -> PyResult<Py<PyAny>>
 /// epochs of the file and the Gauss coefficient arrays g and h in nT with the Schmidt factors
 /// folded in. g and h have shape (epochs, nmax + 1, nmax + 1) and are indexed (epoch, n, m).
 #[pyfunction]
-pub(super) fn read_shc(py: Python<'_>, path: &str, nmin: usize, nmax: usize) -> PyResult<Py<PyAny>> {
+pub(super) fn read_shc(
+    py: Python<'_>,
+    path: &str,
+    nmin: usize,
+    nmax: usize,
+) -> PyResult<Py<PyAny>> {
     let contents = std::fs::read_to_string(path)
         .map_err(|error| PyValueError::new_err(format!("could not read SHC file: {error}")))?;
     let coefficients =

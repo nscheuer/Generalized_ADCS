@@ -4,7 +4,9 @@ use pyo3::IntoPyObjectExt;
 #[test]
 fn quaternion_rotation_is_orthogonal_and_invertible() {
     Python::attach(|py| {
-        let q = vec![2.0_f64.sqrt() / 2.0, 0.0, 0.0, 2.0_f64.sqrt() / 2.0].into_py_any(py).unwrap();
+        let q = vec![2.0_f64.sqrt() / 2.0, 0.0, 0.0, 2.0_f64.sqrt() / 2.0]
+            .into_py_any(py)
+            .unwrap();
         let m = inertial_to_body_matrix(py, q.bind(py)).unwrap();
         let m = matrix(py, m.bind(py), "rotation").unwrap();
         assert!((m * m.transpose() - M::identity()).norm() < 1e-14);
@@ -33,7 +35,9 @@ fn covariance_transform_matches_formula_and_preserves_symmetry() {
     Python::attach(|py| {
         let q = vec![0.5, 0.5, 0.5, 0.5].into_py_any(py).unwrap();
         let m = inertial_to_body_matrix(py, q.bind(py)).unwrap();
-        let covariance = vec![vec![4., 1., 0.], vec![1., 2., 0.], vec![0., 0., 3.]].into_py_any(py).unwrap();
+        let covariance = vec![vec![4., 1., 0.], vec![1., 2., 0.], vec![0., 0., 3.]]
+            .into_py_any(py)
+            .unwrap();
         let actual = transform_covariance(py, covariance.bind(py), m.bind(py)).unwrap();
         let actual = matrix(py, actual.bind(py), "result").unwrap();
         let rotation = matrix(py, m.bind(py), "rotation").unwrap();
@@ -47,7 +51,9 @@ fn covariance_transform_matches_formula_and_preserves_symmetry() {
 fn invalid_shapes_and_nonfinite_values_are_rejected() {
     Python::attach(|py| {
         let vector = vec![1.0, 2.0].into_py_any(py).unwrap();
-        let identity = vec![vec![1., 0., 0.], vec![0., 1., 0.], vec![0., 0., 1.]].into_py_any(py).unwrap();
+        let identity = vec![vec![1., 0., 0.], vec![0., 1., 0.], vec![0., 0., 1.]]
+            .into_py_any(py)
+            .unwrap();
         assert!(transform_vector(py, vector.bind(py), identity.bind(py)).is_err());
         let bad_matrix = vec![vec![1., 0.], vec![0., 1.]].into_py_any(py).unwrap();
         assert!(matrix(py, bad_matrix.bind(py), "matrix").is_err());

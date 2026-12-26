@@ -1,7 +1,10 @@
 /// Return the quaternion divided by its norm. Raises ValueError for a zero quaternion.
 #[pyfunction]
 fn _normalize_quaternion(py: Python<'_>, q: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-    pyvec(py, normalize_quaternion_native(fixed(py, q, "quaternion")?).map_err(PyValueError::new_err)?)
+    pyvec(
+        py,
+        normalize_quaternion_native(fixed(py, q, "quaternion")?).map_err(PyValueError::new_err)?,
+    )
 }
 /// Return the Euclidean norm of a quaternion.
 #[pyfunction]
@@ -29,7 +32,10 @@ fn _conjugate(py: Python<'_>, q: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
 /// Return the quaternion inverse, the conjugate divided by the squared norm.
 #[pyfunction]
 fn _inverse(py: Python<'_>, q: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-    pyvec(py, inverse_native(fixed(py, q, "quaternion")?).map_err(PyValueError::new_err)?)
+    pyvec(
+        py,
+        inverse_native(fixed(py, q, "quaternion")?).map_err(PyValueError::new_err)?,
+    )
 }
 /// Return the Hamilton product of two scalar-first quaternions. As rotations, the right factor is
 /// applied first.
@@ -45,7 +51,11 @@ fn _multiply(py: Python<'_>, p: &Bound<'_, PyAny>, q: &Bound<'_, PyAny>) -> PyRe
 }
 /// Return target times the inverse of reference, normalized and with a non-negative scalar part.
 #[pyfunction]
-fn _relative_quaternion(py: Python<'_>, reference: &Bound<'_, PyAny>, target: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+fn _relative_quaternion(
+    py: Python<'_>,
+    reference: &Bound<'_, PyAny>,
+    target: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let result = relative_quaternion_native(
         fixed(py, reference, "reference")?,
         fixed(py, target, "target")?,
@@ -56,7 +66,11 @@ fn _relative_quaternion(py: Python<'_>, reference: &Bound<'_, PyAny>, target: &B
 /// Rotate a 3-vector by a scalar-first Hamilton quaternion. An attitude quaternion maps GCRF
 /// coordinates into body axes.
 #[pyfunction]
-fn _rotate_vector(py: Python<'_>, q: &Bound<'_, PyAny>, vector: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+fn _rotate_vector(
+    py: Python<'_>,
+    q: &Bound<'_, PyAny>,
+    vector: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     pyvec(
         py,
         rotate_vector_native(fixed(py, q, "quaternion")?, fixed(py, vector, "vector")?),
@@ -66,5 +80,8 @@ fn _rotate_vector(py: Python<'_>, q: &Bound<'_, PyAny>, vector: &Bound<'_, PyAny
 /// attitude quaternion, v_body = R v_gcrf.
 #[pyfunction]
 fn _quaternion_to_dcm(py: Python<'_>, q: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-    Ok(pymat(py, &quaternion_to_dcm_native(fixed(py, q, "quaternion")?)))
+    Ok(pymat(
+        py,
+        &quaternion_to_dcm_native(fixed(py, q, "quaternion")?),
+    ))
 }

@@ -25,8 +25,8 @@ use super::controller::{
     CTRL_WISNIEWSKI_PD,
 };
 use super::desaturation::{
-    hogan_schaub_u0 as native_hogan_schaub_u0, Desaturation as NativeDesaturationTrait,
-    DesatTarget as NativeDesatTarget, HoganSchaubManagement as NativeHoganSchaubManagement,
+    hogan_schaub_u0 as native_hogan_schaub_u0, DesatTarget as NativeDesatTarget,
+    Desaturation as NativeDesaturationTrait, HoganSchaubManagement as NativeHoganSchaubManagement,
     NoDesaturation as NativeNoDesaturation, DESAT_HOGAN_SCHAUB, DESAT_NONE,
 };
 use super::feedback::{
@@ -84,7 +84,9 @@ fn mat3_to_py<'py>(py: Python<'py>, m: &Mat3) -> Bound<'py, PyArray2<f64>> {
 }
 
 fn extract_vec3(py: Python<'_>, val: &Bound<'_, PyAny>) -> PyResult<[f64; 3]> {
-    let arr = py.import("numpy")?.call_method1("asarray", (val, "float64"))?;
+    let arr = py
+        .import("numpy")?
+        .call_method1("asarray", (val, "float64"))?;
     let ro = arr.extract::<PyReadonlyArray1<f64>>()?;
     let sl = ro.as_slice()?;
     if sl.len() != 3 {
@@ -94,7 +96,9 @@ fn extract_vec3(py: Python<'_>, val: &Bound<'_, PyAny>) -> PyResult<[f64; 3]> {
 }
 
 fn extract_vec4(py: Python<'_>, val: &Bound<'_, PyAny>) -> PyResult<[f64; 4]> {
-    let arr = py.import("numpy")?.call_method1("asarray", (val, "float64"))?;
+    let arr = py
+        .import("numpy")?
+        .call_method1("asarray", (val, "float64"))?;
     let ro = arr.extract::<PyReadonlyArray1<f64>>()?;
     let sl = ro.as_slice()?;
     if sl.len() != 4 {
@@ -104,7 +108,9 @@ fn extract_vec4(py: Python<'_>, val: &Bound<'_, PyAny>) -> PyResult<[f64; 4]> {
 }
 
 fn extract_mat3(py: Python<'_>, val: &Bound<'_, PyAny>) -> PyResult<Mat3> {
-    let arr = py.import("numpy")?.call_method1("asarray", (val, "float64"))?;
+    let arr = py
+        .import("numpy")?
+        .call_method1("asarray", (val, "float64"))?;
     let ro = arr.extract::<PyReadonlyArray2<f64>>()?;
     let sh = ro.shape();
     if sh[0] != 3 || sh[1] != 3 {
@@ -119,7 +125,9 @@ fn extract_mat3(py: Python<'_>, val: &Bound<'_, PyAny>) -> PyResult<Mat3> {
 }
 
 fn extract_dmatrix(py: Python<'_>, val: &Bound<'_, PyAny>) -> PyResult<DMatrix<f64>> {
-    let arr = py.import("numpy")?.call_method1("asarray", (val, "float64"))?;
+    let arr = py
+        .import("numpy")?
+        .call_method1("asarray", (val, "float64"))?;
     let ro = arr.extract::<PyReadonlyArray2<f64>>()?;
     let sh = ro.shape();
     let v = ro.as_array();
@@ -184,7 +192,11 @@ pub struct PyMRPFeedbackLinearized {
 #[pymethods]
 impl PyMRPFeedbackLinearized {
     #[new]
-    fn new(py: Python<'_>, kp: &Bound<'_, PyAny>, kd: &Bound<'_, PyAny>) -> PyResult<(Self, PyFeedback)> {
+    fn new(
+        py: Python<'_>,
+        kp: &Bound<'_, PyAny>,
+        kd: &Bound<'_, PyAny>,
+    ) -> PyResult<(Self, PyFeedback)> {
         let kp_in = extract_gain_input(py, kp, "kp")?;
         let kd_in = extract_gain_input(py, kd, "kd")?;
         let inner =
@@ -212,7 +224,10 @@ impl PyMRPFeedbackLinearized {
         &self,
         py: Python<'py>,
     ) -> (Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>) {
-        (mat3_to_py(py, &self.inner.kp), mat3_to_py(py, &self.inner.kd))
+        (
+            mat3_to_py(py, &self.inner.kp),
+            mat3_to_py(py, &self.inner.kd),
+        )
     }
 }
 
@@ -230,7 +245,11 @@ pub struct PyQuaternionPD {
 #[pymethods]
 impl PyQuaternionPD {
     #[new]
-    fn new(py: Python<'_>, kp: &Bound<'_, PyAny>, kd: &Bound<'_, PyAny>) -> PyResult<(Self, PyFeedback)> {
+    fn new(
+        py: Python<'_>,
+        kp: &Bound<'_, PyAny>,
+        kd: &Bound<'_, PyAny>,
+    ) -> PyResult<(Self, PyFeedback)> {
         let kp_in = extract_gain_input(py, kp, "kp")?;
         let kd_in = extract_gain_input(py, kd, "kd")?;
         let inner = NativeQuaternionPD::new(kp_in, kd_in).map_err(PyValueError::new_err)?;
@@ -257,7 +276,10 @@ impl PyQuaternionPD {
         &self,
         py: Python<'py>,
     ) -> (Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>) {
-        (mat3_to_py(py, &self.inner.kp), mat3_to_py(py, &self.inner.kd))
+        (
+            mat3_to_py(py, &self.inner.kp),
+            mat3_to_py(py, &self.inner.kd),
+        )
     }
 }
 
@@ -293,7 +315,11 @@ impl PyNoDesaturation {
     /// Return the wheel momentum target in N m s for each of n_wheels wheels. A scalar target is
     /// repeated for every wheel, and a per-wheel target of another length raises ValueError.
     /// Without momentum management the targets are zero.
-    fn target_vector<'py>(&self, py: Python<'py>, n_wheels: usize) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    fn target_vector<'py>(
+        &self,
+        py: Python<'py>,
+        n_wheels: usize,
+    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
         Ok(NativeNoDesaturation
             .target_vector(n_wheels)
             .map_err(PyValueError::new_err)?
@@ -352,9 +378,7 @@ impl PyHoganSchaubManagement {
     fn target_momentum(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         match &self.inner.target {
             NativeDesatTarget::Scalar(t) => t.into_py_any(py),
-            NativeDesatTarget::PerWheel(v) => {
-                Ok(v.to_pyarray(py).into_any().unbind())
-            }
+            NativeDesatTarget::PerWheel(v) => Ok(v.to_pyarray(py).into_any().unbind()),
         }
     }
 
@@ -377,7 +401,11 @@ impl PyHoganSchaubManagement {
     /// Return the wheel momentum target in N m s for each of n_wheels wheels. A scalar target is
     /// repeated for every wheel, and a per-wheel target of another length raises ValueError.
     /// Without momentum management the targets are zero.
-    fn target_vector<'py>(&self, py: Python<'py>, n_wheels: usize) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    fn target_vector<'py>(
+        &self,
+        py: Python<'py>,
+        n_wheels: usize,
+    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
         Ok(self
             .inner
             .target_vector(n_wheels)
@@ -387,13 +415,18 @@ impl PyHoganSchaubManagement {
 }
 
 /// Read a scalar or 1-D per-wheel `target_momentum` from Python.
-pub(crate) fn parse_desat_target(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<NativeDesatTarget> {
+pub(crate) fn parse_desat_target(
+    py: Python<'_>,
+    obj: &Bound<'_, PyAny>,
+) -> PyResult<NativeDesatTarget> {
     let arr = py
         .import("numpy")?
         .call_method1("asarray", (obj, "float64"))?;
     let ndim: usize = arr.getattr("ndim")?.extract()?;
     match ndim {
-        0 => Ok(NativeDesatTarget::Scalar(arr.call_method0("item")?.extract()?)),
+        0 => Ok(NativeDesatTarget::Scalar(
+            arr.call_method0("item")?.extract()?,
+        )),
         1 => Ok(NativeDesatTarget::PerWheel(
             arr.extract::<PyReadonlyArray1<f64>>()?.as_slice()?.to_vec(),
         )),
@@ -887,7 +920,9 @@ impl PyMagSpin {
     ) -> PyResult<(Self, PyController)> {
         let axis_arr = match axis {
             Some(v) => {
-                let arr = py.import("numpy")?.call_method1("asarray", (v, "float64"))?;
+                let arr = py
+                    .import("numpy")?
+                    .call_method1("asarray", (v, "float64"))?;
                 let ndim: usize = arr.getattr("ndim")?.extract()?;
                 if ndim != 1 {
                     return Err(PyValueError::new_err(
@@ -1043,12 +1078,8 @@ impl PyAttitudeController {
                 ));
             };
 
-        let inner = NativeAttitudeController::new(
-            fb_arc,
-            Some(ff_arc),
-            Some(alloc_arc),
-            Some(desat_arc),
-        );
+        let inner =
+            NativeAttitudeController::new(fb_arc, Some(ff_arc), Some(alloc_arc), Some(desat_arc));
         Ok((
             Self {
                 inner,

@@ -1,14 +1,14 @@
 #pragma once
+#include "../../environment/star_catalogue/star_catalogue_py.hpp"
 #include "_coupled_dynamics.hpp"
 #include "integrate.hpp"
-#include "../../environment/star_catalogue/star_catalogue_py.hpp"
+#include <algorithm>
+#include <chrono>
+#include <memory>
 #include <pybind11/eigen.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include <pybind11/stl/filesystem.h>
-#include <algorithm>
-#include <chrono>
-#include <memory>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -29,15 +29,16 @@ inline SignalCheck python_signal_check() {
     }
     thread_local auto last = std::chrono::steady_clock::now();
     const auto now = std::chrono::steady_clock::now();
-    if (now - last < std::chrono::milliseconds(50)) return;
+    if (now - last < std::chrono::milliseconds(50))
+      return;
     last = now;
     pybind11::gil_scoped_acquire acquire;
-    if (PyErr_CheckSignals() != 0) throw pybind11::error_already_set();
+    if (PyErr_CheckSignals() != 0)
+      throw pybind11::error_already_set();
   };
 }
-inline Runtime runtime_from_python(
-    const pybind11::object &p,
-    std::shared_ptr<EphemerisCache> constellation_ephemeris = {}) {
+inline Runtime runtime_from_python(const pybind11::object &p,
+                                   std::shared_ptr<EphemerisCache> constellation_ephemeris = {}) {
   Runtime r;
   const auto inputs = pybind11::getattr(p, "onboard_inputs", pybind11::none());
   if (!inputs.is_none()) {
@@ -69,8 +70,7 @@ inline Runtime runtime_from_python(
   r.dipole_commands = p.attr("dipole_commands").cast<Vector>();
   r.normals = p.attr("normals").cast<Eigen::MatrixXd>();
   r.arms = p.attr("arms").cast<Eigen::MatrixXd>();
-  r.optical_coefficients =
-      p.attr("optical_coefficients").cast<Eigen::MatrixXd>();
+  r.optical_coefficients = p.attr("optical_coefficients").cast<Eigen::MatrixXd>();
   r.wheel_axes = p.attr("wheel_axes").cast<Eigen::MatrixXd>();
   r.dipole = p.attr("dipole").cast<Eigen::Vector3d>();
   r.drag_force = p.attr("drag_force").cast<bool>();
@@ -123,8 +123,7 @@ inline Runtime runtime_from_python(
       throw std::invalid_argument("sw_pinned and sw_fallback need three values");
     }
     std::copy(pinned.begin(), pinned.end(), r.space_weather.pinned.begin());
-    std::copy(fallback.begin(), fallback.end(),
-              r.space_weather.fallback.begin());
+    std::copy(fallback.begin(), fallback.end(), r.space_weather.fallback.begin());
     auto f107 = p.attr("sw_f107").cast<std::vector<double>>();
     if (!f107.empty()) {
       r.space_weather.record = std::make_shared<omni::environment::SpaceWeather>(
@@ -134,17 +133,18 @@ inline Runtime runtime_from_python(
     }
   }
   if (pybind11::hasattr(p, "disturbance_factors")) {
-    r.disturbance_torque_nominal =
-        p.attr("disturbance_torque_nominal").cast<Eigen::Vector3d>();
-    r.disturbance_force_nominal =
-        p.attr("disturbance_force_nominal").cast<Eigen::Vector3d>();
-    const auto factors =
-        p.attr("disturbance_factors").attr("tolist")().cast<std::vector<std::vector<std::vector<double>>>>();
-    r.disturbance_profiles =
-        p.attr("disturbance_profiles").cast<std::vector<Eigen::Matrix3d>>();
-    const auto arms = p.attr("disturbance_arms").attr("tolist")().cast<std::vector<std::vector<double>>>();
-    r.disturbance_is_force = p.attr("disturbance_is_force").attr("tolist")().cast<std::vector<bool>>();
-    r.disturbance_streams = p.attr("disturbance_streams").attr("tolist")().cast<std::vector<std::uint32_t>>();
+    r.disturbance_torque_nominal = p.attr("disturbance_torque_nominal").cast<Eigen::Vector3d>();
+    r.disturbance_force_nominal = p.attr("disturbance_force_nominal").cast<Eigen::Vector3d>();
+    const auto factors = p.attr("disturbance_factors")
+                             .attr("tolist")()
+                             .cast<std::vector<std::vector<std::vector<double>>>>();
+    r.disturbance_profiles = p.attr("disturbance_profiles").cast<std::vector<Eigen::Matrix3d>>();
+    const auto arms =
+        p.attr("disturbance_arms").attr("tolist")().cast<std::vector<std::vector<double>>>();
+    r.disturbance_is_force =
+        p.attr("disturbance_is_force").attr("tolist")().cast<std::vector<bool>>();
+    r.disturbance_streams =
+        p.attr("disturbance_streams").attr("tolist")().cast<std::vector<std::uint32_t>>();
     if (arms.size() != factors.size() ||
         (!r.disturbance_profiles.empty() && r.disturbance_profiles.size() != factors.size()) ||
         r.disturbance_is_force.size() != factors.size() ||

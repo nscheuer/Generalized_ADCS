@@ -2,8 +2,8 @@
 use crate::star_catalogue::{CatalogueSource, StarCatalogue, STAR_EARTH_RADIUS_M};
 use pyo3::exceptions::{PyIOError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::IntoPyObjectExt;
 use pyo3::types::PyDict;
+use pyo3::IntoPyObjectExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 

@@ -18,11 +18,8 @@ class SatelliteWithDipole:
         # See AttitudeState: array fields need np.array_equal for a bool result.
         if not isinstance(other, SatelliteWithDipole):
             return NotImplemented
-        return (
-            self.design_satellite == other.design_satellite
-            and np.array_equal(
-                np.asarray(self.model_residual_dipole), np.asarray(other.model_residual_dipole)
-            )
+        return self.design_satellite == other.design_satellite and np.array_equal(
+            np.asarray(self.model_residual_dipole), np.asarray(other.model_residual_dipole)
         )
 
     __hash__ = None  # type: ignore[assignment]

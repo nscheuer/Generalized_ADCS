@@ -31,10 +31,12 @@ fn rejects_bad_quaternion_and_rates() {
             vec![1.0, 0.0, 0.0],
         ] {
             let bad_q = q.into_py_any(py).unwrap();
-            assert!(
-                AttitudeState::new(py, bad_q.bind(py), vec![0.0; 3].into_py_any(py).unwrap().bind(py))
-                    .is_err()
-            );
+            assert!(AttitudeState::new(
+                py,
+                bad_q.bind(py),
+                vec![0.0; 3].into_py_any(py).unwrap().bind(py)
+            )
+            .is_err());
         }
         for rates in [vec![1.0, 2.0], vec![0.0, f64::INFINITY, 0.0]] {
             let rates = rates.into_py_any(py).unwrap();

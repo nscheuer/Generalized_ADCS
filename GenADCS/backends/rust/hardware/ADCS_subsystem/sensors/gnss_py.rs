@@ -50,7 +50,12 @@ impl PyGNSS {
 
     #[new]
     #[pyo3(signature=(noise, bias, estimate_bias=false))]
-    fn new(py: Python<'_>, noise: &Bound<'_, PyAny>, bias: &Bound<'_, PyAny>, estimate_bias: bool) -> PyResult<Self> {
+    fn new(
+        py: Python<'_>,
+        noise: &Bound<'_, PyAny>,
+        bias: &Bound<'_, PyAny>,
+        estimate_bias: bool,
+    ) -> PyResult<Self> {
         let noise: Vec<Vec<f64>> = py
             .import("numpy")?
             .call_method1("asarray", (noise, "float64"))?

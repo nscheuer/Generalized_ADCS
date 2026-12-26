@@ -50,3 +50,8 @@ runs:
         if (Test-Path $bin) {
           "$bin" >> $env:GITHUB_PATH
         }
+        # Keep pip's h5py sdist build directory short to avoid MSVC LNK1104 (MAX_PATH).
+        $shortTemp = Join-Path (Split-Path -Qualifier $env:RUNNER_TEMP) 't'
+        New-Item -ItemType Directory -Force -Path $shortTemp | Out-Null
+        "TMP=$shortTemp" >> $env:GITHUB_ENV
+        "TEMP=$shortTemp" >> $env:GITHUB_ENV
