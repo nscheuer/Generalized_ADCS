@@ -1,0 +1,168 @@
+@startuml
+' Per-trial Monte Carlo randomization procedure and dual RNG streams.
+' Source: GenADCS/backends/shared/montecarlo.py (_parameter_rng, _noise_seed, _apply_mc_config)
+
+left to right direction
+
+!if ($THEME == "dark")
+  !$BLUE_PKG_BG = "#0b1f2e"
+  !$BLUE_BG = "#102c40"
+  !$BLUE_BORDER = "#38bdf8"
+  !$BLUE_FG = "#bae6fd"
+
+  !$GREEN_BG = "#143822"
+  !$GREEN_BORDER = "#3fb950"
+  !$GREEN_FG = "#aff5b4"
+
+  !$PURPLE_PKG_BG = "#1e1133"
+  !$PURPLE_BG = "#2b1947"
+  !$PURPLE_BORDER = "#a78bfa"
+  !$PURPLE_FG = "#ddd6fe"
+
+  !$INDIGO_BG = "#182347"
+  !$INDIGO_BORDER = "#6685ff"
+  !$INDIGO_FG = "#bccbff"
+
+  !$ROSE_PKG_BG = "#290c13"
+  !$ROSE_BG = "#3f141e"
+  !$ROSE_BORDER = "#fb7185"
+  !$ROSE_FG = "#fecdd3"
+
+  !$AMBER_PKG_BG = "#271907"
+  !$AMBER_BG = "#3a250b"
+  !$AMBER_BORDER = "#f59e0b"
+  !$AMBER_FG = "#fde68a"
+
+  !$TEAL_BG = "#12322f"
+  !$TEAL_BORDER = "#38b2a3"
+  !$TEAL_FG = "#a3e8df"
+
+  !$SLATE_BG = "#1e293b"
+  !$SLATE_BORDER = "#94a3b8"
+  !$SLATE_FG = "#cbd5e1"
+!else
+  !$BLUE_PKG_BG = "#f0f9ff"
+  !$BLUE_BG = "#e0f2fe"
+  !$BLUE_BORDER = "#0284c7"
+  !$BLUE_FG = "#0c4a6e"
+
+  !$GREEN_BG = "#d8f3dc"
+  !$GREEN_BORDER = "#2d9a4a"
+  !$GREEN_FG = "#14532d"
+
+  !$PURPLE_PKG_BG = "#faf5ff"
+  !$PURPLE_BG = "#f3e8ff"
+  !$PURPLE_BORDER = "#8b5cf6"
+  !$PURPLE_FG = "#4c1d95"
+
+  !$INDIGO_BG = "#e8eeff"
+  !$INDIGO_BORDER = "#4c6ef5"
+  !$INDIGO_FG = "#233876"
+
+  !$ROSE_PKG_BG = "#fff1f2"
+  !$ROSE_BG = "#ffe4e6"
+  !$ROSE_BORDER = "#e11d48"
+  !$ROSE_FG = "#881337"
+
+  !$AMBER_PKG_BG = "#fff9f0"
+  !$AMBER_BG = "#fff1db"
+  !$AMBER_BORDER = "#d97706"
+  !$AMBER_FG = "#78350f"
+
+  !$TEAL_BG = "#e6f4f1"
+  !$TEAL_BORDER = "#2a9d8f"
+  !$TEAL_FG = "#144d46"
+
+  !$SLATE_BG = "#f1f5f9"
+  !$SLATE_BORDER = "#64748b"
+  !$SLATE_FG = "#334155"
+!endif
+
+hide stereotype
+
+skinparam rectangle {
+  RoundCorner 10
+  BorderThickness 1.4
+  BackgroundColor<<blue>> $BLUE_BG
+  BorderColor<<blue>> $BLUE_BORDER
+  FontColor<<blue>> $BLUE_FG
+  BackgroundColor<<green>> $GREEN_BG
+  BorderColor<<green>> $GREEN_BORDER
+  FontColor<<green>> $GREEN_FG
+  BackgroundColor<<purple>> $PURPLE_BG
+  BorderColor<<purple>> $PURPLE_BORDER
+  FontColor<<purple>> $PURPLE_FG
+  BackgroundColor<<indigo>> $INDIGO_BG
+  BorderColor<<indigo>> $INDIGO_BORDER
+  FontColor<<indigo>> $INDIGO_FG
+  BackgroundColor<<rose>> $ROSE_BG
+  BorderColor<<rose>> $ROSE_BORDER
+  FontColor<<rose>> $ROSE_FG
+  BackgroundColor<<amber>> $AMBER_BG
+  BorderColor<<amber>> $AMBER_BORDER
+  FontColor<<amber>> $AMBER_FG
+  BackgroundColor<<teal>> $TEAL_BG
+  BorderColor<<teal>> $TEAL_BORDER
+  FontColor<<teal>> $TEAL_FG
+  BackgroundColor<<slate>> $SLATE_BG
+  BorderColor<<slate>> $SLATE_BORDER
+  FontColor<<slate>> $SLATE_FG
+}
+
+skinparam package {
+  RoundCorner 10
+  BorderThickness 1.4
+  BackgroundColor<<purple_pkg>> $PURPLE_PKG_BG
+  BorderColor<<purple_pkg>> $PURPLE_BORDER
+  FontColor<<purple_pkg>> $PURPLE_FG
+  BackgroundColor<<amber_pkg>> $AMBER_PKG_BG
+  BorderColor<<amber_pkg>> $AMBER_BORDER
+  FontColor<<amber_pkg>> $AMBER_FG
+  BackgroundColor<<rose_pkg>> $ROSE_PKG_BG
+  BorderColor<<rose_pkg>> $ROSE_BORDER
+  FontColor<<rose_pkg>> $ROSE_FG
+}
+
+rectangle "<b>64-bit Study Seed</b>\n<size:11>seed · trial r (0 .. N-1)</size>\n<size:11>member i (0 .. S-1)</size>" as seed_box <<amber>>
+
+package "1. Parameter RNG Stream  (ordered MCConfig draws per trial r)" as param_pkg <<purple_pkg>> {
+  rectangle "<b>_parameter_rng(seed, r)</b>\n<size:11>SeedSequence([seed_lo, r_lo,</size>\n<size:11>seed_hi, r_hi]) -> Generator</size>" as prng <<purple>>
+
+  rectangle "<b>3. Avionics & State Machines</b>\n<size:11>goal (initial or {mode: fn}) · sensor_biases +</size>\n<size:11>mask rebinding · estimator_quaternion/rate/cov</size>" as s_adcs <<indigo>>
+  rectangle "<b>2. Spacecraft Geometry</b>\n<size:11>mass · inertia · center_of_mass · cd</size>" as s_geom <<green>>
+  rectangle "<b>1. Initial State</b>\n<size:11>q / attitude · w / rate · h / wheel_momentum</size>\n<size:11>orbit | keplerian_elements | pos, vel, julian_date</size>" as s_state <<blue>>
+
+  rectangle "<b>4. Dynamics & Custom Hook</b>\n<size:11>Auto-rebuild geometry-capturing models</size>\n<size:11>+ residual_dipole -> custom(rng, sat, dyn, state)</size>" as s_dyn <<teal>>
+  rectangle "<b>5. Solver Timing</b>\n<size:11>dt (propagator step) · tf (duration)</size>" as s_time <<slate>>
+}
+
+package "2. Sensor & Runtime Noise Stream" as noise_pkg <<amber_pkg>> {
+  rectangle "<b>_noise_seed(seed, r*S + i)</b>\n<size:11>(seed + (r*S + i) * 0x9E3779B97F4A7C15) mod 2^64</size>\n<size:11>Reserves S unique slots r*S .. r*S + S - 1 per trial</size>\n<size:11>-> collision-free sensor noise across runs & members</size>" as nseed <<amber>>
+}
+
+package "Plant vs. Flight-Software Model" as fsw_pkg <<rose_pkg>> {
+  rectangle "<b>Physical Plant</b>\n<size:11>Drawn geometry, biases,</size>\n<size:11>dipole & dynamics</size>" as plant <<teal>>
+  rectangle "<b>Onboard FSW Model</b>\n<size:11>Nominal design (default),</size>\n<size:11>calibration, or 'as_built'</size>" as fsw <<rose>>
+}
+
+rectangle "<b>Trial r Simulation</b>\n<size:11>Identical inputs on</size>\n<size:11>Python, C++ & Rust</size>" as exec <<blue>>
+
+seed_box -[$PURPLE_BORDER]-> prng
+seed_box -[$AMBER_BORDER]-> nseed
+
+prng -[$INDIGO_BORDER]-> s_adcs
+prng -[$GREEN_BORDER]-> s_geom
+prng -[$BLUE_BORDER]-> s_state
+
+s_state -[$TEAL_BORDER]-> s_dyn
+s_geom -[$TEAL_BORDER]-> s_dyn
+s_adcs -[$TEAL_BORDER]-> s_dyn
+s_dyn -[$SLATE_BORDER]-> s_time
+
+s_time -[$TEAL_BORDER]-> plant
+s_time -[$ROSE_BORDER]-> fsw : <color:$ROSE_FG>model_satellite(s)</color>
+
+plant -[$TEAL_BORDER]-> exec
+fsw -[$ROSE_BORDER]-> exec
+nseed -[$AMBER_BORDER]-> exec : <color:$AMBER_FG>seed = slot r*S</color>
+@enduml

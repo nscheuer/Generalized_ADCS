@@ -1,0 +1,154 @@
+@startuml
+' Constellation simulation architecture: shared fleet context, heterogeneous
+' per-satellite configurations, parallel execution, and SimulationResult output.
+' Source: GenADCS/backends/python/simulate_constellation.py,
+'         GenADCS/backends/shared/constellation.py,
+'         GenADCS/backends/shared/native_constellation.py
+
+left to right direction
+
+!if ($THEME == "dark")
+  !$ENV_PKG_BG = "#0b1f2e"
+  !$ENV_BG = "#102c40"
+  !$ENV_BORDER = "#38bdf8"
+  !$ENV_FG = "#bae6fd"
+
+  !$SAT_PKG_BG = "#111827"
+  !$SAT_PKG_BORDER = "#64748b"
+  !$SAT_PKG_FG = "#cbd5e1"
+
+  !$SAT0_BG = "#143822"
+  !$SAT0_BORDER = "#3fb950"
+  !$SAT0_FG = "#aff5b4"
+
+  !$SAT1_BG = "#2b1947"
+  !$SAT1_BORDER = "#a78bfa"
+  !$SAT1_FG = "#ddd6fe"
+
+  !$SATN_BG = "#3a250b"
+  !$SATN_BORDER = "#f59e0b"
+  !$SATN_FG = "#fde68a"
+
+  !$EXEC_PKG_BG = "#0d2523"
+  !$EXEC_BORDER = "#38b2a3"
+  !$EXEC_FG = "#a3e8df"
+
+  !$VAL_BG = "#182347"
+  !$VAL_BORDER = "#6685ff"
+  !$VAL_FG = "#bccbff"
+
+  !$PROP_BG = "#12322f"
+  !$PROP_BORDER = "#38b2a3"
+  !$PROP_FG = "#a3e8df"
+
+  !$RES_BG = "#1e293b"
+  !$RES_BORDER = "#94a3b8"
+  !$RES_FG = "#cbd5e1"
+!else
+  !$ENV_PKG_BG = "#f0f9ff"
+  !$ENV_BG = "#e0f2fe"
+  !$ENV_BORDER = "#0284c7"
+  !$ENV_FG = "#0c4a6e"
+
+  !$SAT_PKG_BG = "#f8fafc"
+  !$SAT_PKG_BORDER = "#64748b"
+  !$SAT_PKG_FG = "#334155"
+
+  !$SAT0_BG = "#d8f3dc"
+  !$SAT0_BORDER = "#2d9a4a"
+  !$SAT0_FG = "#14532d"
+
+  !$SAT1_BG = "#f3e8ff"
+  !$SAT1_BORDER = "#8b5cf6"
+  !$SAT1_FG = "#4c1d95"
+
+  !$SATN_BG = "#fff1db"
+  !$SATN_BORDER = "#d97706"
+  !$SATN_FG = "#78350f"
+
+  !$EXEC_PKG_BG = "#f2faf8"
+  !$EXEC_BORDER = "#2a9d8f"
+  !$EXEC_FG = "#144d46"
+
+  !$VAL_BG = "#e8eeff"
+  !$VAL_BORDER = "#4c6ef5"
+  !$VAL_FG = "#233876"
+
+  !$PROP_BG = "#e6f4f1"
+  !$PROP_BORDER = "#2a9d8f"
+  !$PROP_FG = "#144d46"
+
+  !$RES_BG = "#f1f5f9"
+  !$RES_BORDER = "#64748b"
+  !$RES_FG = "#334155"
+!endif
+
+hide stereotype
+
+skinparam rectangle {
+  RoundCorner 10
+  BorderThickness 1.4
+  BackgroundColor<<env>> $ENV_BG
+  BorderColor<<env>> $ENV_BORDER
+  FontColor<<env>> $ENV_FG
+  BackgroundColor<<sat0>> $SAT0_BG
+  BorderColor<<sat0>> $SAT0_BORDER
+  FontColor<<sat0>> $SAT0_FG
+  BackgroundColor<<sat1>> $SAT1_BG
+  BorderColor<<sat1>> $SAT1_BORDER
+  FontColor<<sat1>> $SAT1_FG
+  BackgroundColor<<satn>> $SATN_BG
+  BorderColor<<satn>> $SATN_BORDER
+  FontColor<<satn>> $SATN_FG
+  BackgroundColor<<val>> $VAL_BG
+  BorderColor<<val>> $VAL_BORDER
+  FontColor<<val>> $VAL_FG
+  BackgroundColor<<prop>> $PROP_BG
+  BorderColor<<prop>> $PROP_BORDER
+  FontColor<<prop>> $PROP_FG
+  BackgroundColor<<res>> $RES_BG
+  BorderColor<<res>> $RES_BORDER
+  FontColor<<res>> $RES_FG
+}
+
+skinparam package {
+  RoundCorner 10
+  BorderThickness 1.4
+  BackgroundColor<<shared_pkg>> $ENV_PKG_BG
+  BorderColor<<shared_pkg>> $ENV_BORDER
+  FontColor<<shared_pkg>> $ENV_FG
+  BackgroundColor<<sat_pkg>> $SAT_PKG_BG
+  BorderColor<<sat_pkg>> $SAT_PKG_BORDER
+  FontColor<<sat_pkg>> $SAT_PKG_FG
+  BackgroundColor<<exec_pkg>> $EXEC_PKG_BG
+  BorderColor<<exec_pkg>> $EXEC_BORDER
+  FontColor<<exec_pkg>> $EXEC_FG
+}
+
+package "Shared Fleet Context" as shared_pkg <<shared_pkg>> {
+  rectangle "<b>Environment & Epoch</b>\n<size:11>Earth · Ephemeris · MagField · Atmosphere</size>\n<size:11>common UTC epoch_jd across all states</size>" as env <<env>>
+  rectangle "<b>Solver · Grid · Base Seed</b>\n<size:11>Solver (dt, tf) · ResultsFormat(N)</size>\n<size:11>base seed -> derived seed_i per member</size>" as grid <<env>>
+}
+
+package "Per-Satellite Configurations  (1 or S)" as sat_pkg <<sat_pkg>> {
+  rectangle "<b>sat_000</b>\n<size:11>Satellite_0: Geometry, Sensors/Actuators,</size>\n<size:11>ADCS N_0, OBC SM · Dynamics_0 · State_0 · seed_0</size>" as sat0 <<sat0>>
+  rectangle "<b>sat_001</b>\n<size:11>Satellite_1: distinct hardware, ADCS N_1,</size>\n<size:11>controller, OBC SM · Dynamics_1 · State_1 · seed_1</size>" as sat1 <<sat1>>
+  rectangle "<b>sat_{S-1}</b>\n<size:11>Satellite_{S-1}: independent hardware & modes</size>\n<size:11>Dynamics_{S-1} · State_{S-1} · seed_{S-1}</size>" as satn <<satn>>
+}
+
+package "simulate_constellation(...)  (Python · C++ · Rust)" as exec_pkg <<exec_pkg>> {
+  rectangle "<b>Upfront Fleet Validation</b>\n<size:11>broadcast 1-or-S inputs · check epoch_jd</size>\n<size:11>verify hardware, solver & bias layouts</size>" as val <<val>>
+  rectangle "<b>Propagator</b>\n<size:11>coupled or split (RK4 · DOP853 · Keplerian · SGP4)</size>\n<size:11><= min(S, CPU cores) worker threads</size>\n<size:11>all S satellites share the same output grid</size>" as prop <<prop>>
+}
+
+rectangle "<b>SimulationResult</b>\n<size:11>epoch_jd · N · backend</size>\n<size:11>configuration</size>\n<size:11>satellites['sat_000' .. 'sat_{S-1}']</size>" as res <<res>>
+
+env -[$ENV_BORDER]-> val
+grid -[$ENV_BORDER]-> val
+sat0 -[$SAT0_BORDER]-> val
+sat1 -[$SAT1_BORDER]-> val
+satn -[$SATN_BORDER]-> val
+
+val -[$VAL_BORDER]-> prop
+prop -[$PROP_BORDER]-> res
+@enduml
