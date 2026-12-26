@@ -9,11 +9,12 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[4]
 DOCS = ROOT / "docs"
+WALKTHROUGH = DOCS / "source/learning_genadcs/simulation_loop.md"
 CALL = re.compile(r"\b([a-z_]\w*)\(\)")
 
 
-def test_start_here_source_map() -> None:
-    page = (DOCS / "source/start_here.md").read_text(encoding="utf-8")
+def test_simulation_loop_source_map() -> None:
+    page = WALKTHROUGH.read_text(encoding="utf-8")
     paths = re.findall(r"`((?:python|cpp|rust|shared)/[^`\s]+)`", page)
     assert {path.split("/")[0] for path in paths} == {"python", "cpp", "rust", "shared"}
     for path in paths:
@@ -38,9 +39,8 @@ def test_loop_helpers_exist() -> None:
         for node in ast.parse((backend / module).read_text(encoding="utf-8")).body
         if isinstance(node, ast.FunctionDef)
     }
-    page = (DOCS / "source/learning_genadcs/simulation_loop.md").read_text(encoding="utf-8")
+    page = WALKTHROUGH.read_text(encoding="utf-8")
     calls = set(CALL.findall(page))
-    calls.update(CALL.findall((DOCS / "source/start_here.md").read_text(encoding="utf-8")))
     calls.update(re.findall(r"^\| `(\w+)` \|", page, re.MULTILINE))
     for path in (DOCS / "diagrams").glob("simulation_loop*.puml"):
         calls.update(CALL.findall(path.read_text(encoding="utf-8")))
