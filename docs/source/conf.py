@@ -43,7 +43,7 @@ myst_enable_extensions = [
 # Each release tag is built from its own source into /vX.Y.Z/ by
 # docs/build_historical_versions.py; _static/version-switcher.js links them.
 
-autodoc_mock_imports = ["saltro_py", "matplotlib", "mpl_toolkits", "pyvista", "vtk", "rich", "trajectory_planner.build"]
+autodoc_mock_imports = ["saltro_py", "matplotlib", "mpl_toolkits", "rich", "trajectory_planner.build"]
 
 autosummary_generate = False
 autosummary_imported_members = False
