@@ -30,9 +30,6 @@ for array shapes, units, frames and missing samples.
 
 ## Setup and tick order
 
-See the [source map for all three backends](../start_here.md) and the
-[frame conventions and glossary](../CONVENTIONS.md).
-
 The Python helpers for the on-board computer (OBC) and ADCS live in
 `GenADCS/backends/python/propagation/_control_loop.py` and are called by both
 the coupled propagators (`coupled_rk4_propagator.py`,
@@ -87,8 +84,7 @@ sample, estimate and command precede row zero and the first integration step.
    feedforward, and wheel desaturation terms, allocating torque across enabled
    reaction wheels (via pseudo-inverse / null-space projection) and
    magnetorquers. The controller requests are logged before the simulated
-   hardware enforces its own limits. See the
-   {ref}`command conventions <requested-applied-commands>`.
+   hardware enforces its own limits.
 7. **SimulationResult (every `ResultsFormat.N` steps)** — On record ticks,
    the propagator writes the state row and calls
    `record_control_row()`. When integration finishes, `simulate()` packages the

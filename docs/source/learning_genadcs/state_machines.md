@@ -272,6 +272,16 @@ mode processes the first sample.
 :end-before: "# --- Print every mode change"
 ```
 
+```{image} /_static/diagrams/state_machine_example-light.svg
+:class: only-light
+:alt: State-transition diagram for the example OBC state machine showing checkout, detumble, nominal (with nested sun_point and downlink submodes), and safe_mode. Transitions are labeled by trigger type: Timer After(300 s) from checkout to detumble; TC ENTER_NOMINAL (t = 2,400 s) and Condition RateBelow(0.015) & ~InEclipse() from detumble to nominal; Condition in_view & ~InEclipse() and ~in_view | InEclipse() between sun_point and downlink; Condition WheelAbove(0.5) from nominal.* to detumble; and wildcard TC ENTER_SAFE and FDIR AngularRateMonitor(max_rate=0.5) transitions to safe_mode.
+```
+
+```{image} /_static/diagrams/state_machine_example-dark.svg
+:class: only-dark
+:alt: State-transition diagram for the example OBC state machine showing checkout, detumble, nominal (with nested sun_point and downlink submodes), and safe_mode. Transitions are labeled by trigger type: Timer After(300 s) from checkout to detumble; TC ENTER_NOMINAL (t = 2,400 s) and Condition RateBelow(0.015) & ~InEclipse() from detumble to nominal; Condition in_view & ~InEclipse() and ~in_view | InEclipse() between sun_point and downlink; Condition WheelAbove(0.5) from nominal.* to detumble; and wildcard TC ENTER_SAFE and FDIR AngularRateMonitor(max_rate=0.5) transitions to safe_mode.
+```
+
 Over three orbits, the spacecraft leaves checkout after 300 s, detumbles until
 the `ENTER_NOMINAL` command at 2,400 s, then switches between Sun pointing and
 downlink as it passes over the Svalbard ground station:

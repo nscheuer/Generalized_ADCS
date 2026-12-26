@@ -6,30 +6,143 @@
 
 left to right direction
 
-rectangle "<b>Environment</b>\n<size:11>PlanetaryBody · Ephemeris\nJGravity · Atmosphere · MagField</size>" as env #e0f2fe
+' Color palette matched to simple_control_loop-{light,dark}.svg.
+!if ($THEME == "dark")
+  !$ENV_BG = "#102c40"
+  !$ENV_BORDER = "#38bdf8"
+  !$ENV_FG = "#bae6fd"
 
-package "ADCS Tick  (every adcs.N)" as adcs_tick #effaf1 {
-  rectangle "<b>Sensors</b>\n<size:11>sample_sensors()\nnoise, bias, occlusion</size>" as sens #d8f3dc
-  rectangle "<b>Estimator</b>\n<size:11>MEKF / EKF / UKF / SRUKF\npredict + correct</size>" as est #f3e8ff
+  !$ADCS_PKG_BG = "#0c2415"
+  !$SENS_BG = "#143822"
+  !$SENS_BORDER = "#3fb950"
+  !$SENS_FG = "#aff5b4"
+
+  !$EST_BG = "#2b1947"
+  !$EST_BORDER = "#a78bfa"
+  !$EST_FG = "#ddd6fe"
+
+  !$SM_BG = "#182347"
+  !$SM_BORDER = "#6685ff"
+  !$SM_FG = "#bccbff"
+
+  !$CTRL_PKG_BG = "#290c13"
+  !$CTRL_BG = "#3f141e"
+  !$CTRL_BORDER = "#fb7185"
+  !$CTRL_FG = "#fecdd3"
+
+  !$ACT_BG = "#3a250b"
+  !$ACT_BORDER = "#f59e0b"
+  !$ACT_FG = "#fde68a"
+
+  !$PROP_BG = "#12322f"
+  !$PROP_BORDER = "#38b2a3"
+  !$PROP_FG = "#a3e8df"
+
+  !$RES_BG = "#1e293b"
+  !$RES_BORDER = "#94a3b8"
+  !$RES_FG = "#cbd5e1"
+!else
+  !$ENV_BG = "#e0f2fe"
+  !$ENV_BORDER = "#0284c7"
+  !$ENV_FG = "#0c4a6e"
+
+  !$ADCS_PKG_BG = "#effaf1"
+  !$SENS_BG = "#d8f3dc"
+  !$SENS_BORDER = "#2d9a4a"
+  !$SENS_FG = "#14532d"
+
+  !$EST_BG = "#f3e8ff"
+  !$EST_BORDER = "#8b5cf6"
+  !$EST_FG = "#4c1d95"
+
+  !$SM_BG = "#e8eeff"
+  !$SM_BORDER = "#4c6ef5"
+  !$SM_FG = "#233876"
+
+  !$CTRL_PKG_BG = "#fff1f2"
+  !$CTRL_BG = "#ffe4e6"
+  !$CTRL_BORDER = "#e11d48"
+  !$CTRL_FG = "#881337"
+
+  !$ACT_BG = "#fff1db"
+  !$ACT_BORDER = "#d97706"
+  !$ACT_FG = "#78350f"
+
+  !$PROP_BG = "#e6f4f1"
+  !$PROP_BORDER = "#2a9d8f"
+  !$PROP_FG = "#144d46"
+
+  !$RES_BG = "#f1f5f9"
+  !$RES_BORDER = "#64748b"
+  !$RES_FG = "#334155"
+!endif
+
+hide stereotype
+
+skinparam rectangle {
+  RoundCorner 10
+  BorderThickness 1.4
+  BackgroundColor<<env>> $ENV_BG
+  BorderColor<<env>> $ENV_BORDER
+  FontColor<<env>> $ENV_FG
+  BackgroundColor<<sens>> $SENS_BG
+  BorderColor<<sens>> $SENS_BORDER
+  FontColor<<sens>> $SENS_FG
+  BackgroundColor<<est>> $EST_BG
+  BorderColor<<est>> $EST_BORDER
+  FontColor<<est>> $EST_FG
+  BackgroundColor<<sm>> $SM_BG
+  BorderColor<<sm>> $SM_BORDER
+  FontColor<<sm>> $SM_FG
+  BackgroundColor<<ctrl>> $CTRL_BG
+  BorderColor<<ctrl>> $CTRL_BORDER
+  FontColor<<ctrl>> $CTRL_FG
+  BackgroundColor<<act>> $ACT_BG
+  BorderColor<<act>> $ACT_BORDER
+  FontColor<<act>> $ACT_FG
+  BackgroundColor<<prop>> $PROP_BG
+  BorderColor<<prop>> $PROP_BORDER
+  FontColor<<prop>> $PROP_FG
+  BackgroundColor<<res>> $RES_BG
+  BorderColor<<res>> $RES_BORDER
+  FontColor<<res>> $RES_FG
 }
 
-rectangle "<b>State Machines</b>\n<size:11>OBC (FDIR, triggers, timeline)\n-> ADCS (mode, goal, hw masks)</size>" as sm #e8eeff
-
-package "Control & Actuation" as sub_pkg #fff1f2 {
-  rectangle "<b>Controller</b>\n<size:11>Feedforward + Feedback\n+ Allocator + Desaturation</size>" as ctrl #ffe4e6
-  rectangle "<b>Actuators</b>\n<size:11>ReactionWheel · Magnetorquer\nThruster (held between ticks)</size>" as act #fff1db
+skinparam package {
+  RoundCorner 10
+  BorderThickness 1.4
+  BackgroundColor<<adcs_tick>> $ADCS_PKG_BG
+  BorderColor<<adcs_tick>> $SENS_BORDER
+  FontColor<<adcs_tick>> $SENS_FG
+  BackgroundColor<<ctrl_act>> $CTRL_PKG_BG
+  BorderColor<<ctrl_act>> $CTRL_BORDER
+  FontColor<<ctrl_act>> $CTRL_FG
 }
 
-rectangle "<b>Propagators & Dynamics</b>\n<size:11>DynamicsConfig forces &amp; torques\nCoupled RK4/DOP853 or Split</size>" as prop #e6f4f1
+rectangle "<b>Environment</b>\n<size:11>PlanetaryBody · Ephemeris</size>\n<size:11>JGravity · Atmosphere · MagField</size>" as env <<env>>
 
-rectangle "<b>SimulationResult</b>\n<size:11>record_control_row() every N_save</size>" as res #f1f5f9
+package "ADCS Tick  (every adcs.N)" as adcs_tick <<adcs_tick>> {
+  rectangle "<b>Sensors</b>\n<size:11>sample_sensors()</size>\n<size:11>noise, bias, occlusion</size>" as sens <<sens>>
+  rectangle "<b>Estimator</b>\n<size:11>MEKF / EKF / UKF / SRUKF</size>\n<size:11>predict + correct</size>" as est <<est>>
+}
 
-env --> sm
-sm --> sens : masks and mode
-sens --> est
-est --> ctrl
-ctrl --> act
-act --> prop
-prop --> env : next state y(t + dt)
-prop --> res : every N_save
+rectangle "<b>State Machines</b>\n<size:11>OBC (FDIR, triggers, timeline)</size>\n<size:11>-> ADCS (mode, goal, hw masks)</size>" as sm <<sm>>
+
+package "Control & Actuation" as sub_pkg <<ctrl_act>> {
+  rectangle "<b>Controller</b>\n<size:11>Feedforward + Feedback</size>\n<size:11>+ Allocator + Desaturation</size>" as ctrl <<ctrl>>
+  rectangle "<b>Actuators</b>\n<size:11>ReactionWheel · Magnetorquer</size>\n<size:11>Thruster (held between ticks)</size>" as act <<act>>
+}
+
+rectangle "<b>Propagators & Dynamics</b>\n<size:11>DynamicsConfig forces &amp; torques</size>\n<size:11>Coupled RK4/DOP853 or Split</size>" as prop <<prop>>
+
+rectangle "<b>SimulationResult</b>\n<size:11>record_control_row() every N_save</size>" as res <<res>>
+
+env -[$ENV_BORDER]-> sm
+sm -[$SM_BORDER]-> sens : <color:$SM_FG>masks and mode</color>
+sens -[$SENS_BORDER]-> est
+est -[$EST_BORDER]-> ctrl
+ctrl -[$CTRL_BORDER]-> act
+act -[$ACT_BORDER]-> prop
+prop -[$PROP_BORDER]-> env : <color:$PROP_FG>next state y(t + dt)</color>
+prop -[$RES_BORDER]-> res : <color:$RES_FG>every N_save</color>
 @enduml

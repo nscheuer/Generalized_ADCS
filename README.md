@@ -30,7 +30,7 @@
 
 ## Start here
 
-[Follow a simulation through the code](docs/source/start_here.md) · [Frames, units and glossary](docs/source/CONVENTIONS.md) · [Add a pointing goal](docs/source/contributing/adding_a_goal.md) · [Migrating from 0.2.x](https://nscheuer.github.io/Generalized_ADCS/release_notes/migrating_from_0_2.html)
+[Add a pointing goal](docs/source/contributing/adding_a_goal.md) · [Migrating from 0.2.x](https://nscheuer.github.io/Generalized_ADCS/release_notes/migrating_from_0_2.html)
 
 <table>
   <tr>

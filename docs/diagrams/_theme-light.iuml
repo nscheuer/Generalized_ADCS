@@ -1,6 +1,7 @@
 ' Light theme, matching the Furo light palette in docs/source/conf.py.
 ' render.py inserts this file after @startuml; diagram sources hold no colors.
 !pragma layout smetana
+!$THEME = "light"
 skinparam backgroundColor transparent
 skinparam shadowing false
 skinparam roundCorner 8

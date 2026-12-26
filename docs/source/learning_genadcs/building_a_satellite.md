@@ -61,8 +61,6 @@ estimated final rate: 0.0085 rad/s
 - **Units are SI**: meters, kilograms, seconds, radians, tesla, A·m². The
   exception is `CoordinateGoal`, which takes latitude and longitude in degrees
   and altitude in kilometers.
-- **`ADCSSubsystem.N`** sets how often the ADCS runs: sensors, estimator and
-  controller run every `N` integrator steps. See {doc}`simulation_loop`.
 - **Sensor arguments** are, in order: position, orientation (quaternion),
   misalignment (quaternion), saturation value, noise covariance (3×3) and bias.
 - **Imports.** The model classes come from `from GenADCS import ...`. Sensors,
