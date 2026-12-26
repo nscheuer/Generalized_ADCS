@@ -143,3 +143,15 @@ attitude and rate (`estimate_q`, `estimate_w`). Without one, it uses the true
 state (`y[0:4]`, `y[4:7]`). This is how sensor noise and estimator error reach
 pointing performance.
 :::
+
+## Source map
+
+Paths below start at `GenADCS/backends/`. Follow one column for a coupled
+Runge–Kutta (RK4) run. Each backend calls `shared/validation.py` during
+setup and returns the common result type in
+`shared/simulationresult/simulationresult.py`.
+
+| Task | Python | C++ | Rust |
+|---|---|---|---|
+| Prepare inputs and return results | `python/simulate.py` | `cpp/simulate.py` | `rust/simulate.py` |
+| Advance the state | `python/propagation/coupled_propagators/coupled_rk4_propagator.py` | `cpp/propagation/coupled_propagators/integrate.cpp` | `rust/propagation/coupled_propagators/integrate.rs` |
