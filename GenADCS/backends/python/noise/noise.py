@@ -61,6 +61,15 @@ def _broadcast_vector(value: ArrayLike, size: int, name: str) -> np.ndarray:
     return np.ascontiguousarray(vector)
 
 
+def _readonly_view(matrix: np.ndarray | None) -> np.ndarray | None:
+    if matrix is None:
+        return None
+    # A deep copy of a NumPy array can be writable again. Freeze the owner
+    # before exposing a view, including on copied noise models.
+    matrix.setflags(write=False)
+    return matrix.view()
+
+
 class Noise:
     r"""Gaussian covariance noise; ``cholesky_factor`` enters compiled kernels.
 
@@ -78,13 +87,13 @@ class Noise:
     ) -> None:
         r"""Initialize covariance noise model.
 
-        :param covariance: Square positive-definite covariance matrix, or ``None`` for an unconfigured base model.
+        :param covariance: Finite symmetric positive-definite covariance matrix, or ``None`` for an unconfigured base model.
         :type covariance: ArrayLike | None
         :param mean: Constant noise offset, a scalar or one value per axis; ``None`` for zero mean.
         :type mean: ArrayLike | None
         :param bounds: ``(lower, upper)`` limits on the noise sample, each a scalar or one value per axis (``±inf`` allowed); ``None`` for no clipping.
         :type bounds: tuple[ArrayLike, ArrayLike] | None
-        :raises ValueError: If ``covariance`` is not a square 2D matrix, or ``mean``/``bounds`` are invalid.
+        :raises ValueError: If the covariance, mean or bounds are invalid.
 
         """
         self.mean = None
@@ -92,15 +101,29 @@ class Noise:
         if covariance is None:
             if mean is not None or bounds is not None:
                 raise ValueError("mean and bounds require a covariance")
-            self.covariance = None
-            self.cholesky_factor = None
+            self._covariance: np.ndarray | None = None
+            self._cholesky_factor: np.ndarray | None = None
             return
-        covariance = np.asarray(covariance, dtype=np.float64)
-        if covariance.ndim != 2 or covariance.shape[0] != covariance.shape[1]:
-            raise ValueError("covariance must be a square matrix")
-        self.cholesky_factor = np.linalg.cholesky(covariance)
-        self.covariance = covariance
-        size = covariance.shape[0]
+        matrix = np.array(covariance, dtype=np.float64, copy=True)
+        if (
+            matrix.ndim != 2
+            or matrix.shape[0] == 0
+            or matrix.shape[0] != matrix.shape[1]
+            or not np.isfinite(matrix).all()
+        ):
+            raise ValueError("covariance must be a finite non-empty square matrix")
+        if np.any(matrix.diagonal() <= 0):
+            raise np.linalg.LinAlgError("covariance must be positive definite")
+        # Check each pair in correlation units. A noisy third axis must
+        # not mask a mismatch between two much quieter axes.
+        sigma = np.sqrt(matrix.diagonal())
+        with np.errstate(over="ignore"):
+            if np.any(np.abs(matrix - matrix.T) > 1e-12 * np.outer(sigma, sigma)):
+                raise ValueError("covariance must be symmetric")
+        factor = np.linalg.cholesky(matrix)
+        self._covariance = matrix
+        self._cholesky_factor = factor
+        size = matrix.shape[0]
         if mean is not None:
             mean = _broadcast_vector(mean, size, "mean")
             if not np.all(np.isfinite(mean)):
@@ -116,6 +139,16 @@ class Noise:
             if np.any(lower > upper):
                 raise ValueError("each lower bound must be <= the upper bound")
             self.bounds = (lower, upper)
+
+    @property
+    def covariance(self) -> np.ndarray | None:
+        """Read-only covariance. Replace the noise object to change the distribution."""
+        return _readonly_view(self._covariance)
+
+    @property
+    def cholesky_factor(self) -> np.ndarray | None:
+        """Read-only lower triangle used for sampling."""
+        return _readonly_view(self._cholesky_factor)
 
     @property
     def seed(self) -> int:
@@ -156,7 +189,7 @@ class Noise:
         :raises ValueError: If ``value`` length does not match covariance dimension.
 
         """
-        factor = getattr(self, "cholesky_factor", None)
+        factor = getattr(self, "_cholesky_factor", None)
         if factor is None:
             raise NotImplementedError(
                 f"{type(self).__name__}.apply() has no Gaussian covariance. "

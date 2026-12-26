@@ -331,12 +331,23 @@ def test_standalone_noise_replacement(backend: str) -> None:
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_replaced_noise_drives_plant_recording_and_replay(backend: str, tmp_path: Path) -> None:
+@pytest.mark.parametrize("reuse_covariance", [False, True], ids=["replace", "reuse"])
+def test_noise_drives_plant_recording_and_replay(
+    backend: str, reuse_covariance: bool, tmp_path: Path
+) -> None:
     torque = ConstantTorqueModel(np.zeros(3), GaussianWhiteNoise(1e-5))
     leak = BodyFixedForceModel(np.zeros(3))
     dynamics = DynamicsConfig(forces=[leak], torques=[torque])
-    torque.noise = GaussianWhiteNoise(4e-5)
-    leak.noise = GaussianWhiteNoise(2e-5)
+    if reuse_covariance:
+        # One scratch array configures two loads, then gets reused again.
+        covariance = np.eye(3) * (2e-5) ** 2
+        leak.noise = Noise(covariance)
+        covariance *= 4
+        torque.noise = Noise(covariance)
+        covariance *= 4
+    else:
+        torque.noise = GaussianWhiteNoise(4e-5)
+        leak.noise = GaussianWhiteNoise(2e-5)
     dt, inertia, seed = 0.5, 0.2, 7
     result = simulate(
         Satellite(SatelliteGeometry(10.0, inertia * np.eye(3), []), ADCSSubsystem(sensors=[], N=1)),

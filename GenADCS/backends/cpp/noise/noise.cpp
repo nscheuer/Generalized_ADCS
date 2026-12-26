@@ -26,9 +26,20 @@ Noise::Noise(std::optional<Eigen::MatrixXd> c,
     return;
   }
   const auto &m = *covariance;
-  if (m.rows() != m.cols() || !m.allFinite() || !m.isApprox(m.transpose())) {
-    throw std::invalid_argument(
-        "covariance must be a finite symmetric square matrix");
+  if (m.rows() == 0 || m.rows() != m.cols() || !m.allFinite()) {
+    throw std::invalid_argument("covariance must be a finite non-empty square matrix");
+  }
+  if ((m.diagonal().array() <= 0.0).any()) {
+    throw std::invalid_argument("covariance must be positive definite");
+  }
+  // Check symmetry in correlation units, independent of other axes.
+  const Eigen::VectorXd sigma = m.diagonal().cwiseSqrt();
+  for (Eigen::Index i = 0; i < m.rows(); ++i) {
+    for (Eigen::Index j = 0; j < i; ++j) {
+      if (std::abs(m(i, j) - m(j, i)) > 1e-12 * (sigma[i] * sigma[j])) {
+        throw std::invalid_argument("covariance must be symmetric");
+      }
+    }
   }
   Eigen::LLT<Eigen::MatrixXd> factor(m);
   if (factor.info() != Eigen::Success) {

@@ -33,6 +33,15 @@ noise = Noise(1e-6 * np.eye(3), mean=[1e-3, 0.0, 0.0], bounds=(-5e-3, 5e-3))
 y = noise.apply(np.zeros(3), 0.1)
 ```
 
+`Noise` copies its covariance at construction. You can reuse the input array.
+The `covariance` and `cholesky_factor` properties are read-only. To change the
+distribution, assign a new model, for example `torque.noise = Noise(new_covariance)`.
+
+The matrix must be finite, symmetric and positive definite. Each pair of
+off-diagonal entries must agree to within $10^{-12}$ times the product of the
+two standard deviations. This keeps the test independent of the units and
+variance of other axes.
+
 For repeatable standalone draws, see the [seeding examples](index.md).
 
 ## API Reference

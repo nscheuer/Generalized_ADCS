@@ -21,6 +21,17 @@ fn covariance_values(py: Python<'_>, x: &Bound<'_, PyAny>) -> PyResult<Vec<Vec<f
         .extract()
 }
 
+fn readonly_matrix(py: Python<'_>, value: &Option<Vec<Vec<f64>>>) -> PyResult<Py<PyAny>> {
+    let Some(matrix) = value else {
+        return Ok(py.None());
+    };
+    let array = py
+        .import("numpy")?
+        .call_method1("asarray", (matrix.clone(),))?;
+    array.call_method1("setflags", (false,))?;
+    Ok(array.into())
+}
+
 /// Gaussian noise with a covariance, an optional mean and optional bounds on the sample. apply
 /// returns value + clip(mean + L z, lower, upper), where L is the Cholesky factor of the covariance
 /// and z a standard normal vector.
@@ -115,23 +126,11 @@ impl Noise {
     }
     #[getter]
     fn covariance(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        match &self.inner.covariance {
-            Some(c) => Ok(py
-                .import("numpy")?
-                .call_method1("asarray", (c.clone(),))?
-                .into()),
-            None => Ok(py.None()),
-        }
+        readonly_matrix(py, &self.inner.covariance)
     }
     #[getter]
     fn cholesky_factor(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        match &self.inner.cholesky_factor {
-            Some(c) => Ok(py
-                .import("numpy")?
-                .call_method1("asarray", (c.clone(),))?
-                .into()),
-            None => Ok(py.None()),
-        }
+        readonly_matrix(py, &self.inner.cholesky_factor)
     }
     /// Return value plus one noise sample. value is a vector whose length matches the covariance.
     /// rng is an optional NumPy generator for the standard normal draw; None uses the seeded
