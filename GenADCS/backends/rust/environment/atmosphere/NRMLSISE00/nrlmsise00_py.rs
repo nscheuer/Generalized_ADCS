@@ -44,7 +44,7 @@ fn nrlmsise00_density_geodetic(
 #[pyo3(signature = (position_inertial_m, epoch_jd, f107=150.0, f107a=150.0, ap=4.0, effective_density=true, ap_array=None))]
 fn nrlmsise00_density(
     py: Python<'_>,
-    position_inertial_m: &PyAny,
+    position_inertial_m: &Bound<'_, PyAny>,
     epoch_jd: f64,
     f107: f64,
     f107a: f64,
@@ -191,7 +191,7 @@ impl NRLMSISE00 {
     fn density(
         slf: PyRef<'_, Self>,
         py: Python<'_>,
-        position_inertial_m: &PyAny,
+        position_inertial_m: &Bound<'_, PyAny>,
         epoch_jd: f64,
         f107: Option<f64>,
         f107a: Option<f64>,
@@ -208,7 +208,7 @@ impl NRLMSISE00 {
                 f107a.or(optional_index(own[1])),
                 ap.or(optional_index(own[2])),
             );
-            let model: PyObject = slf.into_py(py);
+            let model: Py<PyAny> = slf.into_py_any(py)?;
             py.import("GenADCS.backends.shared.space_weather")?
                 .getattr("warn_space_weather_use")?
                 .call1((model, epoch_jd, epoch_jd, pins))?;
@@ -263,10 +263,10 @@ impl NRLMSISE00 {
     #[pyo3(signature = (position_inertial_m, epoch_jd, angular_velocity_inertial_rad_s=None))]
     fn velocity(
         py: Python<'_>,
-        position_inertial_m: &PyAny,
+        position_inertial_m: &Bound<'_, PyAny>,
         epoch_jd: f64,
         angular_velocity_inertial_rad_s: Option<[f64; 3]>,
-    ) -> PyResult<PyObject> {
+    ) -> PyResult<Py<PyAny>> {
         co_rotating_atmosphere_velocity(
             py,
             position_inertial_m,

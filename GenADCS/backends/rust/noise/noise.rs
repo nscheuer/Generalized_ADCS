@@ -59,8 +59,8 @@ impl Noise {
         for i in 0..n {
             for j in 0..=i {
                 let mut x = cov[i][j];
-                for k in 0..j {
-                    x -= l[i][k] * l[j][k];
+                for (&lik, &ljk) in l[i].iter().zip(&l[j]).take(j) {
+                    x -= lik * ljk;
                 }
                 if i == j {
                     if x <= 0. {

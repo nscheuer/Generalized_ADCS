@@ -13,15 +13,15 @@ default = []
 python-extension = ["pyo3/extension-module"]
 
 [dependencies]
-pyo3 = { version = "0.20" }
-numpy = { version = "0.20", features = ["nalgebra"] }
+pyo3 = { version = "0.30" }
+numpy = { version = "0.30", features = ["nalgebra"] }
 math_native = { package = "genadcs-rust-math", path = "../../helpers/math" }
-nalgebra = "0.32"
+nalgebra = "0.35"
 frames_native = { package = "genadcs-rust-frames", path = "../../helpers/math/frames" }
 
 
 [dev-dependencies]
-pyo3 = { version = "0.20", features = ["auto-initialize"] }
+pyo3 = { version = "0.30", features = ["auto-initialize"] }
 
 [lints]
 workspace = true

@@ -23,7 +23,7 @@ pub fn standard_normals(
     tick: u64,
     sensor: u32,
     count: usize,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let values = native::standard_normals(seed, tick, sensor, count);
     let numpy = py.import("numpy")?;
     Ok(numpy.call_method1("asarray", (values,))?.into())
@@ -32,7 +32,7 @@ pub fn standard_normals(
 /// Return the seed as an unsigned 64-bit integer. Raises ValueError for a bool and for any value
 /// that is not an integer in [0, 2^64).
 #[pyfunction]
-pub fn validate_seed(seed: &PyAny) -> PyResult<u64> {
+pub fn validate_seed(seed: &Bound<'_, PyAny>) -> PyResult<u64> {
     let invalid = || PyValueError::new_err("seed must be an integer in [0, 2**64)");
     if seed.is_instance_of::<PyBool>() {
         return Err(invalid());

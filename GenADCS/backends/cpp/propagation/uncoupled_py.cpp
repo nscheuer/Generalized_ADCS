@@ -32,25 +32,56 @@
 #include "../helpers/math/time/time_grid.hpp"
 #include "attitude_propagators/simulation_sampling.hpp"
 #include "control_loop.hpp"
-#include "coupled_propagators/runtime_python.hpp"
+#include "coupled_propagators/runtime_python_py.hpp"
 #include "orbital_propagators/tle.hpp"
 #include "uncoupled.hpp"
 
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <iostream>
+#include <optional>
 #include <pybind11/eigen.h>
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
-#include <cmath>
-#include <algorithm>
-#include <chrono>
-#include <iostream>
-#include <optional>
 #include <stdexcept>
 
 namespace py = pybind11;
 
 namespace {
 namespace hardware = omni::hardware;
+
+// Emit the first-skipped-measurement warning recorded natively during the
+// loop, once Python is back in control.
+void warn_first_skip(const omni::propagation::Runtime &runtime) {
+  if (runtime.first_skip)
+    py::module_::import("GenADCS.backends.shared.skipped_updates")
+        .attr("warn_first_skip")(runtime.first_skip->first, runtime.first_skip->second);
+}
+
+// Run the loop with the GIL released, then warn. Warn before rethrowing too,
+// so a run that fails or is interrupted still reports its first skip; ignore
+// errors from the warning itself (e.g. -W error) so the real failure escapes.
+void warn_first_skip_best_effort(const omni::propagation::Runtime &runtime) {
+  try {
+    warn_first_skip(runtime);
+  } catch (const py::error_already_set &) {
+    // Discard the warning failure (e.g. UserWarning turned into an exception).
+  } catch (...) {
+  }
+}
+
+template <typename Run> auto run_warned(const omni::propagation::Runtime &runtime, Run &&run) {
+  try {
+    auto result = run();
+    warn_first_skip(runtime);
+    return result;
+  } catch (...) {
+    warn_first_skip_best_effort(runtime);
+    throw;
+  }
+}
 hardware::Sensor as_sensor(py::handle value) {
   namespace sensors = hardware::sensors;
   // Check the derived sensor before its base to preserve its concrete type.
@@ -79,13 +110,11 @@ hardware::Sensor as_sensor(py::handle value) {
                             value.cast<const sensors::CoarseSunSensor &>());
   }
   if (py::isinstance<sensors::GNSS>(value)) {
-    return hardware::Sensor(std::in_place_type<sensors::GNSS>,
-                            value.cast<const sensors::GNSS &>());
+    return hardware::Sensor(std::in_place_type<sensors::GNSS>, value.cast<const sensors::GNSS &>());
   }
   if (py::isinstance<sensors::AutonomousStarTracker>(value)) {
-    return hardware::Sensor(
-        std::in_place_type<sensors::AutonomousStarTracker>,
-        value.cast<const sensors::AutonomousStarTracker &>());
+    return hardware::Sensor(std::in_place_type<sensors::AutonomousStarTracker>,
+                            value.cast<const sensors::AutonomousStarTracker &>());
   }
   throw py::type_error("sensors must contain native C++ sensor objects");
 }
@@ -170,8 +199,7 @@ std::shared_ptr<hardware::goals::Goal> extract_goal(const py::handle &goal) {
 // dynamics built one (MTQs or a residual dipole), else a new one of the same
 // kind. Null when no such goal is compiled.
 std::shared_ptr<const omni::environment::MagneticFieldModel>
-goal_field_model(const std::vector<int> &goal_kinds,
-                 const omni::propagation::Runtime &runtime) {
+goal_field_model(const std::vector<int> &goal_kinds, const omni::propagation::Runtime &runtime) {
   bool needed = false;
   for (int k : goal_kinds) {
     if (k >= hardware::GOAL_BFIELD && k <= hardware::GOAL_PERP_BFIELD) {
@@ -196,8 +224,7 @@ goal_field_model(const std::vector<int> &goal_kinds,
     return std::make_shared<omni::environment::IGRF14>();
   }
   if (runtime.magnetic_kind == hardware::MAGNETIC_CHAOS8) {
-    return std::make_shared<omni::environment::CHAOS8>(
-        runtime.magnetic_include_static);
+    return std::make_shared<omni::environment::CHAOS8>(runtime.magnetic_include_static);
   }
   if (runtime.magnetic_kind == hardware::MAGNETIC_WMM) {
     return std::make_shared<omni::environment::WMM>();
@@ -206,8 +233,7 @@ goal_field_model(const std::vector<int> &goal_kinds,
                         "environment.magnetic_field (IGRF14, CHAOS8 or WMM)");
 }
 
-std::shared_ptr<hardware::controllers::Controller>
-extract_controller(const py::handle &input) {
+std::shared_ptr<hardware::controllers::Controller> extract_controller(const py::handle &input) {
   namespace c = hardware::controllers;
   if (input.is_none())
     return std::make_shared<c::NoController>();
@@ -238,8 +264,7 @@ extract_controller(const py::handle &input) {
       max_dip = obj.attr("max_dipole").cast<double>();
     }
     return std::make_shared<c::MagSpin>(
-        obj.attr("axis").cast<Eigen::Vector3d>(),
-        obj.attr("target_momentum").cast<double>(),
+        obj.attr("axis").cast<Eigen::Vector3d>(), obj.attr("target_momentum").cast<double>(),
         obj.attr("tol_ss").cast<double>(), obj.attr("tol_p").cast<double>(),
         obj.attr("k").cast<double>(), max_dip);
   }
@@ -282,17 +307,16 @@ extract_controller(const py::handle &input) {
       const double mtq_gain = obj.attr("mtq_gain").cast<double>();
       const auto target = obj.attr("target_momentum");
       if (py::isinstance<py::tuple>(target)) {
-        desat = std::make_shared<c::HoganSchaubManagement>(
-            gain, target.cast<Eigen::VectorXd>(), mtq_gain);
+        desat = std::make_shared<c::HoganSchaubManagement>(gain, target.cast<Eigen::VectorXd>(),
+                                                           mtq_gain);
       } else {
-        desat = std::make_shared<c::HoganSchaubManagement>(
-            gain, target.cast<double>(), mtq_gain);
+        desat = std::make_shared<c::HoganSchaubManagement>(gain, target.cast<double>(), mtq_gain);
       }
     } else {
       throw py::type_error("unsupported Desaturation: " + desat_name);
     }
-    return std::make_shared<c::AttitudeController>(
-        std::move(fb), std::move(ff), std::move(alloc), std::move(desat));
+    return std::make_shared<c::AttitudeController>(std::move(fb), std::move(ff), std::move(alloc),
+                                                   std::move(desat));
   }
   throw py::type_error("unsupported Controller: " + tname);
 }
@@ -307,16 +331,14 @@ hardware::DeviceMaskSpec extract_device_mask(const py::handle &obj) {
   return spec;
 }
 
-std::vector<hardware::ADCSTimelineEntry>
-extract_adcs_timeline(const py::handle &obj) {
+std::vector<hardware::ADCSTimelineEntry> extract_adcs_timeline(const py::handle &obj) {
   std::vector<hardware::ADCSTimelineEntry> out;
   if (obj.is_none())
     return out;
   for (py::handle item : obj) {
     py::tuple tup = item.cast<py::tuple>();
     if (tup.size() != 2) {
-      throw py::value_error(
-          "ADCS timeline entries must be (time, mode_or_goal)");
+      throw py::value_error("ADCS timeline entries must be (time, mode_or_goal)");
     }
     const double t = tup[0].cast<double>();
     if (py::isinstance<py::str>(tup[1])) {
@@ -328,8 +350,7 @@ extract_adcs_timeline(const py::handle &obj) {
   return out;
 }
 
-std::vector<hardware::obc::TimelineEntry>
-extract_obc_timeline(const py::handle &obj) {
+std::vector<hardware::obc::TimelineEntry> extract_obc_timeline(const py::handle &obj) {
   std::vector<hardware::obc::TimelineEntry> out;
   if (obj.is_none())
     return out;
@@ -349,8 +370,7 @@ extract_obc_timeline(const py::handle &obj) {
 // `masks` is the shared GenADCS.backends.shared.device_masks.DeviceMaskResolver:
 // it resolves every kind of device key and returns the mask keyed by one
 // canonical name per device, which the native state machines match exactly.
-hardware::obc::Mode extract_obc_mode(const py::handle &obj,
-                                     const py::object &masks) {
+hardware::obc::Mode extract_obc_mode(const py::handle &obj, const py::object &masks) {
   const std::string name = obj.attr("name").cast<std::string>();
   std::vector<hardware::obc::Mode> submodes;
   for (py::handle sub : obj.attr("submodes")) {
@@ -375,27 +395,24 @@ hardware::obc::Mode extract_obc_mode(const py::handle &obj,
         bindings.adcs = val.cast<std::string>();
       } else if (py::isinstance<py::tuple>(val)) {
         py::tuple tup = val.cast<py::tuple>();
-        bindings.adcs = std::make_pair(tup[0].cast<std::string>(),
-                                       extract_goal(tup[1]));
+        bindings.adcs = std::make_pair(tup[0].cast<std::string>(), extract_goal(tup[1]));
       } else {
         bindings.adcs = extract_goal(val);
       }
     }
     if (d.contains("sensors") && !d["sensors"].is_none())
-      bindings.sensors =
-          extract_device_mask(masks.attr("sensors")(d["sensors"]));
+      bindings.sensors = extract_device_mask(masks.attr("sensors")(d["sensors"]));
     if (d.contains("actuators") && !d["actuators"].is_none())
-      bindings.actuators =
-          extract_device_mask(masks.attr("actuators")(d["actuators"]));
+      bindings.actuators = extract_device_mask(masks.attr("actuators")(d["actuators"]));
   }
-  return hardware::obc::Mode(name, std::move(submodes), initial_submode,
-                             duration, auto_target, std::move(bindings));
+  return hardware::obc::Mode(name, std::move(submodes), initial_submode, duration, auto_target,
+                             std::move(bindings));
 }
 
 /// Hardware a model satellite describes, read from its prepared runtime and
 /// its ADCS; empty when no model satellite is given.
-std::optional<omni::propagation::ModelSatellite>
-model_from_python(const py::object &model_runtime, const py::object &model_adcs) {
+std::optional<omni::propagation::ModelSatellite> model_from_python(const py::object &model_runtime,
+                                                                   const py::object &model_adcs) {
   if (model_runtime.is_none() != model_adcs.is_none())
     throw py::value_error("model_runtime and model_adcs must be given together");
   if (model_runtime.is_none())
@@ -405,8 +422,7 @@ model_from_python(const py::object &model_runtime, const py::object &model_adcs)
     model.sensors.push_back(as_sensor(sensor));
   model.inertia = model_runtime.attr("inertia").cast<Eigen::Matrix3d>();
   model.wheel_axes = model_runtime.attr("wheel_axes").cast<Eigen::MatrixXd>();
-  model.wheel_inertias =
-      model_runtime.attr("wheel_inertias").cast<Eigen::VectorXd>();
+  model.wheel_inertias = model_runtime.attr("wheel_inertias").cast<Eigen::VectorXd>();
   model.wheel_max_momentum = model_runtime.attr("wheel_max_momentum").cast<Eigen::VectorXd>();
   std::vector<double> max_torque;
   for (py::handle rw : model_adcs.attr("reaction_wheels"))
@@ -414,8 +430,7 @@ model_from_python(const py::object &model_runtime, const py::object &model_adcs)
   model.wheel_max_torque = Eigen::Map<const Eigen::VectorXd>(
       max_torque.data(), static_cast<Eigen::Index>(max_torque.size()));
   model.mtq_axes = model_runtime.attr("mtq_axes").cast<Eigen::MatrixXd>();
-  model.mtq_max_dipole =
-      model_runtime.attr("mtq_max_dipole").cast<Eigen::VectorXd>();
+  model.mtq_max_dipole = model_runtime.attr("mtq_max_dipole").cast<Eigen::VectorXd>();
   model.normals = model_runtime.attr("normals").cast<Eigen::MatrixXd>();
   model.arms = model_runtime.attr("arms").cast<Eigen::MatrixXd>();
   model.areas = model_runtime.attr("areas").cast<Eigen::VectorXd>();
@@ -432,21 +447,17 @@ model_from_python(const py::object &model_runtime, const py::object &model_adcs)
 
 /// The model satellite of each estimator, from ``(estimator, model runtime,
 /// model ADCS)`` triples; an estimator that is not listed assumes the plant.
-omni::propagation::EstimatorModels
-estimator_models_from_python(const py::object &entries) {
+omni::propagation::EstimatorModels estimator_models_from_python(const py::object &entries) {
   omni::propagation::EstimatorModels models;
   if (entries.is_none())
     return models;
   for (py::handle item : entries) {
     const py::tuple entry(py::reinterpret_borrow<py::object>(item));
     if (entry.size() != 3)
-      throw py::value_error(
-          "estimator_models entries are (estimator, model runtime, model adcs)");
-    const auto *estimator =
-        entry[0].cast<const hardware::estimator::AttitudeEstimator *>();
-    auto model = model_from_python(
-        py::reinterpret_borrow<py::object>(entry[1]),
-        py::reinterpret_borrow<py::object>(entry[2]));
+      throw py::value_error("estimator_models entries are (estimator, model runtime, model adcs)");
+    const auto *estimator = entry[0].cast<const hardware::estimator::AttitudeEstimator *>();
+    auto model = model_from_python(py::reinterpret_borrow<py::object>(entry[1]),
+                                   py::reinterpret_borrow<py::object>(entry[2]));
     if (model)
       models[estimator] = std::move(*model);
   }
@@ -454,9 +465,10 @@ estimator_models_from_python(const py::object &entries) {
 }
 
 void attach_command_session(hardware::obc::OBCRuntime &runtime, std::size_t member) {
-  const py::object session = py::module_::import("GenADCS.backends.shared.session")
-                                 .attr("_claim_session")(member);
-  if (session.is_none()) return;
+  const py::object session =
+      py::module_::import("GenADCS.backends.shared.session").attr("_claim_session")(member);
+  if (session.is_none())
+    return;
 
   // The owning control context outlives the scoped GIL release in each
   // binding. Only a requested pause or a live command needs to acquire it.
@@ -464,8 +476,7 @@ void attach_command_session(hardware::obc::OBCRuntime &runtime, std::size_t memb
   hooks.pause = [session](double time, const Eigen::VectorXd &y, int mode) {
     py::gil_scoped_acquire acquire;
     const std::vector<double> state(y.data(), y.data() + y.size());
-    return session.attr("_pause")(time, state, mode)
-        .cast<hardware::obc::CommandSession::Update>();
+    return session.attr("_pause")(time, state, mode).cast<hardware::obc::CommandSession::Update>();
   };
   hooks.handled = [session](int sequence, double time, bool matched) {
     py::gil_scoped_acquire acquire;
@@ -529,8 +540,8 @@ std::shared_ptr<hardware::ADCSStateMachine> extract_adcs_sm(const py::object &ad
 // triggers, which are read the same way.
 std::shared_ptr<hardware::obc::Trigger> extract_obc_trigger(const py::handle &obj,
                                                             const py::object &masks) {
-  const auto trigger_kind = py::module_::import("GenADCS.backends.shared.mission")
-                                .attr("trigger_kind");
+  const auto trigger_kind =
+      py::module_::import("GenADCS.backends.shared.mission").attr("trigger_kind");
   const std::string tname = trigger_kind(obj).cast<std::string>();
   if (tname == "Telecommand") {
     return std::make_shared<hardware::obc::Telecommand>(
@@ -979,9 +990,8 @@ void set_controllers(const py::object &adcs_ctrl_obj, const std::vector<std::str
   if (!runtime.wheel_speed_sensors.empty())
     ctx.wheel_inertias = assumed.wheel_inertias;
   ctx.ctrl_rt = hardware::controllers::prepare_controllers(
-      {}, sensor_names, assumed.mtq_axes, assumed.mtq_max_dipole, &ctrl_table,
-      &assumed.wheel_axes, &ctx.base_wheel_max, &assumed.inertia,
-      &assumed.inertia);
+      {}, sensor_names, assumed.mtq_axes, assumed.mtq_max_dipole, &ctrl_table, &assumed.wheel_axes,
+      &ctx.base_wheel_max, &assumed.inertia, &assumed.inertia);
   hardware::controllers::validate_desaturation_targets(
       ctx.ctrl_rt, model ? model->wheel_max_momentum : runtime.wheel_max_momentum);
   // bus_inertia = inertia - sum(J_w * a_w a_w^T) for AttitudeController.
@@ -1132,8 +1142,7 @@ void write_to_python_stderr(const std::string &text) {
 void bind_uncoupled(py::module_ &module) {
   omni::propagation::set_progress_writer(&write_to_python_stderr);
   const auto check_interrupted = omni::propagation::python_signal_check();
-  module.def("set_interrupted", &omni::propagation::set_interrupted,
-             py::arg("value"),
+  module.def("set_interrupted", &omni::propagation::set_interrupted, py::arg("value"),
              "Set the stop flag checked by the native integration loops.");
   module.def(
       "simulate_uncoupled",
@@ -1159,31 +1168,35 @@ void bind_uncoupled(py::module_ &module) {
         for (py::handle sensor : adcs.attr("sensors"))
           sensors.push_back(as_sensor(sensor));
         const py::object estimator_object = adcs.attr("estimator");
-        const auto *estimator = estimator_object.is_none() ? nullptr :
-            estimator_object.cast<const hardware::estimator::AttitudeEstimator *>();
+        const auto *estimator =
+            estimator_object.is_none()
+                ? nullptr
+                : estimator_object.cast<const hardware::estimator::AttitudeEstimator *>();
         const int sensor_every = adcs.attr("N").cast<int>();
-        const auto [orbit_estimator, use_estimated_orbit] = orbit_option(adcs);
+        const auto orbit = orbit_option(adcs);
+        const auto *orbit_estimator = orbit.first;
+        const bool use_estimated_orbit = orbit.second;
         const auto model = model_from_python(model_runtime, model_adcs);
-        auto ctrl_ctx = build_control_context(adcs, obc, mu, native_runtime,
-                                              sensors,
+        auto ctrl_ctx = build_control_context(adcs, obc, mu, native_runtime, sensors,
                                               model ? &*model : nullptr);
         ctrl_ctx.estimator_models = estimator_models_from_python(estimator_models);
-        py::gil_scoped_release release;
-        return omni::propagation::simulate_uncoupled(initial, mu, initial_julian_date,
-            dt, tf, record_every, native_runtime, std::move(sensors), estimator,
-            sensor_every, seed, std::move(fields), attitude_mode,
-            progress, progress_chunk_steps, &ctrl_ctx, ignore_thruster_force,
-            sgp4 ? &*sgp4 : nullptr, orbit_estimator, use_estimated_orbit,
-            check_interrupted, sgp4_residual_s);
-      }, py::arg("initial"), py::arg("mu"), py::arg("initial_julian_date"),
-      py::arg("dt"), py::arg("tf"), py::arg("record_every"), py::arg("runtime"),
-      py::arg("adcs"), py::arg("seed"), py::arg("fields"),
-      py::arg("attitude_mode"),
-      py::arg("progress") = false, py::arg("progress_chunk_steps") = 500,
-      py::arg("obc") = py::none(), py::arg("ignore_thruster_force") = false,
-      py::arg("sgp4_tle") = py::none(), py::arg("sgp4_residual_s") = 0.0,
-      py::arg("model_runtime") = py::none(), py::arg("model_adcs") = py::none(),
-      py::arg("estimator_models") = py::none(),
+        return run_warned(native_runtime, [&] {
+          py::gil_scoped_release release;
+          return omni::propagation::simulate_uncoupled(
+              initial, mu, initial_julian_date, dt, tf, record_every, native_runtime,
+              std::move(sensors), estimator, sensor_every, seed, std::move(fields), attitude_mode,
+              progress, progress_chunk_steps, &ctrl_ctx, ignore_thruster_force,
+              sgp4 ? &*sgp4 : nullptr, orbit_estimator, use_estimated_orbit, check_interrupted,
+              sgp4_residual_s);
+        });
+      },
+      py::arg("initial"), py::arg("mu"), py::arg("initial_julian_date"), py::arg("dt"),
+      py::arg("tf"), py::arg("record_every"), py::arg("runtime"), py::arg("adcs"), py::arg("seed"),
+      py::arg("fields"), py::arg("attitude_mode"), py::arg("progress") = false,
+      py::arg("progress_chunk_steps") = 500, py::arg("obc") = py::none(),
+      py::arg("ignore_thruster_force") = false, py::arg("sgp4_tle") = py::none(),
+      py::arg("sgp4_residual_s") = 0.0, py::arg("model_runtime") = py::none(),
+      py::arg("model_adcs") = py::none(), py::arg("estimator_models") = py::none(),
       "Run separate orbit and attitude propagation from UTC Julian date for tf seconds.");
   module.def(
       "simulate_coupled",
@@ -1203,32 +1216,36 @@ void bind_uncoupled(py::module_ &module) {
         for (py::handle sensor : adcs.attr("sensors"))
           sensors.push_back(as_sensor(sensor));
         const py::object estimator_object = adcs.attr("estimator");
-        const auto *estimator = estimator_object.is_none() ? nullptr :
-            estimator_object.cast<const hardware::estimator::AttitudeEstimator *>();
+        const auto *estimator =
+            estimator_object.is_none()
+                ? nullptr
+                : estimator_object.cast<const hardware::estimator::AttitudeEstimator *>();
         const auto model = model_from_python(model_runtime, model_adcs);
-        auto ctrl_ctx = build_control_context(adcs, obc, native_runtime.mu,
-                                              native_runtime, sensors,
+        auto ctrl_ctx = build_control_context(adcs, obc, native_runtime.mu, native_runtime, sensors,
                                               model ? &*model : nullptr);
         ctrl_ctx.estimator_models = estimator_models_from_python(estimator_models);
         const int sensor_every = (sensors.empty() && native_runtime.wheel_speed_sensors.empty() &&
                                   estimator == nullptr && !ctrl_ctx.active)
                                      ? 0
                                      : adcs.attr("N").cast<int>();
-        const auto [orbit_estimator, use_estimated_orbit] = orbit_option(adcs);
-        py::gil_scoped_release release;
-        return omni::propagation::simulate_coupled(
-            initial, initial_julian_date, dt, tf, record_every, native_runtime, std::move(sensors),
-            estimator, sensor_every, seed, std::move(fields), adaptive, rtol, atol, max_step,
-            min_step, progress, progress_chunk_steps, &ctrl_ctx, orbit_estimator,
-            use_estimated_orbit, check_interrupted);
+        const auto orbit = orbit_option(adcs);
+        const auto *orbit_estimator = orbit.first;
+        const bool use_estimated_orbit = orbit.second;
+        return run_warned(native_runtime, [&] {
+          py::gil_scoped_release release;
+          return omni::propagation::simulate_coupled(
+              initial, initial_julian_date, dt, tf, record_every, native_runtime,
+              std::move(sensors), estimator, sensor_every, seed, std::move(fields), adaptive, rtol,
+              atol, max_step, min_step, progress, progress_chunk_steps, &ctrl_ctx, orbit_estimator,
+              use_estimated_orbit, check_interrupted);
+        });
       },
       py::arg("initial"), py::arg("initial_julian_date"), py::arg("dt"), py::arg("tf"),
       py::arg("record_every"), py::arg("runtime"), py::arg("adcs"), py::arg("seed"),
       py::arg("fields"), py::arg("adaptive"), py::arg("rtol"), py::arg("atol"), py::arg("max_step"),
       py::arg("min_step"), py::arg("progress") = false, py::arg("progress_chunk_steps") = 500,
       py::arg("obc") = py::none(), py::arg("model_runtime") = py::none(),
-      py::arg("model_adcs") = py::none(),
-      py::arg("estimator_models") = py::none(),
+      py::arg("model_adcs") = py::none(), py::arg("estimator_models") = py::none(),
       "Run coupled orbit and attitude propagation from UTC Julian date for tf seconds.");
   module.def(
       "simulate_constellation_coupled",
@@ -1243,8 +1260,8 @@ void bind_uncoupled(py::module_ &module) {
         if ((model_runtimes.size() != 0 && model_runtimes.size() != n_sats) ||
             model_adcss.size() != model_runtimes.size())
           throw py::value_error("constellation argument lengths must match");
-        if (runtimes.size() != n_sats || adcss.size() != n_sats ||
-            seeds.size() != n_sats || obcs.size() != n_sats)
+        if (runtimes.size() != n_sats || adcss.size() != n_sats || seeds.size() != n_sats ||
+            obcs.size() != n_sats)
           throw py::value_error("constellation argument lengths must match");
         std::vector<omni::propagation::ConstellationMember> members;
         members.reserve(n_sats);
@@ -1261,18 +1278,19 @@ void bind_uncoupled(py::module_ &module) {
           for (py::handle sensor : adcs.attr("sensors"))
             m.sensors.push_back(as_sensor(sensor));
           const py::object estimator_object = adcs.attr("estimator");
-          m.estimator = estimator_object.is_none() ? nullptr :
-              estimator_object.cast<const hardware::estimator::AttitudeEstimator *>();
+          m.estimator =
+              estimator_object.is_none()
+                  ? nullptr
+                  : estimator_object.cast<const hardware::estimator::AttitudeEstimator *>();
           // One model per member: its controller and its estimator assume it.
           const auto model =
               model_runtimes.size() == 0
                   ? std::nullopt
-                  : model_from_python(
-                        py::reinterpret_borrow<py::object>(model_runtimes[i]),
-                        py::reinterpret_borrow<py::object>(model_adcss[i]));
-          ctrl_ctxs[i] = std::make_unique<omni::propagation::ControlLoopContext>(
-              build_control_context(adcs, obc, m.runtime.mu, m.runtime, m.sensors,
-                                    model ? &*model : nullptr, i));
+                  : model_from_python(py::reinterpret_borrow<py::object>(model_runtimes[i]),
+                                      py::reinterpret_borrow<py::object>(model_adcss[i]));
+          ctrl_ctxs[i] =
+              std::make_unique<omni::propagation::ControlLoopContext>(build_control_context(
+                  adcs, obc, m.runtime.mu, m.runtime, m.sensors, model ? &*model : nullptr, i));
           if (model) {
             auto &models = ctrl_ctxs[i]->estimator_models;
             if (m.estimator)
@@ -1290,10 +1308,23 @@ void bind_uncoupled(py::module_ &module) {
           std::tie(m.orbit_estimator, m.use_estimated_orbit) = orbit_option(adcs);
           members.push_back(std::move(m));
         }
-        py::gil_scoped_release release;
-        return omni::propagation::simulate_constellation_coupled(
-            members, initial_julian_date, dt, tf, record_every, std::move(fields), progress,
-            progress_chunk_steps, check_interrupted, threads);
+        const auto warn_all = [&] {
+          for (const auto &member : members)
+            warn_first_skip(member.runtime);
+        };
+        std::vector<omni::propagation::SeparateSimulation> results;
+        try {
+          py::gil_scoped_release release;
+          results = omni::propagation::simulate_constellation_coupled(
+              members, initial_julian_date, dt, tf, record_every, std::move(fields), progress,
+              progress_chunk_steps, check_interrupted, threads);
+        } catch (...) {
+          for (const auto &member : members)
+            warn_first_skip_best_effort(member.runtime);
+          throw;
+        }
+        warn_all();
+        return results;
       },
       py::arg("initials"), py::arg("initial_julian_date"), py::arg("dt"), py::arg("tf"),
       py::arg("record_every"), py::arg("runtimes"), py::arg("adcss"), py::arg("seeds"),

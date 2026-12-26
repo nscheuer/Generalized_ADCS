@@ -822,6 +822,25 @@ def _mute_progress(solver: Any) -> Any:
     return quiet
 
 
+def _pool_context() -> Any:
+    """Start method for the Python-backend process pool.
+
+    Python 3.14 changed the Linux default from fork to forkserver, so
+    passing no ``mp_context`` no longer guarantees that workers inherit
+    the Numba kernels warmed by the first run. Ask for fork explicitly
+    on Linux only; macOS and Windows keep their default (spawn) method
+    and reuse the Numba file cache instead (forking on macOS is unsafe
+    with system frameworks). Tests that need a spawned worker to prove
+    the initializer patches this helper.
+    """
+    import multiprocessing
+    import sys
+
+    if sys.platform == "linux":
+        return multiprocessing.get_context("fork")
+    return multiprocessing.get_context()
+
+
 def _set_native_interrupt(backend: str, value: bool) -> None:
     """Set the cooperative cancellation flag checked by native integration loops."""
     if backend == "C":
@@ -1054,7 +1073,8 @@ def simulate_mc(
     else:
         start_idx = 0
         # Warm up Numba JIT/cache on the first run for the Python backend so
-        # pool workers inherit compiled kernels (fork) or reuse the file cache.
+        # pool workers inherit compiled kernels (the explicit fork context
+        # below) or reuse the file cache on spawn-only platforms.
         if backend == "Python":
             if cases[0][0] is not None:
                 try:
@@ -1075,6 +1095,7 @@ def simulate_mc(
                     max_workers=max_workers,
                     initializer=_init_mc_worker,
                     initargs=(context,),
+                    mp_context=_pool_context(),
                 )
                 if backend == "Python"
                 else ThreadPoolExecutor(max_workers=max_workers)

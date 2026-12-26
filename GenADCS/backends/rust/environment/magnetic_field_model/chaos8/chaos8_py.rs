@@ -14,9 +14,9 @@ pub(super) struct CHAOS8 {
 impl CHAOS8 {
     #[new]
     #[pyo3(signature = (include_static = true))]
-    fn new(include_static: bool) -> PyResult<(Self, MagneticFieldModel)> {
+    fn new(include_static: bool) -> PyResult<PyClassInitializer<Self>> {
         let model = Chaos8::new(include_static).map_err(PyValueError::new_err)?;
-        Ok((Self { model }, MagneticFieldModel))
+        Ok(PyClassInitializer::from(MagneticFieldModel).add_subclass(Self { model }))
     }
 
     #[getter]
@@ -36,9 +36,9 @@ impl CHAOS8 {
     fn field_inertial_tesla(
         &self,
         py: Python<'_>,
-        position_inertial_m: &PyAny,
+        position_inertial_m: &Bound<'_, PyAny>,
         epoch_jd: f64,
-    ) -> PyResult<PyObject> {
+    ) -> PyResult<Py<PyAny>> {
         let position = vec3_from_py(py, position_inertial_m)?;
         let field = self
             .model
@@ -54,10 +54,10 @@ impl CHAOS8 {
     fn field_and_rate_inertial_tesla(
         &self,
         py: Python<'_>,
-        position_inertial_m: &PyAny,
-        velocity_inertial_m_s: &PyAny,
+        position_inertial_m: &Bound<'_, PyAny>,
+        velocity_inertial_m_s: &Bound<'_, PyAny>,
         epoch_jd: f64,
-    ) -> PyResult<(PyObject, PyObject)> {
+    ) -> PyResult<(Py<PyAny>, Py<PyAny>)> {
         let position = vec3_from_py(py, position_inertial_m)?;
         let velocity = vec3_from_py(py, velocity_inertial_m_s)
             .map_err(|_| PyValueError::new_err("velocity must be a finite 3-vector"))?;
@@ -73,9 +73,9 @@ impl CHAOS8 {
     fn field(
         &self,
         py: Python<'_>,
-        position_inertial_m: &PyAny,
+        position_inertial_m: &Bound<'_, PyAny>,
         epoch_jd: f64,
-    ) -> PyResult<PyObject> {
+    ) -> PyResult<Py<PyAny>> {
         self.field_inertial_tesla(py, position_inertial_m, epoch_jd)
     }
 }

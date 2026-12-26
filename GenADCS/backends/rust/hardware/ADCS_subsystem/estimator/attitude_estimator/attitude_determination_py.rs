@@ -4,7 +4,7 @@ use pyo3::prelude::*;
 use super::attitude_determination::{self, AttitudeQUEST, AttitudeREQUEST, AttitudeTRIAD};
 use super::base_py::PyAttitudeEstimator;
 
-fn vec_n3(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<Vec<[f64; 3]>> {
+fn vec_n3(py: Python<'_>, value: &Bound<'_, PyAny>, label: &str) -> PyResult<Vec<[f64; 3]>> {
     let arr = py
         .import("numpy")?
         .call_method1("asarray", (value, "float64"))?;
@@ -18,7 +18,7 @@ fn vec_n3(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<Vec<[f64; 3]>>
     Ok(rows)
 }
 
-fn vec3(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<[f64; 3]> {
+fn vec3(py: Python<'_>, value: &Bound<'_, PyAny>, label: &str) -> PyResult<[f64; 3]> {
     let arr = py
         .import("numpy")?
         .call_method1("asarray", (value, "float64"))?;
@@ -32,7 +32,7 @@ fn vec3(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<[f64; 3]> {
         .map_err(|_| PyValueError::new_err(format!("{label} must be 3-vectors")))
 }
 
-fn out(py: Python<'_>, value: impl IntoPy<PyObject>) -> PyResult<PyObject> {
+fn out<'py>(py: Python<'py>, value: impl IntoPyObject<'py, Target = PyAny>) -> PyResult<Py<PyAny>> {
     Ok(py
         .import("numpy")?
         .call_method1("asarray", (value,))?
@@ -57,7 +57,7 @@ impl PyAttitudeQUEST {
     #[pyo3(signature = (weights=None, *, record=None))]
     fn new(
         py: Python<'_>,
-        weights: Option<&PyAny>,
+        weights: Option<&Bound<'_, PyAny>>,
         record: Option<Vec<String>>,
     ) -> PyResult<PyClassInitializer<Self>> {
         let w = match weights {
@@ -85,7 +85,7 @@ impl PyAttitudeQUEST {
     }
 
     #[getter]
-    fn weights(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn weights(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         match self.inner.weights {
             None => Ok(py.None()),
             Some(ref w) => out(py, w.clone()),
@@ -95,13 +95,15 @@ impl PyAttitudeQUEST {
     /// Return the unit scalar-first Hamilton quaternion that maps references onto bodies. bodies
     /// and references are (n, 3) arrays with n of 2 or more; each row is a finite nonzero direction
     /// in body or reference axes and need not have unit length.
-    fn resolve(&self, py: Python<'_>, bodies: &PyAny, references: &PyAny) -> PyResult<PyObject> {
+    fn resolve(
+        &self,
+        py: Python<'_>,
+        bodies: &Bound<'_, PyAny>,
+        references: &Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
         let b = vec_n3(py, bodies, "bodies")?;
         let r = vec_n3(py, references, "references")?;
-        let q = self
-            .inner
-            .resolve(&b, &r)
-            .map_err(PyValueError::new_err)?;
+        let q = self.inner.resolve(&b, &r).map_err(PyValueError::new_err)?;
         out(py, q)
     }
 }
@@ -125,7 +127,7 @@ impl PyAttitudeREQUEST {
     fn new(
         py: Python<'_>,
         rho: f64,
-        weights: Option<&PyAny>,
+        weights: Option<&Bound<'_, PyAny>>,
         record: Option<Vec<String>>,
     ) -> PyResult<PyClassInitializer<Self>> {
         let w = match weights {
@@ -158,7 +160,7 @@ impl PyAttitudeREQUEST {
     }
 
     #[getter]
-    fn weights(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn weights(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         match self.inner.weights {
             None => Ok(py.None()),
             Some(ref w) => out(py, w.clone()),
@@ -181,7 +183,8 @@ impl PyAttitudeTRIAD {
     #[new]
     #[pyo3(signature = (*, record=None))]
     fn new(record: Option<Vec<String>>) -> PyResult<PyClassInitializer<Self>> {
-        let inner = AttitudeTRIAD::new(record.unwrap_or_default()).map_err(PyValueError::new_err)?;
+        let inner =
+            AttitudeTRIAD::new(record.unwrap_or_default()).map_err(PyValueError::new_err)?;
         let base = PyAttitudeEstimator {
             inner: inner.base.clone(),
         };
@@ -194,11 +197,11 @@ impl PyAttitudeTRIAD {
     fn resolve(
         &self,
         py: Python<'_>,
-        b1: &PyAny,
-        b2: &PyAny,
-        r1: &PyAny,
-        r2: &PyAny,
-    ) -> PyResult<PyObject> {
+        b1: &Bound<'_, PyAny>,
+        b2: &Bound<'_, PyAny>,
+        r1: &Bound<'_, PyAny>,
+        r2: &Bound<'_, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
         let b1v = vec3(py, b1, "b1")?;
         let b2v = vec3(py, b2, "b2")?;
         let r1v = vec3(py, r1, "r1")?;
@@ -218,10 +221,10 @@ impl PyAttitudeTRIAD {
 #[pyfunction]
 fn quest(
     py: Python<'_>,
-    bodies: &PyAny,
-    references: &PyAny,
-    weights: &PyAny,
-) -> PyResult<PyObject> {
+    bodies: &Bound<'_, PyAny>,
+    references: &Bound<'_, PyAny>,
+    weights: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let b = vec_n3(py, bodies, "bodies")?;
     let r = vec_n3(py, references, "references")?;
     let w_arr = py
@@ -238,11 +241,11 @@ fn quest(
 #[pyfunction]
 fn triad(
     py: Python<'_>,
-    b1: &PyAny,
-    b2: &PyAny,
-    r1: &PyAny,
-    r2: &PyAny,
-) -> PyResult<PyObject> {
+    b1: &Bound<'_, PyAny>,
+    b2: &Bound<'_, PyAny>,
+    r1: &Bound<'_, PyAny>,
+    r2: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let b1v = vec3(py, b1, "b1")?;
     let b2v = vec3(py, b2, "b2")?;
     let r1v = vec3(py, r1, "r1")?;
@@ -251,7 +254,7 @@ fn triad(
     out(py, mat.map(|row| row.to_vec()).to_vec())
 }
 
-pub fn register(module: &PyModule) -> PyResult<()> {
+pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyAttitudeQUEST>()?;
     module.add_class::<PyAttitudeTRIAD>()?;
     module.add_class::<PyAttitudeREQUEST>()?;

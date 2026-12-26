@@ -48,3 +48,14 @@ def test_unsupported_condition_is_rejected_before_compilation(backend: str, nest
 def test_a_non_trigger_is_a_type_error() -> None:
     with pytest.raises(TypeError, match="Expected an OBC trigger"):
         trigger_kind(type("After", (), {"duration": 0.5})())
+
+
+def test_non_trigger_on_the_left_of_and_is_unsupported() -> None:
+    # A plain object has no __and__ and Trigger defines no __rand__.
+    with pytest.raises(TypeError, match="unsupported operand"):
+        _ = object() & obc.After(0.5)  # type: ignore[operator]
+
+
+def test_non_trigger_on_the_right_of_and_is_named() -> None:
+    with pytest.raises(TypeError, match="expected Trigger, got object"):
+        _ = obc.After(0.5) & object()  # type: ignore[operator]

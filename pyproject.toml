@@ -1,6 +1,6 @@
 [build-system]
 # >=77 for PEP 639 SPDX license metadata (license expression and license-files).
-requires = ["setuptools>=77", "wheel>=0.43", "cmake>=3.24", "ninja", "pybind11>=2.12"]
+requires = ["setuptools>=77", "wheel>=0.43", "cmake>=3.24", "ninja", "pybind11>=3.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -13,7 +13,7 @@ authors = [
     { name = "William Goldman" },
 ]
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.15,<3.16"
 # PEP 639 SPDX form. The old `{ text = "MIT" }` table is deprecated and emits
 # no License-Expression, which is why the 0.1.5 listing showed no license facet.
 # The code is MIT. The wheel also carries the CHAOS-8.7 and IGRF-14 coefficient
@@ -38,25 +38,22 @@ classifiers = [
     "Topic :: Scientific/Engineering",
     "Topic :: Scientific/Engineering :: Astronomy",
     "Topic :: Scientific/Engineering :: Physics",
-    # requires-python is >=3.10 and unbounded, but only 3.12 is exercised in
-    # CI; 3.13+ is unlisted rather than claimed, since numba tends to lag new
-    # Python releases.
+    # Only Python 3.15 is exercised in CI, and the newest numpy/numba/scipy
+    # wheels are built for it; older and newer interpreters are unclaimed.
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
-    "Programming Language :: Python :: 3.11",
-    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.15",
     "Operating System :: OS Independent",
     "Natural Language :: English",
 ]
 
 # Dependencies for the GenADCS Python backend.
 dependencies = [
-    "numpy>=1.26",
-    "numba>=0.59",
-    "scipy>=1.11",
-    "matplotlib>=3.8",
-    "h5py>=3.10",
-    "tqdm>=4.60",
+    "numpy>=2.5.5",
+    "numba>=0.68.1",
+    "scipy>=1.18.1",
+    "matplotlib>=3.11.2",
+    "h5py>=3.16.0",
+    "tqdm>=4.70.2",
 ]
 
 # Optional extras
@@ -70,7 +67,7 @@ viewer = [
 ]
 
 docs = [
-    "sphinx>=7.2",
+    "sphinx>=9.2.0",
     "sphinx-autodoc-typehints",
     "sphinx-copybutton",
     "sphinx-design",
@@ -176,7 +173,7 @@ exclude_also = [
 
 [tool.ruff]
 line-length = 100
-target-version = "py310"
+target-version = "py315"
 
 [tool.pyright]
 include = ["GenADCS/backends/python", "GenADCS/tests"]

@@ -85,7 +85,7 @@ pub(crate) fn integrate_keplerian(
     Ok((times, states))
 }
 
-pub(crate) fn register_keplerian(m: &PyModule) -> PyResult<()> {
+pub(crate) fn register_keplerian(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(keplerian_step, m)?)?;
     m.add_function(wrap_pyfunction!(integrate_keplerian, m)?)?;
     Ok(())

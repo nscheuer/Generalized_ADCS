@@ -1,5 +1,6 @@
 use super::*;
-fn vector(_py: Python<'_>, value: &PyAny) -> Vec<f64> {
+use pyo3::IntoPyObjectExt;
+fn vector(_py: Python<'_>, value: &Bound<'_, PyAny>) -> Vec<f64> {
     value.call_method0("tolist").unwrap().extract().unwrap()
 }
 fn near(actual: &[f64], expected: &[f64], tolerance: f64) {
@@ -14,7 +15,7 @@ fn near(actual: &[f64], expected: &[f64], tolerance: f64) {
 
 #[test]
 fn rigid_body_and_wheel_dynamics_match_euler_equations() {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         let omega = [0.2, -0.4, 0.7];
         let torque = [0.03, -0.01, 0.02];
         let inertia = vec![vec![4., 0.2, -0.1], vec![0.2, 5., 0.3], vec![-0.1, 0.3, 6.]];
@@ -30,12 +31,12 @@ fn rigid_body_and_wheel_dynamics_match_euler_equations() {
         ];
         let result = rigid_body_angular_acceleration(
             py,
-            omega.to_vec().into_py(py).as_ref(py),
-            torque.to_vec().into_py(py).as_ref(py),
-            inertia.clone().into_py(py).as_ref(py),
+            omega.to_vec().into_py_any(py).unwrap().bind(py),
+            torque.to_vec().into_py_any(py).unwrap().bind(py),
+            inertia.clone().into_py_any(py).unwrap().bind(py),
         )
         .unwrap();
-        let actual = vector(py, result.as_ref(py));
+        let actual = vector(py, result.bind(py));
         // The reference solve uses the full coupled inertia matrix.
         // Check the defining linear equation without duplicating a matrix solver.
         let reconstructed = [
@@ -56,39 +57,39 @@ fn rigid_body_and_wheel_dynamics_match_euler_equations() {
         let sphere = vec![vec![3., 0., 0.], vec![0., 3., 0.], vec![0., 0., 3.]];
         let spherical = rigid_body_angular_acceleration(
             py,
-            omega.to_vec().into_py(py).as_ref(py),
-            vec![0.3, -0.6, 0.9].into_py(py).as_ref(py),
-            sphere.into_py(py).as_ref(py),
+            omega.to_vec().into_py_any(py).unwrap().bind(py),
+            vec![0.3, -0.6, 0.9].into_py_any(py).unwrap().bind(py),
+            sphere.into_py_any(py).unwrap().bind(py),
         )
         .unwrap();
-        near(&vector(py, spherical.as_ref(py)), &[0.1, -0.2, 0.3], 1e-14);
+        near(&vector(py, spherical.bind(py)), &[0.1, -0.2, 0.3], 1e-14);
 
         let axes = vec![vec![1., 0., 0.], vec![0., 0.6, 0.8]];
         let h = [0.04, -0.03];
         let wt = [0.01, 0.02, -0.04];
         let wheel = wheel_coupled_angular_acceleration(
             py,
-            omega.to_vec().into_py(py).as_ref(py),
-            h.to_vec().into_py(py).as_ref(py),
-            axes.clone().into_py(py).as_ref(py),
-            wt.to_vec().into_py(py).as_ref(py),
-            inertia.clone().into_py(py).as_ref(py),
+            omega.to_vec().into_py_any(py).unwrap().bind(py),
+            h.to_vec().into_py_any(py).unwrap().bind(py),
+            axes.clone().into_py_any(py).unwrap().bind(py),
+            wt.to_vec().into_py_any(py).unwrap().bind(py),
+            inertia.clone().into_py_any(py).unwrap().bind(py),
         )
         .unwrap();
-        let wheel = vector(py, wheel.as_ref(py));
-        let zero_h = vec![0., 0.].into_py(py);
+        let wheel = vector(py, wheel.bind(py));
+        let zero_h = vec![0., 0.].into_py_any(py).unwrap();
         let no_wheel = wheel_coupled_angular_acceleration(
             py,
-            omega.to_vec().into_py(py).as_ref(py),
-            zero_h.as_ref(py),
-            axes.into_py(py).as_ref(py),
-            wt.to_vec().into_py(py).as_ref(py),
-            inertia.into_py(py).as_ref(py),
+            omega.to_vec().into_py_any(py).unwrap().bind(py),
+            zero_h.bind(py),
+            axes.into_py_any(py).unwrap().bind(py),
+            wt.to_vec().into_py_any(py).unwrap().bind(py),
+            inertia.into_py_any(py).unwrap().bind(py),
         )
         .unwrap();
         assert!(wheel
             .iter()
-            .zip(vector(py, no_wheel.as_ref(py)))
+            .zip(vector(py, no_wheel.bind(py)))
             .any(|(a, b)| (a - b).abs() > 1e-8));
 
         let alpha = [0.3, -0.4, 0.2];
@@ -104,24 +105,24 @@ fn rigid_body_and_wheel_dynamics_match_euler_equations() {
         ];
         let derivative = wheel_momentum_derivative(
             py,
-            wheel_torque.to_vec().into_py(py).as_ref(py),
-            alpha.to_vec().into_py(py).as_ref(py),
-            axes3.into_py(py).as_ref(py),
+            wheel_torque.to_vec().into_py_any(py).unwrap().bind(py),
+            alpha.to_vec().into_py_any(py).unwrap().bind(py),
+            axes3.into_py_any(py).unwrap().bind(py),
         )
         .unwrap();
         near(
-            &vector(py, derivative.as_ref(py)),
+            &vector(py, derivative.bind(py)),
             &[-0.1, 0.3, 0.05 - 0.5 * std::f64::consts::FRAC_1_SQRT_2],
             1e-14,
         );
         assert!(wheel_momentum_derivative(
             py,
-            Vec::<f64>::new().into_py(py).as_ref(py),
-            alpha.to_vec().into_py(py).as_ref(py),
-            Vec::<Vec<f64>>::new().into_py(py).as_ref(py)
+            Vec::<f64>::new().into_py_any(py).unwrap().bind(py),
+            alpha.to_vec().into_py_any(py).unwrap().bind(py),
+            Vec::<Vec<f64>>::new().into_py_any(py).unwrap().bind(py)
         )
         .unwrap()
-        .as_ref(py)
+        .bind(py)
         .call_method0("tolist")
         .unwrap()
         .extract::<Vec<f64>>()

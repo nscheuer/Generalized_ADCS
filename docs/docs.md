@@ -1,7 +1,7 @@
 # Build the documentation
 
 From the repository root, create and activate a virtual environment with Python
-3.12 or newer (the pins in `requirements.txt` need it):
+3.15 (the pins in `requirements.txt` need it):
 
 ```bash
 python3 -m venv venv

@@ -1,5 +1,6 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::IntoPyObjectExt;
 
 use super::coupled_solver::CoupledSolverConfig;
 
@@ -10,7 +11,7 @@ use super::coupled_solver::CoupledSolverConfig;
 /// of steps between its updates.
 #[pyclass(name = "CoupledSolver")]
 pub struct PyCoupledSolver {
-    propagator: PyObject,
+    propagator: Py<PyAny>,
     config: CoupledSolverConfig,
 }
 
@@ -19,7 +20,7 @@ impl PyCoupledSolver {
     #[new]
     #[pyo3(signature=(propagator,tf,progress=true,progress_chunk_steps=500))]
     fn new(
-        propagator: PyObject,
+        propagator: Py<PyAny>,
         tf: f64,
         progress: bool,
         progress_chunk_steps: usize,
@@ -30,12 +31,12 @@ impl PyCoupledSolver {
     }
 
     #[getter]
-    fn propagator(&self, py: Python<'_>) -> PyObject {
+    fn propagator(&self, py: Python<'_>) -> Py<PyAny> {
         self.propagator.clone_ref(py)
     }
 
     #[setter]
-    fn set_propagator(&mut self, value: PyObject) {
+    fn set_propagator(&mut self, value: Py<PyAny>) {
         self.propagator = value;
     }
 
@@ -79,23 +80,22 @@ impl PyCoupledSolver {
 
     #[getter]
     fn dt(&self, py: Python<'_>) -> PyResult<f64> {
-        self.propagator.as_ref(py).getattr("dt")?.extract()
+        self.propagator.bind(py).getattr("dt")?.extract()
     }
 
     /// Advance the coupled orbit and attitude by one propagator step and return the updated state.
     fn step(
         &self,
         py: Python<'_>,
-        state: PyObject,
-        satellite: PyObject,
-        environment: PyObject,
-        dynamics: PyObject,
-    ) -> PyResult<PyObject> {
-        Ok(self
-            .propagator
-            .as_ref(py)
+        state: Py<PyAny>,
+        satellite: Py<PyAny>,
+        environment: Py<PyAny>,
+        dynamics: Py<PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        self.propagator
+            .bind(py)
             .call_method1("step", (state, satellite, environment, dynamics))?
-            .into_py(py))
+            .into_py_any(py)
     }
 }
 

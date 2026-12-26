@@ -14,14 +14,12 @@ pub struct ScaleFactorError {
 #[pymethods]
 impl ScaleFactorError {
     #[new]
-    fn new(fraction: f64) -> PyResult<(Self, PyBias)> {
+    fn new(fraction: f64) -> PyResult<PyClassInitializer<Self>> {
         let inner = NativeScaleFactorError::new(fraction).map_err(PyValueError::new_err)?;
-        Ok((
-            Self { inner },
-            PyBias {
-                inner: inner.to_bias(1),
-            },
-        ))
+        Ok(PyClassInitializer::from(PyBias {
+            inner: inner.to_bias(1),
+        })
+        .add_subclass(Self { inner }))
     }
     #[getter]
     fn fraction(&self) -> f64 {

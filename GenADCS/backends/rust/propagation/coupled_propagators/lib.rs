@@ -16,10 +16,10 @@ include!("coupled_rk4_propagator.rs");
 include!("coupled_dop853_propagator.rs");
 include!("integrate.rs");
 mod member_threads;
-#[path = "../progress_output.rs"]
-mod progress_output;
+#[path = "../progress_output_py.rs"]
+mod progress_output_py;
 pub use dynamics_native::drag_model::sentman as sentman_kernel;
-use progress_output::write_progress;
+use progress_output_py::write_progress;
 
 #[path = "../attitude_propagators/mod.rs"]
 mod attitude_propagators;
@@ -90,7 +90,7 @@ mod handoff;
 #[allow(dead_code)]
 #[path = "../../hardware/ADCS_subsystem/sensors/kernels.rs"]
 mod sensor_kernels;
-mod sensor_sampling;
+mod sensor_sampling_py;
 
 mod estimator_health;
 
@@ -100,8 +100,8 @@ mod simulation_sampling;
 mod control_loop;
 mod control_loop_py;
 
-#[pymodule]
-fn _coupled(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
+#[pymodule(gil_used = true)]
+fn _coupled(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dynamics_py::derivative, m)?)?;
     m.add_function(wrap_pyfunction!(dynamics_py::project, m)?)?;
     m.add_function(wrap_pyfunction!(propagators_py::rk4_step, m)?)?;
@@ -122,7 +122,7 @@ fn _coupled(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(separate_solver_py::integrate_uncoupled, m)?)?;
     m.add_function(wrap_pyfunction!(separate_solver_py::integrate_separate, m)?)?;
     m.add_function(wrap_pyfunction!(separate_solver_py::simulate_uncoupled, m)?)?;
-    m.add_function(wrap_pyfunction!(sensor_sampling::sample_sensors, m)?)?;
+    m.add_function(wrap_pyfunction!(sensor_sampling_py::sample_sensors, m)?)?;
     orbital_propagators::keplerian_orbital_propagator_py::register_keplerian(m)?;
     orbital_propagators::sgp4_orbital_propagator_py::register_sgp4(m)?;
     Ok(())

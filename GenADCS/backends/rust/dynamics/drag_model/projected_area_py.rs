@@ -8,13 +8,13 @@ use super::super::*;
 #[pyfunction]
 pub fn projected_area_drag_force(
     py: Python<'_>,
-    velocity_relative_i: &PyAny,
-    q_b_from_i: &PyAny,
+    velocity_relative_i: &Bound<'_, PyAny>,
+    q_b_from_i: &Bound<'_, PyAny>,
     density: f64,
-    normals_b: &PyAny,
-    areas: &PyAny,
-    drag_coefficients: &PyAny,
-) -> PyResult<PyObject> {
+    normals_b: &Bound<'_, PyAny>,
+    areas: &Bound<'_, PyAny>,
+    drag_coefficients: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let velocity = vec3(py, velocity_relative_i, "velocity")?;
     let q = quat(py, q_b_from_i)?;
     let normals = rows(py, normals_b, "normals_b", 3)?
@@ -36,14 +36,14 @@ pub fn projected_area_drag_force(
 #[pyfunction]
 pub fn projected_area_drag_torque(
     py: Python<'_>,
-    velocity_relative_i: &PyAny,
-    q_b_from_i: &PyAny,
+    velocity_relative_i: &Bound<'_, PyAny>,
+    q_b_from_i: &Bound<'_, PyAny>,
     density: f64,
-    normals_b: &PyAny,
-    arms_b: &PyAny,
-    areas: &PyAny,
-    drag_coefficients: &PyAny,
-) -> PyResult<PyObject> {
+    normals_b: &Bound<'_, PyAny>,
+    arms_b: &Bound<'_, PyAny>,
+    areas: &Bound<'_, PyAny>,
+    drag_coefficients: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let velocity = vec3(py, velocity_relative_i, "velocity")?;
     let q = quat(py, q_b_from_i)?;
     let normals = rows(py, normals_b, "normals_b", 3)?

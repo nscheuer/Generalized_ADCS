@@ -12,28 +12,28 @@
 /// list or array in place bypasses the setter.
 #[pyclass(name = "ReactionWheel")]
 pub struct ReactionWheel {
-    position: PyObject,
-    orientation: PyObject,
+    position: Py<PyAny>,
+    orientation: Py<PyAny>,
     rotational_inertia: f64,
     max_torque: f64,
     max_momentum: f64,
-    misalignment: PyObject,
+    misalignment: Py<PyAny>,
     noise: f64,
     bias: f64,
     enabled: bool,
     #[pyo3(get, set)]
     name: Option<String>,
     #[pyo3(get)]
-    speed_sensor: Option<PyObject>,
+    speed_sensor: Option<Py<PyAny>>,
     native: ReactionWheelData,
 }
 
-fn owned_speed_sensor(py: Python<'_>, sensor: Option<PyObject>) -> PyResult<Option<PyObject>> {
+fn owned_speed_sensor(py: Python<'_>, sensor: Option<Py<PyAny>>) -> PyResult<Option<Py<PyAny>>> {
     sensor
         .map(|value| {
             py.import("GenADCS.backends.shared.wheel_speed")?
                 .call_method1("owned_speed_sensor", (value,))
-                .map(|copy| copy.into_py(py))
+                .and_then(|copy| copy.into_py_any(py))
         })
         .transpose()
 }
@@ -44,19 +44,22 @@ impl ReactionWheel {
     #[pyo3(signature = (position, orientation, rotational_inertia, max_torque, max_momentum, misalignment=None, noise=0.0, bias=0.0, enabled=true, name=None, speed_sensor=None))]
     fn new(
         py: Python<'_>,
-        position: PyObject,
-        orientation: PyObject,
+        position: Py<PyAny>,
+        orientation: Py<PyAny>,
         rotational_inertia: f64,
         max_torque: f64,
         max_momentum: f64,
-        misalignment: Option<PyObject>,
+        misalignment: Option<Py<PyAny>>,
         noise: f64,
         bias: f64,
         enabled: bool,
         name: Option<String>,
-        speed_sensor: Option<PyObject>,
+        speed_sensor: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
-        let misalignment = misalignment.unwrap_or_else(|| (0.0, 0.0, 0.0).into_py(py));
+        let misalignment = match misalignment {
+            Some(m) => m,
+            None => (0.0, 0.0, 0.0).into_py_any(py)?,
+        };
         let native = ReactionWheelData::new(
             wheel_vector(py, &position, WheelVector::Position)?,
             wheel_vector(py, &orientation, WheelVector::Orientation)?,
@@ -86,18 +89,18 @@ impl ReactionWheel {
     }
 
     #[setter]
-    fn set_speed_sensor(&mut self, py: Python<'_>, value: Option<PyObject>) -> PyResult<()> {
+    fn set_speed_sensor(&mut self, py: Python<'_>, value: Option<Py<PyAny>>) -> PyResult<()> {
         self.speed_sensor = owned_speed_sensor(py, value)?;
         Ok(())
     }
 
     #[getter]
-    fn position(&self, py: Python<'_>) -> PyObject {
+    fn position(&self, py: Python<'_>) -> Py<PyAny> {
         self.position.clone_ref(py)
     }
 
     #[setter]
-    fn set_position(&mut self, py: Python<'_>, value: PyObject) -> PyResult<()> {
+    fn set_position(&mut self, py: Python<'_>, value: Py<PyAny>) -> PyResult<()> {
         let vector = wheel_vector(py, &value, WheelVector::Position)?;
         WheelVector::Position.validate(&vector).map_err(PyValueError::new_err)?;
         self.native.position = vector;
@@ -106,12 +109,12 @@ impl ReactionWheel {
     }
 
     #[getter]
-    fn orientation(&self, py: Python<'_>) -> PyObject {
+    fn orientation(&self, py: Python<'_>) -> Py<PyAny> {
         self.orientation.clone_ref(py)
     }
 
     #[setter]
-    fn set_orientation(&mut self, py: Python<'_>, value: PyObject) -> PyResult<()> {
+    fn set_orientation(&mut self, py: Python<'_>, value: Py<PyAny>) -> PyResult<()> {
         let vector = wheel_vector(py, &value, WheelVector::Orientation)?;
         WheelVector::Orientation.validate(&vector).map_err(PyValueError::new_err)?;
         self.native.orientation = vector;
@@ -162,12 +165,12 @@ impl ReactionWheel {
     }
 
     #[getter]
-    fn misalignment(&self, py: Python<'_>) -> PyObject {
+    fn misalignment(&self, py: Python<'_>) -> Py<PyAny> {
         self.misalignment.clone_ref(py)
     }
 
     #[setter]
-    fn set_misalignment(&mut self, py: Python<'_>, value: PyObject) -> PyResult<()> {
+    fn set_misalignment(&mut self, py: Python<'_>, value: Py<PyAny>) -> PyResult<()> {
         let vector = wheel_vector(py, &value, WheelVector::Misalignment)?;
         WheelVector::Misalignment.validate(&vector).map_err(PyValueError::new_err)?;
         self.native.misalignment = vector;
@@ -227,7 +230,7 @@ fn validate_wheel_scalar(value: f64) -> PyResult<()> {
 
 /// Convert a flat, real wheel vector without flattening matrices or dropping
 /// imaginary components. Keep conversion failures as the cause of a field error.
-fn wheel_vector(py: Python<'_>, value: &PyObject, field: WheelVector) -> PyResult<Vec<f64>> {
+fn wheel_vector(py: Python<'_>, value: &Py<PyAny>, field: WheelVector) -> PyResult<Vec<f64>> {
     use pyo3::exceptions::{PyOverflowError, PyTypeError};
 
     let numpy = py.import("numpy")?;
@@ -252,8 +255,11 @@ fn wheel_vector(py: Python<'_>, value: &PyObject, field: WheelVector) -> PyResul
     }
     // Object arrays can hide complex scalars from NumPy's dtype check.
     if kind == 'O' {
-        for item in array.iter()? {
-            if numpy.call_method1("iscomplexobj", (item?,))?.is_true()? {
+        for item in array.try_iter()? {
+            if numpy
+                .call_method1("iscomplexobj", (item?,))?
+                .extract::<bool>()?
+            {
                 return Err(PyValueError::new_err(field.error()));
             }
         }
@@ -265,8 +271,8 @@ fn wheel_vector(py: Python<'_>, value: &PyObject, field: WheelVector) -> PyResul
         .extract()
 }
 
-fn python_vector(py: Python<'_>, value: &PyObject) -> PyResult<Vec<f64>> {
-    if value.as_ref(py).is_none() {
+fn python_vector(py: Python<'_>, value: &Py<PyAny>) -> PyResult<Vec<f64>> {
+    if value.bind(py).is_none() {
         return Ok(Vec::new());
     }
     let values: Vec<f64> = py
@@ -288,7 +294,7 @@ fn python_vector(py: Python<'_>, value: &PyObject) -> PyResult<Vec<f64>> {
 /// non-finite vector.
 #[pyfunction]
 #[pyo3(name = "reaction_wheel_axis")]
-fn reaction_wheel_axis_py(py: Python<'_>, orientation: PyObject) -> PyResult<[f64; 3]> {
+fn reaction_wheel_axis_py(py: Python<'_>, orientation: Py<PyAny>) -> PyResult<[f64; 3]> {
     let message = "reaction wheel orientation must be a nonzero finite vector";
     let values: Vec<f64> = py
         .import("numpy")?
