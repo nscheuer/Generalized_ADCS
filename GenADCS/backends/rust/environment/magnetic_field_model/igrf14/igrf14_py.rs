@@ -11,9 +11,9 @@ pub(super) struct IGRF14 {
 #[pymethods]
 impl IGRF14 {
     #[new]
-    fn new() -> PyResult<(Self, MagneticFieldModel)> {
+    fn new() -> PyResult<PyClassInitializer<Self>> {
         let model = Igrf14::new().map_err(PyValueError::new_err)?;
-        Ok((Self { model }, MagneticFieldModel))
+        Ok(PyClassInitializer::from(MagneticFieldModel).add_subclass(Self { model }))
     }
 
     /// Return the magnetic field in GCRF axes (tesla) at a GCRF position (m) and a Julian date

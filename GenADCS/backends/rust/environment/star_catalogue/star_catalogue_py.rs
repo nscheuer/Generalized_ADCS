@@ -217,7 +217,7 @@ impl PyStarCatalogue {
                 source.set_item("max_vmag", limit)?;
             }
         }
-        Ok(source.into_py_any(py)?)
+        source.into_py_any(py)
     }
     /// Return the indices of the stars within radius (rad) of direction, an inertial vector,
     /// brightest first. max_vmag limits the visual magnitude.

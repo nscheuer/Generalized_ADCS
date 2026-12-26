@@ -13,9 +13,9 @@ pub(super) struct WMM {
 #[pymethods]
 impl WMM {
     #[new]
-    fn new() -> PyResult<(Self, MagneticFieldModel)> {
+    fn new() -> PyResult<PyClassInitializer<Self>> {
         let model = Wmm2025::new().map_err(PyValueError::new_err)?;
-        Ok((Self { model }, MagneticFieldModel))
+        Ok(PyClassInitializer::from(MagneticFieldModel).add_subclass(Self { model }))
     }
 
     /// Return the magnetic field in GCRF axes (tesla) at a GCRF position (m) and a Julian date

@@ -16,7 +16,6 @@ codegen-units = 1
 
 [workspace.package]
 version = "0.3.0"
-rust-version = "1.85"
 
 [workspace]
 resolver = "2"
@@ -34,6 +33,12 @@ default-members = [
     "environment/atmosphere", "environment/ephemeris", "environment/gravity",
     "environment/magnetic_field_model", "environment/star_catalogue",
 ]
+
+[workspace.lints.rust]
+# PyO3 0.30 deprecated tuple return syntax for subclass `#[new]` constructors
+# in favor of `PyClassInitializer`. Allow it here until a dedicated migration
+# converts the remaining subclass constructors.
+deprecated = "allow"
 
 [workspace.lints.clippy]
 # Constructors and Python entry points mirror the Python and C++ signatures

@@ -255,7 +255,7 @@ fn py_rk4_state_and_stm(
 ) -> PyResult<Py<PyAny>> {
     let x: Vec6 = vector(py, x, "x")?;
     let (next, phi) = rk4_state_and_stm(&x, dt, gravity_degree);
-    Ok((array(py, next.to_vec())?, array(py, phi.to_vec())?).into_py_any(py)?)
+    (array(py, next.to_vec())?, array(py, phi.to_vec())?).into_py_any(py)
 }
 
 /// Return the 6 x 6 GCRF measurement covariance of one GNSS reading. With ecef_axes the diagonals

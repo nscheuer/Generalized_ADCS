@@ -28,18 +28,20 @@ fn positive_integer(value: &Bound<'_, PyAny>) -> PyResult<usize> {
 /// ADCS ticks (a positive integer). estimator and controller are the subsystem defaults, and
 /// state_machine can select others by mode. orbit_estimator requires a GNSS sensor; with
 /// use_estimated_orbit true (default), attitude references use its orbit estimate.
+type PyADCSSubsystemInner = NativeADCSSubsystem<
+    Py<PyAny>,
+    Py<PyAny>,
+    Py<PyAny>,
+    Py<PyAny>,
+    Py<PyAny>,
+    Py<PyAny>,
+    Py<PyAny>,
+    Py<PyAny>,
+>;
+
 #[pyclass(name = "ADCSSubsystem")]
 pub struct ADCSSubsystem {
-    inner: NativeADCSSubsystem<
-        Py<PyAny>,
-        Py<PyAny>,
-        Py<PyAny>,
-        Py<PyAny>,
-        Py<PyAny>,
-        Py<PyAny>,
-        Py<PyAny>,
-        Py<PyAny>,
-    >,
+    inner: PyADCSSubsystemInner,
     estimator_object: Option<Py<PyAny>>,
     state_machine_object: Option<Py<PyAny>>,
     controller_object: Option<Py<PyAny>>,

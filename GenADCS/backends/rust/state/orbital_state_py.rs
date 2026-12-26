@@ -195,8 +195,7 @@ impl OrbitalState {
     #[getter(_keplerian_elements)]
     fn get_keplerian_elements(&self, py: Python<'_>) -> Py<PyAny> {
         match &self.keplerian_elements {
-            Some(values) => values
-                .clone()
+            Some(values) => (*values)
                 .into_py_any(py)
                 .expect("keplerian elements convert"),
             None => py.None(),

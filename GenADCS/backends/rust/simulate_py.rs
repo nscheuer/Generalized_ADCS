@@ -551,7 +551,7 @@ pub fn simulate(
             ),
             Some(&record_kwargs),
         )?;
-    Ok(result.into_py_any(py)?)
+    result.into_py_any(py)
 }
 
 #[cfg(test)]

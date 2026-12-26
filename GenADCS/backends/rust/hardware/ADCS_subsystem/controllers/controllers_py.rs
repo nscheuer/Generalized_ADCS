@@ -1377,6 +1377,8 @@ fn allocate_linfinity<'py>(
 /// normalized effort at that torque. a_rw and a_mtq hold the wheel and magnetorquer axes as columns
 /// (3 rows), b_body is the magnetic field in body axes (tesla), and rw_max_torque (N m) and
 /// mtq_max_dipole (A m^2) are the limits. The result is zero for a zero tau_ref.
+type AllocatorOutput<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
+
 #[pyfunction]
 fn allocate_lp<'py>(
     py: Python<'py>,
@@ -1386,7 +1388,7 @@ fn allocate_lp<'py>(
     b_body: &Bound<'_, PyAny>,
     rw_max_torque: &Bound<'_, PyAny>,
     mtq_max_dipole: &Bound<'_, PyAny>,
-) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
+) -> PyResult<AllocatorOutput<'py>> {
     let tr = extract_vec3(py, tau_ref)?;
     let arw = extract_dmatrix(py, a_rw)?;
     let amtq = extract_dmatrix(py, a_mtq)?;
@@ -1425,7 +1427,7 @@ fn allocate_qp<'py>(
     b_body: &Bound<'_, PyAny>,
     rw_max_torque: &Bound<'_, PyAny>,
     mtq_max_dipole: &Bound<'_, PyAny>,
-) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
+) -> PyResult<AllocatorOutput<'py>> {
     let tr = extract_vec3(py, tau_ref)?;
     let arw = extract_dmatrix(py, a_rw)?;
     let amtq = extract_dmatrix(py, a_mtq)?;

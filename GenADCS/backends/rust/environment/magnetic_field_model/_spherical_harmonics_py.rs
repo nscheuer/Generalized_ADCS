@@ -43,7 +43,7 @@ pub(super) fn read_shc(
     let h = numpy
         .call_method1("asarray", (coefficients.h,))?
         .call_method1("reshape", (shape,))?;
-    Ok((epochs, g, h).into_py_any(py)?)
+    (epochs, g, h).into_py_any(py)
 }
 
 pub(super) fn vec3_from_py(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<[f64; 3]> {

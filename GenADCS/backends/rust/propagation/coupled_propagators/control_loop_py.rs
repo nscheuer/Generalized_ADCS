@@ -1013,7 +1013,7 @@ fn extract_obc_subsystem(
 }
 
 /// The OBC takes part in the loop only when it has a state machine.
-
+///
 /// Build the Python list-of-lists form of a 3x3 inertia matrix.
 fn inertia_list<'py>(
     py: Python<'py>,

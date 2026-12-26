@@ -2,18 +2,16 @@ use super::*;
 use pyo3::types::{PyList, PyModule, PyTuple};
 use pyo3::IntoPyObjectExt;
 
-fn dependencies(
-    py: Python<'_>,
-    wheel_count: usize,
-    date: f64,
-) -> (
+type Dependencies = (
     Py<PyAny>,
     Py<PyAny>,
     Py<PyAny>,
     Py<PyAny>,
     Py<PyAny>,
     Py<PyAny>,
-) {
+);
+
+fn dependencies(py: Python<'_>, wheel_count: usize, date: f64) -> Dependencies {
     let types = PyModule::import(py, "types").unwrap();
     let namespace = types.getattr("SimpleNamespace").unwrap();
     let wheels = PyList::empty(py);
@@ -36,10 +34,7 @@ fn dependencies(
     scope.set_item("state", state.clone()).unwrap();
     let callback = py
         .eval(
-            std::ffi::CStr::from_bytes_with_nul(
-                b"lambda count: (setattr(state, 'wheel_count', count), state.record)[1]\0",
-            )
-            .unwrap(),
+            c"lambda count: (setattr(state, 'wheel_count', count), state.record)[1]",
             Some(&scope),
             Some(&scope),
         )
@@ -57,18 +52,7 @@ fn dependencies(
     )
 }
 
-fn construct(
-    py: Python<'_>,
-    values: &(
-        Py<PyAny>,
-        Py<PyAny>,
-        Py<PyAny>,
-        Py<PyAny>,
-        Py<PyAny>,
-        Py<PyAny>,
-    ),
-    backend: &str,
-) -> PyResult<SimulationConfig> {
+fn construct(py: Python<'_>, values: &Dependencies, backend: &str) -> PyResult<SimulationConfig> {
     SimulationConfig::new(
         py,
         values.0.clone_ref(py),

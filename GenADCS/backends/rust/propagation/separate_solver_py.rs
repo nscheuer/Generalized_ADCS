@@ -90,7 +90,7 @@ pub(super) fn integrate_uncoupled(
         states.into_iter().flatten().collect(),
     )
     .map_err(|error| PyValueError::new_err(error.to_string()))?;
-    Ok((times.into_pyarray(py), array.into_pyarray(py)).into_py_any(py)?)
+    (times.into_pyarray(py), array.into_pyarray(py)).into_py_any(py)
 }
 
 /// Run separate orbit and attitude propagation from UTC Julian date for tf seconds.
@@ -270,7 +270,7 @@ pub(super) fn simulate_uncoupled(
     if let Some(ctx) = ctrl_ctx.as_ref() {
         attach_control_logs_to_pydict(py, samples_dict.bind(py), ctx)?;
     }
-    Ok((times.into_pyarray(py), array.into_pyarray(py), samples_dict).into_py_any(py)?)
+    (times.into_pyarray(py), array.into_pyarray(py), samples_dict).into_py_any(py)
 }
 
 /// Propagate the orbit and the attitude separately from UTC Julian date jd for tf seconds in steps

@@ -1657,7 +1657,7 @@ impl PyStateMachine {
         let res = mod_puml
             .getattr("export_state_machine_puml")?
             .call1((slf, path, title))?;
-        Ok(res.into_py_any(py)?)
+        res.into_py_any(py)
     }
 }
 
@@ -1822,7 +1822,7 @@ impl PyOBCSubsystem {
             path,
             title,
         ))?;
-        Ok(res.into_py_any(py)?)
+        res.into_py_any(py)
     }
 }
 

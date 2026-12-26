@@ -183,11 +183,11 @@ impl PyAttitudeEstimate {
             })
             .collect();
         let np = numpy(py)?;
-        Ok((
+        (
             np.call_method1("asarray", (mean,))?,
             np.call_method1("asarray", (cov,))?,
         )
-            .into_py_any(py)?)
+            .into_py_any(py)
     }
     fn __reduce__(slf: &Bound<'_, Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let this = slf.borrow();
@@ -197,7 +197,7 @@ impl PyAttitudeEstimate {
             this.mean(py)?,
             this.covariance(py)?,
         );
-        Ok((slf.get_type(), args).into_py_any(py)?)
+        (slf.get_type(), args).into_py_any(py)
     }
     fn __repr__(&self) -> String {
         format!("AttitudeEstimate(blocks={:?})", self.inner.names())
@@ -258,7 +258,7 @@ pub(crate) fn estimate_from_py(
 }
 
 pub(crate) fn estimate_to_py(py: Python<'_>, estimate: AttitudeEstimate) -> PyResult<Py<PyAny>> {
-    Ok(Py::new(py, PyAttitudeEstimate { inner: estimate })?.into_py_any(py)?)
+    Py::new(py, PyAttitudeEstimate { inner: estimate })?.into_py_any(py)
 }
 
 /// `(estimator, report)` returned by `import_estimate`.
@@ -268,7 +268,7 @@ pub(crate) fn handoff_result(
     report: EstimateHandoffReport,
 ) -> PyResult<Py<PyAny>> {
     let report = Py::new(py, PyEstimateHandoffReport { inner: report })?;
-    Ok((estimator, report).into_py_any(py)?)
+    (estimator, report).into_py_any(py)
 }
 
 /// `(class name, estimate_bias)` per sensor of a sensor list or an

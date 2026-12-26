@@ -92,11 +92,10 @@ impl PyCoupledSolver {
         environment: Py<PyAny>,
         dynamics: Py<PyAny>,
     ) -> PyResult<Py<PyAny>> {
-        Ok(self
-            .propagator
+        self.propagator
             .bind(py)
             .call_method1("step", (state, satellite, environment, dynamics))?
-            .into_py_any(py)?)
+            .into_py_any(py)
     }
 }
 

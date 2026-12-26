@@ -186,11 +186,10 @@ impl PyAutonomousStarTracker {
             return Ok(py.None());
         }
         // The default catalogue chosen for min_stars > 0.
-        Ok(py
-            .import("GenADCS.backends.rust.environment.star_catalogue")?
+        py.import("GenADCS.backends.rust.environment.star_catalogue")?
             .getattr("StarCatalogue")?
             .call_method0("default")?
-            .into_py_any(py)?)
+            .into_py_any(py)
     }
     #[getter]
     fn enabled(&self) -> bool {

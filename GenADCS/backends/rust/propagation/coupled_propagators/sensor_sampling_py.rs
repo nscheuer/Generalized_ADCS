@@ -432,7 +432,7 @@ fn star_gates(
 /// The runtime state of an attitude estimator object. `sensors` are the ADCS
 /// sensors (sensor bias blocks and QUEST weights) and `inertia_py` the
 /// satellite inertia an augmented filter falls back on.
-
+///
 /// Build the Python list-of-lists form of a 3x3 inertia matrix.
 fn inertia_list<'py>(
     py: Python<'py>,
@@ -501,7 +501,7 @@ pub(super) fn estimate_state_from_py(
             ))
         }
         "AttitudeMEKF" => {
-            let p = array::<36>(py, &e, "covariance")?;
+            let p = array::<36>(py, e, "covariance")?;
             let a = array::<9>(py, e, "acceleration_psd")?;
             Some(EstimateState::Mekf(
                 super::base::AttitudeEstimator::new(
@@ -529,7 +529,7 @@ pub(super) fn estimate_state_from_py(
             ))
         }
         "AttitudeSequentialUKF" => {
-            let p = array::<36>(py, &e, "covariance")?;
+            let p = array::<36>(py, e, "covariance")?;
             let a = array::<9>(py, e, "acceleration_psd")?;
             let base = super::base::AttitudeEstimator::new(
                 array(py, e, "quaternion")?,
@@ -556,7 +556,7 @@ pub(super) fn estimate_state_from_py(
             ))
         }
         "AttitudeBatchedUKF" => {
-            let p = array::<36>(py, &e, "covariance")?;
+            let p = array::<36>(py, e, "covariance")?;
             let a = array::<9>(py, e, "acceleration_psd")?;
             let base = super::base::AttitudeEstimator::new(
                 array(py, e, "quaternion")?,
@@ -577,7 +577,7 @@ pub(super) fn estimate_state_from_py(
             ))
         }
         "AttitudeSequentialSRUKF" => {
-            let p = array::<36>(py, &e, "covariance")?;
+            let p = array::<36>(py, e, "covariance")?;
             let a = array::<9>(py, e, "acceleration_psd")?;
             let base = super::base::AttitudeEstimator::new(
                 array(py, e, "quaternion")?,

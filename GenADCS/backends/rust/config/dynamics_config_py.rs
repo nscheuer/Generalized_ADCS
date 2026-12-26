@@ -1,4 +1,3 @@
-
 use pyo3::IntoPyObjectExt;
 
 use crate::dynamics_config::DynamicsConfigCore;
@@ -41,14 +40,18 @@ impl DynamicsConfig {
         let force_model_kinds = model_kinds(py, &forces).unwrap_or_default();
         let torque_model_kinds = model_kinds(py, &torques).unwrap_or_default();
         let inner = DynamicsConfigCore::new(force_model_kinds, torque_model_kinds);
-        Self { inner, forces, torques }
+        Self {
+            inner,
+            forces,
+            torques,
+        }
     }
 
     /// Force models as a read-only tuple; assign a new sequence to change them.
     #[getter]
     fn forces(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         // A tuple, so an in-place append raises instead of changing a copy.
-        Ok(pyo3::types::PyTuple::new(py, &self.forces)?.into_py_any(py)?)
+        pyo3::types::PyTuple::new(py, &self.forces)?.into_py_any(py)
     }
 
     #[setter]
@@ -60,7 +63,7 @@ impl DynamicsConfig {
     /// Torque models as a read-only tuple; assign a new sequence to change them.
     #[getter]
     fn torques(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Ok(pyo3::types::PyTuple::new(py, &self.torques)?.into_py_any(py)?)
+        pyo3::types::PyTuple::new(py, &self.torques)?.into_py_any(py)
     }
 
     #[setter]

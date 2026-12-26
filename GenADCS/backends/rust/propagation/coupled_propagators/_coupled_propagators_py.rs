@@ -51,7 +51,7 @@ fn output(py: Python<'_>, times: Vec<f64>, states: Vec<Vec<f64>>) -> PyResult<Py
         states.into_iter().flatten().collect(),
     )
     .map_err(|error| PyValueError::new_err(error.to_string()))?;
-    Ok((times.into_pyarray(py), array.into_pyarray(py)).into_py_any(py)?)
+    (times.into_pyarray(py), array.into_pyarray(py)).into_py_any(py)
 }
 
 /// Advance the coupled state by dt seconds from UTC Julian date jd.
@@ -374,7 +374,7 @@ pub(super) fn simulate_coupled(
     if let Some(ctx) = ctrl_ctx.as_ref() {
         attach_control_logs_to_pydict(py, samples_dict.bind(py), ctx)?;
     }
-    Ok((times.into_pyarray(py), array.into_pyarray(py), samples_dict).into_py_any(py)?)
+    (times.into_pyarray(py), array.into_pyarray(py), samples_dict).into_py_any(py)
 }
 
 /// One satellite of a constellation, with everything its thread writes.
@@ -538,6 +538,7 @@ pub(super) fn simulate_constellation_coupled(
     let total_steps = full + usize::from(remainder > 0.0);
 
     let (result, first_skips) = py.detach(
+        #[allow(clippy::type_complexity)]
         move || -> (
             Result<_, IntegrationError<PyErr>>,
             Vec<Option<(usize, f64)>>,
@@ -745,5 +746,5 @@ pub(super) fn simulate_constellation_coupled(
             samples_dict,
         ))?;
     }
-    Ok(out.into_py_any(py)?)
+    out.into_py_any(py)
 }

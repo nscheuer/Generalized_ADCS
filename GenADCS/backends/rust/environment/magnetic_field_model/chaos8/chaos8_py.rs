@@ -14,9 +14,9 @@ pub(super) struct CHAOS8 {
 impl CHAOS8 {
     #[new]
     #[pyo3(signature = (include_static = true))]
-    fn new(include_static: bool) -> PyResult<(Self, MagneticFieldModel)> {
+    fn new(include_static: bool) -> PyResult<PyClassInitializer<Self>> {
         let model = Chaos8::new(include_static).map_err(PyValueError::new_err)?;
-        Ok((Self { model }, MagneticFieldModel))
+        Ok(PyClassInitializer::from(MagneticFieldModel).add_subclass(Self { model }))
     }
 
     #[getter]

@@ -8,10 +8,9 @@ fn float_vector(py: Python<'_>, values: &Bound<'_, PyAny>) -> PyResult<Vec<f64>>
 }
 
 fn numpy_array(py: Python<'_>, values: &[f64]) -> PyResult<Py<PyAny>> {
-    Ok(py
-        .import("numpy")?
+    py.import("numpy")?
         .call_method1("array", (values.to_vec(), "float64"))?
-        .into_py_any(py)?)
+        .into_py_any(py)
 }
 
 fn bool_vector(py: Python<'_>, values: &Bound<'_, PyAny>) -> PyResult<Vec<bool>> {
@@ -137,10 +136,9 @@ impl PySpaceWeather {
 
     #[getter]
     fn estimated(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Ok(py
-            .import("numpy")?
+        py.import("numpy")?
             .call_method1("array", (self.inner.estimated().to_vec(), "bool"))?
-            .into_py_any(py)?)
+            .into_py_any(py)
     }
 
     /// Return whether the record holds the UTC day that contains the Julian date epoch_jd.

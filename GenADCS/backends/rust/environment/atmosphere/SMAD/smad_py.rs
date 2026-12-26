@@ -86,7 +86,7 @@ impl SMADAtmosphere {
             .map(|p| self.table.density_inertial([p[0], p[1], p[2]]))
             .collect();
         if ndim == 1 {
-            return Ok(values[0].into_py_any(py)?);
+            return values[0].into_py_any(py);
         }
         smad_to_numpy(py, &values, &shape[..1])
     }
@@ -99,7 +99,7 @@ impl SMADAtmosphere {
             .map(|h| self.table.density_altitude(*h))
             .collect();
         if ndim == 0 {
-            return Ok(values[0].into_py_any(py)?);
+            return values[0].into_py_any(py);
         }
         smad_to_numpy(py, &values, &shape)
     }
