@@ -1,4 +1,5 @@
 use super::*;
+use pyo3::IntoPyObjectExt;
 
 #[test]
 fn corotating_velocity_matches_rigid_rotation_and_custom_rate() {
@@ -15,12 +16,12 @@ fn corotating_velocity_matches_rigid_rotation_and_custom_rate() {
         custom[2] * p[0] - custom[0] * p[2],
         custom[0] * p[1] - custom[1] * p[0],
     ];
-    Python::with_gil(|py| {
-        let py_position = p.into_py(py);
+    Python::attach(|py| {
+        let py_position = p.into_py_any(py).unwrap();
         let actual =
-            co_rotating_atmosphere_velocity(py, py_position.as_ref(py), 0.0, Some(custom)).unwrap();
+            co_rotating_atmosphere_velocity(py, py_position.bind(py), 0.0, Some(custom)).unwrap();
         let actual: Vec<f64> = actual
-            .as_ref(py)
+            .bind(py)
             .call_method0("tolist")
             .unwrap()
             .extract()
@@ -45,9 +46,9 @@ fn nrlmsise_density_is_realistic_and_decreases_with_altitude() {
 
 #[test]
 fn nrlmsise_rejects_invalid_ap_history() {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         let module = PyModule::new(py, "_atmosphere").unwrap();
-        _atmosphere(py, module).unwrap();
+        _atmosphere(py, &module).unwrap();
         let model = module.getattr("NRLMSISE00").unwrap().call0().unwrap();
         let position = vec![6_778_137.0, 0.0, 0.0];
         let ap = vec![1.0; 6];
@@ -61,9 +62,9 @@ fn nrlmsise_rejects_invalid_ap_history() {
 
 #[test]
 fn generic_atmospheric_density_is_explicitly_unimplemented() {
-    Python::with_gil(|py| {
-        let position = vec![7_000_000.0, 0.0, 0.0].into_py(py);
-        let error = atmospheric_density(py, position.as_ref(py), 2_451_545.0).unwrap_err();
+    Python::attach(|py| {
+        let position = vec![7_000_000.0, 0.0, 0.0].into_py_any(py).unwrap();
+        let error = atmospheric_density(py, position.bind(py), 2_451_545.0).unwrap_err();
         assert!(error.is_instance_of::<pyo3::exceptions::PyNotImplementedError>(py));
     });
 }

@@ -163,7 +163,7 @@ def add_leftover_mtq_dump(
         dipole_commands[j] = min(max(dipole_commands[j] + scale * d_mtq[j], -limit), limit)
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, eq=False)
 class HoganSchaubManagement(Desaturation):
     """Continuous nullspace + optional magnetorquer wheel momentum management.
 
@@ -176,6 +176,19 @@ class HoganSchaubManagement(Desaturation):
     target_momentum: float | np.ndarray = 0.0
     mtq_gain: float = 0.0
     kind: ClassVar[int] = DESAT_HOGAN_SCHAUB
+
+    def __eq__(self, other: object) -> bool:
+        # target_momentum may be a 1-D ndarray; compare it with np.array_equal
+        # so equality always returns a bool.
+        if not isinstance(other, HoganSchaubManagement):
+            return NotImplemented
+        return (
+            self.gain == other.gain
+            and np.array_equal(np.asarray(self.target_momentum), np.asarray(other.target_momentum))
+            and self.mtq_gain == other.mtq_gain
+        )
+
+    __hash__ = None  # type: ignore[assignment]
 
     def __post_init__(self) -> None:
         self.gain = float(self.gain)

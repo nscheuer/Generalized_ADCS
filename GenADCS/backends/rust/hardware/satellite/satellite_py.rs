@@ -1,3 +1,5 @@
+use pyo3::IntoPyObjectExt;
+
 use super::*;
 
 /// Top-level satellite hardware configuration with geometry, ADCS subsystem, mode state machine and
@@ -7,8 +9,8 @@ use super::*;
 /// and state_machine to a StateMachine without arguments. obc is optional.
 #[pyclass(name = "Satellite")]
 pub(super) struct PySatellite {
-    inner: NativeSatellite<PyObject, PyObject, PyObject>,
-    obc: PyObject,
+    inner: NativeSatellite<Py<PyAny>, Py<PyAny>, Py<PyAny>>,
+    obc: Py<PyAny>,
 }
 
 #[pymethods]
@@ -17,10 +19,10 @@ impl PySatellite {
     #[pyo3(signature = (geometry, adcs=None, state_machine=None, obc=None))]
     fn new(
         py: Python<'_>,
-        geometry: PyObject,
-        adcs: Option<PyObject>,
-        state_machine: Option<PyObject>,
-        obc: Option<PyObject>,
+        geometry: Py<PyAny>,
+        adcs: Option<Py<PyAny>>,
+        state_machine: Option<Py<PyAny>>,
+        obc: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
         let adcs = match adcs {
             Some(value) if !value.is_none(py) => value,
@@ -28,7 +30,7 @@ impl PySatellite {
                 .import("GenADCS.backends.rust.hardware.ADCS_subsystem")?
                 .getattr("ADCSSubsystem")?
                 .call0()?
-                .into_py(py),
+                .into_py_any(py)?,
         };
         // Match the Python and C++ wrappers, which default to a minimal
         // StateMachine instance rather than None.
@@ -38,7 +40,7 @@ impl PySatellite {
                 .import("GenADCS.backends.python.hardware.state_machine")?
                 .getattr("StateMachine")?
                 .call0()?
-                .into_py(py),
+                .into_py_any(py)?,
         };
         let obc = obc.unwrap_or_else(|| py.None());
         Ok(Self {
@@ -48,42 +50,42 @@ impl PySatellite {
     }
 
     #[getter]
-    fn geometry(&self, py: Python<'_>) -> PyObject {
+    fn geometry(&self, py: Python<'_>) -> Py<PyAny> {
         self.inner.geometry.clone_ref(py)
     }
 
     #[setter]
-    fn set_geometry(&mut self, geometry: PyObject) {
+    fn set_geometry(&mut self, geometry: Py<PyAny>) {
         self.inner.geometry = geometry;
     }
 
     #[getter]
-    fn adcs(&self, py: Python<'_>) -> PyObject {
+    fn adcs(&self, py: Python<'_>) -> Py<PyAny> {
         self.inner.adcs.clone_ref(py)
     }
 
     #[setter]
-    fn set_adcs(&mut self, adcs: PyObject) {
+    fn set_adcs(&mut self, adcs: Py<PyAny>) {
         self.inner.adcs = adcs;
     }
 
     #[getter]
-    fn state_machine(&self, py: Python<'_>) -> PyObject {
+    fn state_machine(&self, py: Python<'_>) -> Py<PyAny> {
         self.inner.state_machine.clone_ref(py)
     }
 
     #[setter]
-    fn set_state_machine(&mut self, state_machine: PyObject) {
+    fn set_state_machine(&mut self, state_machine: Py<PyAny>) {
         self.inner.state_machine = state_machine;
     }
 
     #[getter]
-    fn obc(&self, py: Python<'_>) -> PyObject {
+    fn obc(&self, py: Python<'_>) -> Py<PyAny> {
         self.obc.clone_ref(py)
     }
 
     #[setter]
-    fn set_obc(&mut self, obc: PyObject) {
+    fn set_obc(&mut self, obc: Py<PyAny>) {
         self.obc = obc;
     }
 }

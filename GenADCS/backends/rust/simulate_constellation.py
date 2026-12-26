@@ -24,6 +24,9 @@ def _sensor_every(sat) -> int:
     adcs, obc = sat.adcs, getattr(sat, "obc", None)
     active = (
         bool(getattr(adcs, "sensors", None))
+        # The flight view carries _wheel_speed_config when wheel momentum is
+        # measured; sampling must run even with no sensors/estimator/controller.
+        or getattr(sat, "_wheel_speed_config", None) is not None
         or getattr(adcs, "estimator", None) is not None
         or getattr(adcs, "controller", None) is not None
         or getattr(adcs, "state_machine", None) is not None

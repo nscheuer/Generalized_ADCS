@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: '3.15'
           cache: pip
           cache-dependency-path: pyproject.toml
       - uses: dtolnay/rust-toolchain@stable
@@ -38,6 +38,7 @@ jobs:
           python .github/scripts/check_versions.py
           python -m pip install uv==0.13.17
           uv lock --check --offline
+      - uses: ./.github/actions/setup-hdf5
       - name: Install Python build dependencies
         shell: bash
         run: python -m pip install -e .

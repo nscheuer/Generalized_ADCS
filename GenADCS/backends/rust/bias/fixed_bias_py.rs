@@ -14,14 +14,12 @@ pub struct FixedBias {
 #[pymethods]
 impl FixedBias {
     #[new]
-    fn new(value: f64) -> PyResult<(Self, PyBias)> {
+    fn new(value: f64) -> PyResult<PyClassInitializer<Self>> {
         let inner = NativeFixedBias::new(value).map_err(PyValueError::new_err)?;
-        Ok((
-            Self { inner },
-            PyBias {
-                inner: inner.to_bias(1),
-            },
-        ))
+        Ok(PyClassInitializer::from(PyBias {
+            inner: inner.to_bias(1),
+        })
+        .add_subclass(Self { inner }))
     }
     #[getter]
     fn value(&self) -> f64 {

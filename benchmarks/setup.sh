@@ -6,12 +6,14 @@
 #     bash benchmarks/setup.sh
 #     bash benchmarks/setup.sh genadcs3-python basilisk
 #
-# Needs: python3 (>= 3.10) with venv, git, and for the 3.0 native backends the
+# Needs: python3 (3.15) with venv, git, and for the 3.0 native backends the
 # toolchain the build recipes expect:
 #     sudo apt install clang ninja-build libeigen3-dev sccache
 #     rustup (cargo), cargo install just
 # Basilisk and Orekit install from pip wheels; Orekit's Java runtime comes from
-# the jdk4py wheel, so no system Java is needed.
+# the jdk4py wheel, so no system Java is needed. Not every Basilisk/Orekit
+# wheel covers CPython 3.15 yet; install the tool from source first if pip
+# reports no matching wheel for this interpreter.
 set -euo pipefail
 
 if [[ $# -eq 0 ]]; then

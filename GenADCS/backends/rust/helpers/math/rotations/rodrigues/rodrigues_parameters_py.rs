@@ -10,7 +10,7 @@ struct Rodrigues {
 impl Rodrigues {
     #[new]
     #[pyo3(signature=(values=None))]
-    fn new(py: Python<'_>, values: Option<&PyAny>) -> PyResult<Self> {
+    fn new(py: Python<'_>, values: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
         Ok(Self {
             p: if let Some(v) = values {
                 fixed::<3>(py, v, "rotation parameters")?
@@ -26,7 +26,7 @@ impl Rodrigues {
     }
     /// Create the rotation from a Quaternion object.
     #[staticmethod]
-    fn from_quaternion(py: Python<'_>, quaternion: &PyAny) -> PyResult<Self> {
+    fn from_quaternion(py: Python<'_>, quaternion: &Bound<'_, PyAny>) -> PyResult<Self> {
         let a = qnormalize(quatarg(py, quaternion)?)?;
         let mut quaternion = a;
         if quaternion[0] < 0. {
@@ -48,72 +48,72 @@ impl Rodrigues {
                         quaternion[3] / quaternion[0],
                     ],
                 )?
-                .as_ref(py),
+                .bind(py),
             ),
         )
     }
     /// Create the rotation from the four components (w, x, y, z) of a scalar-first Hamilton
     /// quaternion.
     #[staticmethod]
-    fn from_quaternion_array(py: Python<'_>, quaternion: &PyAny) -> PyResult<Self> {
+    fn from_quaternion_array(py: Python<'_>, quaternion: &Bound<'_, PyAny>) -> PyResult<Self> {
         Self::from_quaternion(py, quaternion)
     }
     /// Create the rotation by angle (rad) about axis, a nonzero 3-vector of any length.
     #[staticmethod]
-    fn from_axis_angle(py: Python<'_>, axis: &PyAny, angle: f64) -> PyResult<Self> {
+    fn from_axis_angle(py: Python<'_>, axis: &Bound<'_, PyAny>, angle: f64) -> PyResult<Self> {
         let q = _axis_angle_to_quaternion(py, axis, angle)?;
-        Self::from_quaternion(py, q.as_ref(py))
+        Self::from_quaternion(py, q.bind(py))
     }
     /// Create the rotation from a rotation vector, the rotation axis scaled by the angle in rad.
     #[staticmethod]
-    fn from_rotation_vector(py: Python<'_>, rotation_vector: &PyAny) -> PyResult<Self> {
+    fn from_rotation_vector(py: Python<'_>, rotation_vector: &Bound<'_, PyAny>) -> PyResult<Self> {
         let q = rotation_vector_to_quaternion(py, rotation_vector)?;
-        Self::from_quaternion(py, q.as_ref(py))
+        Self::from_quaternion(py, q.bind(py))
     }
     /// Create the rotation from a 3 x 3 direction cosine matrix. Raises ValueError unless the
     /// matrix is a proper rotation (orthonormal with determinant +1).
     #[staticmethod]
-    fn from_dcm(py: Python<'_>, matrix: &PyAny) -> PyResult<Self> {
+    fn from_dcm(py: Python<'_>, matrix: &Bound<'_, PyAny>) -> PyResult<Self> {
         let q = Quaternion::from_dcm(py, matrix)?;
-        Self::from_quaternion(py, q.into_py(py).as_ref(py))
+        Self::from_quaternion(py, q.into_py_any(py)?.bind(py))
     }
     #[getter]
-    fn components(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn components(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         pyvec(py, self.p)
     }
     #[getter]
-    fn hamilton_components(&self, py: Python<'_>) -> PyResult<PyObject> {
-        rodrigues_to_quaternion(py, pyvec(py, self.p)?.as_ref(py))
+    fn hamilton_components(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        rodrigues_to_quaternion(py, pyvec(py, self.p)?.bind(py))
     }
     #[getter]
     fn norm(&self) -> f64 {
         dot(&self.p, &self.p).sqrt()
     }
     /// Return the three parameters as an array.
-    fn as_vector(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn as_vector(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         pyvec(py, self.p)
     }
     /// Return the rotation as a Quaternion object.
     fn to_quaternion(&self, py: Python<'_>) -> PyResult<Quaternion> {
-        let q = rodrigues_to_quaternion(py, pyvec(py, self.p)?.as_ref(py))?;
-        Quaternion::new(py, Some(q.as_ref(py)), "Hamilton")
+        let q = rodrigues_to_quaternion(py, pyvec(py, self.p)?.bind(py))?;
+        Quaternion::new(py, Some(q.bind(py)), "Hamilton")
     }
     /// Return the 3 x 3 direction cosine matrix R as an array. For an attitude, v_body = R v_gcrf.
-    fn to_dcm(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn to_dcm(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         self.to_quaternion(py)?.to_dcm(py)
     }
     /// Rotate a 3-vector by this rotation and return R v. For an attitude this maps GCRF
     /// coordinates into body axes.
-    fn rotate(&self, py: Python<'_>, vector_i: &PyAny) -> PyResult<PyObject> {
+    fn rotate(&self, py: Python<'_>, vector_i: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         self.to_quaternion(py)?.rotate(py, vector_i)
     }
     /// Map a 3-vector from inertial (GCRF) coordinates into body axes, v_body = R v_inertial. Same
     /// as rotate.
-    fn inertial_to_body(&self, py: Python<'_>, vector_i: &PyAny) -> PyResult<PyObject> {
+    fn inertial_to_body(&self, py: Python<'_>, vector_i: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         self.rotate(py, vector_i)
     }
     /// Map a 3-vector from body axes into inertial (GCRF) coordinates with the inverse rotation.
-    fn body_to_inertial(&self, py: Python<'_>, vector_b: &PyAny) -> PyResult<PyObject> {
+    fn body_to_inertial(&self, py: Python<'_>, vector_b: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         self.to_quaternion(py)?.body_to_inertial(py, vector_b)
     }
     /// Return a copy with the same components.
@@ -122,41 +122,45 @@ impl Rodrigues {
     }
     /// Return the inverse rotation.
     fn conjugate(&self, py: Python<'_>) -> PyResult<Self> {
-        let q = self.to_quaternion(py)?.conjugate().into_py(py);
-        Self::from_quaternion(py, q.as_ref(py))
+        let q = self.to_quaternion(py)?.conjugate().into_py_any(py)?;
+        Self::from_quaternion(py, q.bind(py))
     }
     /// Return the inverse rotation.
     fn inverse(&self, py: Python<'_>) -> PyResult<Self> {
         self.conjugate(py)
     }
     /// Return the product self times other, which applies other first and then self.
-    fn multiply(&self, py: Python<'_>, other: &PyAny) -> PyResult<Self> {
+    fn multiply(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Self> {
         let a = self.to_quaternion(py)?;
         let b = Quaternion::new(
             py,
-            Some(pyvec(py, quatarg(py, other)?)?.as_ref(py)),
+            Some(pyvec(py, quatarg(py, other)?)?.bind(py)),
             "Hamilton",
         )?;
-        let q = a.multiply(py, b.into_py(py).as_ref(py))?.into_py(py);
-        Self::from_quaternion(py, q.as_ref(py))
+        let q = a
+            .multiply(py, b.into_py_any(py)?.bind(py))?
+            .into_py_any(py)?;
+        Self::from_quaternion(py, q.bind(py))
     }
     /// Return this rotation times the inverse of reference, the rotation from reference to this
     /// one.
-    fn relative_to(&self, py: Python<'_>, reference: &PyAny) -> PyResult<Self> {
+    fn relative_to(&self, py: Python<'_>, reference: &Bound<'_, PyAny>) -> PyResult<Self> {
         let a = self.to_quaternion(py)?;
         let b = Quaternion::new(
             py,
-            Some(pyvec(py, quatarg(py, reference)?)?.as_ref(py)),
+            Some(pyvec(py, quatarg(py, reference)?)?.bind(py)),
             "Hamilton",
         )?;
-        let q = a.relative_to(py, b.into_py(py).as_ref(py))?.into_py(py);
-        Self::from_quaternion(py, q.as_ref(py))
+        let q = a
+            .relative_to(py, b.into_py_any(py)?.bind(py))?
+            .into_py_any(py)?;
+        Self::from_quaternion(py, q.bind(py))
     }
-    fn __mul__(&self, py: Python<'_>, other: &PyAny) -> PyResult<Self> {
+    fn __mul__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Self> {
         self.multiply(py, other)
     }
     #[pyo3(signature=(dtype=None))]
-    fn __array__(&self, py: Python<'_>, dtype: Option<&PyAny>) -> PyResult<PyObject> {
+    fn __array__(&self, py: Python<'_>, dtype: Option<&Bound<'_, PyAny>>) -> PyResult<Py<PyAny>> {
         let a = pyvec(py, self.p)?;
         let n = py.import("numpy")?;
         let out = if let Some(d) = dtype {

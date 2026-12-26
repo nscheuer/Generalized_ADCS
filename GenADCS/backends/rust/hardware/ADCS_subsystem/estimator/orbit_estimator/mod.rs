@@ -20,7 +20,7 @@ mod test_orbit_gnss;
 #[path = "../../../../../../tests/backends/rust/hardware/ADCS_subsystem/estimator/orbit_estimator/test_orbit_ekf.rs"]
 mod test_orbit_ekf;
 
-pub fn register(module: &pyo3::types::PyModule) -> pyo3::PyResult<()> {
+pub fn register(module: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyResult<()> {
     base_py::register(module)?;
     orbit_gnss_py::register(module)?;
     orbit_ekf_py::register(module)

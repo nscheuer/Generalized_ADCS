@@ -11,9 +11,9 @@ default = []
 python-extension = ["pyo3/extension-module"]
 
 [dependencies]
-nalgebra = "0.32"
-pyo3 = { version = "0.20" }
-numpy = { version = "0.20", features = ["nalgebra"] }
+nalgebra = "0.35"
+pyo3 = { version = "0.30" }
+numpy = { version = "0.30", features = ["nalgebra"] }
 atmosphere_native = { package = "genadcs-rust-atmosphere", path = "../../environment/atmosphere", default-features = false }
 ephemeris_native = { package = "genadcs-rust-ephemeris", path = "../../environment/ephemeris", default-features = false }
 star_catalogue_native = { package = "genadcs-rust-star-catalogue", path = "../../environment/star_catalogue", default-features = false }

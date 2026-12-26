@@ -222,13 +222,11 @@ def test_custom_draw_preserves_native_wheels(backend: str, package: str) -> None
 
 def test_python_workers_only_receive_the_model_hardware(monkeypatch: pytest.MonkeyPatch) -> None:
     """A model's unused Python controller cannot be sent to a spawned process."""
-    from concurrent.futures import ProcessPoolExecutor
-    from functools import partial
     from multiprocessing import get_context
 
     monkeypatch.setattr(
-        "GenADCS.backends.shared.montecarlo.ProcessPoolExecutor",
-        partial(ProcessPoolExecutor, mp_context=get_context("spawn")),
+        "GenADCS.backends.shared.montecarlo._pool_context",
+        lambda: get_context("spawn"),
     )
 
     def unused(*args: Any) -> None:

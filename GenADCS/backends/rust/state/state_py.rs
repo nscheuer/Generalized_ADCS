@@ -69,7 +69,7 @@ impl State {
     /// GCRF to body), rates (rad/s), position (m), velocity (m/s) and momentum (N m s).
     /// wheel_count, when given, must equal the number of wheel momenta.
     #[pyo3(signature = (wheel_count=None))]
-    fn to_record(&self, py: Python<'_>, wheel_count: Option<isize>) -> PyResult<PyObject> {
+    fn to_record(&self, py: Python<'_>, wheel_count: Option<isize>) -> PyResult<Py<PyAny>> {
         let attitude = self.attitude.borrow(py);
         let orbit = self.orbit.borrow(py);
         let internal = self.internal.borrow(py);
@@ -84,10 +84,9 @@ impl State {
                         orbit.julian_date,
                     )
                 }
-                (_, _, Some(elements)) => crate::orbital_state::OrbitalState::new_keplerian(
-                    elements,
-                    orbit.julian_date,
-                ),
+                (_, _, Some(elements)) => {
+                    crate::orbital_state::OrbitalState::new_keplerian(elements, orbit.julian_date)
+                }
             }
             .map_err(PyValueError::new_err)?,
             crate::internal_state::InternalState::new(internal.wheel_momentum.clone())
@@ -111,7 +110,7 @@ impl State {
         let dtype = np.getattr("dtype")?.call1((fields,))?;
         let kwargs = pyo3::types::PyDict::new(py);
         kwargs.set_item("dtype", dtype)?;
-        let record = np.call_method("empty", (1,), Some(kwargs))?;
+        let record = np.call_method("empty", (1,), Some(&kwargs))?;
         record.set_item(
             "quaternion",
             vec![core
@@ -123,7 +122,7 @@ impl State {
         record.set_item("position", vec![position])?;
         record.set_item("velocity", vec![velocity])?;
         record.set_item("momentum", vec![core.internal.wheel_momentum])?;
-        Ok(record.into())
+        Ok(record.unbind())
     }
 
     /// Create a state from a record or one-element array made by to_record, at julian_date (UTC),
@@ -132,37 +131,38 @@ impl State {
     #[pyo3(signature = (record, julian_date, ephemeris=None))]
     fn from_record(
         py: Python<'_>,
-        record: &PyAny,
+        record: &Bound<'_, PyAny>,
         julian_date: f64,
         ephemeris: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
         // NumPy structured scalars also have a dtype. Indexing one with 0
         // would select its quaternion instead of the whole record.
-        let value = if record.is_instance(py.import("numpy")?.getattr("ndarray")?)? {
-            record.get_item(0)?
-        } else {
-            record
-        };
+        let value: Bound<'_, PyAny> =
+            if record.is_instance(&py.import("numpy")?.getattr("ndarray")?)? {
+                record.get_item(0)?
+            } else {
+                record.clone()
+            };
         let attitude = Py::new(
             py,
             crate::attitude_state_py::AttitudeState {
-                orientation: quaternion(py, value.get_item("quaternion")?)?,
-                rates: vector3(py, value.get_item("rates")?, "rates")?,
+                orientation: quaternion(py, &value.get_item("quaternion")?)?,
+                rates: vector3(py, &value.get_item("rates")?, "rates")?,
             },
         )?;
         let orbit = Py::new(
             py,
             OrbitalState::from_cartesian(
                 py,
-                value.get_item("position")?,
-                value.get_item("velocity")?,
+                &value.get_item("position")?,
+                &value.get_item("velocity")?,
                 julian_date,
                 ephemeris,
             )?,
         )?;
         let momentum = crate::attitude_state_py::values(
             py,
-            value.get_item("momentum")?,
+            &value.get_item("momentum")?,
             "wheel_momentum",
             None,
         )?;
@@ -180,15 +180,15 @@ impl State {
     }
     /// Create the native state from a Python-backend State.
     #[staticmethod]
-    fn from_python(py: Python<'_>, state: &PyAny) -> PyResult<Self> {
+    fn from_python(py: Python<'_>, state: &Bound<'_, PyAny>) -> PyResult<Self> {
         let attitude = Py::new(
             py,
-            crate::attitude_state_py::AttitudeState::from_python(py, state.getattr("attitude")?)?,
+            crate::attitude_state_py::AttitudeState::from_python(py, &state.getattr("attitude")?)?,
         )?;
-        let orbit = Py::new(py, OrbitalState::from_python(py, state.getattr("orbit")?)?)?;
+        let orbit = Py::new(py, OrbitalState::from_python(py, &state.getattr("orbit")?)?)?;
         let internal = Py::new(
             py,
-            InternalState::from_python(py, state.getattr("internal")?)?,
+            InternalState::from_python(py, &state.getattr("internal")?)?,
         )?;
         Ok(Self {
             attitude,
@@ -197,7 +197,7 @@ impl State {
         })
     }
     /// Return a Python-backend State with the same attitude, orbit and internal states.
-    fn to_python(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn to_python(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let cls = py
             .import("GenADCS.backends.python.state")?
             .getattr("State")?;

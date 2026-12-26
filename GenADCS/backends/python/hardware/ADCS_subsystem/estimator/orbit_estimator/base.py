@@ -44,7 +44,7 @@ ORBIT_EKF = 2
 MEASUREMENT_NOISE_FRAMES = ("sensor", "ecef")
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, eq=False)
 class OrbitEstimate:
     """Run-time orbit estimate: GCRF position (m), velocity (m/s), 6x6 covariance.
 
@@ -59,6 +59,21 @@ class OrbitEstimate:
     julian_date: float = float("nan")
     valid: bool = True
     predicted: bool = False
+
+    def __eq__(self, other: object) -> bool:
+        # See AttitudeState: array fields need np.array_equal for a bool result.
+        if not isinstance(other, OrbitEstimate):
+            return NotImplemented
+        return (
+            np.array_equal(np.asarray(self.position), np.asarray(other.position))
+            and np.array_equal(np.asarray(self.velocity), np.asarray(other.velocity))
+            and np.array_equal(np.asarray(self.covariance), np.asarray(other.covariance))
+            and self.julian_date == other.julian_date
+            and self.valid == other.valid
+            and self.predicted == other.predicted
+        )
+
+    __hash__ = None  # type: ignore[assignment]
 
     def to_dict(self) -> dict[str, object]:
         """The ``orbit`` block of an estimate hand-off: plain arrays and the epoch."""

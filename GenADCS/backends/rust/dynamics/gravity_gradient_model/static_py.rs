@@ -8,11 +8,11 @@ use super::super::*;
 #[pyfunction]
 pub fn static_gravity_gradient_torque(
     py: Python<'_>,
-    position_i: &PyAny,
-    q_b_from_i: &PyAny,
-    inertia_b: &PyAny,
+    position_i: &Bound<'_, PyAny>,
+    q_b_from_i: &Bound<'_, PyAny>,
+    inertia_b: &Bound<'_, PyAny>,
     mu: f64,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let p = vec3(py, position_i, "position_i")?;
     let q = quat(py, q_b_from_i)?;
     let inertia = mat3(py, inertia_b, "inertia_b")?;

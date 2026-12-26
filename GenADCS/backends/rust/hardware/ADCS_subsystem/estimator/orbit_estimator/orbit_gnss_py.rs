@@ -18,7 +18,7 @@ impl PyOrbitGNSS {
     #[pyo3(signature=(*, measurement_noise_frame="sensor", record=None))]
     fn new(
         measurement_noise_frame: &str,
-        record: Option<&PyAny>,
+        record: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<(Self, PyOrbitEstimator)> {
         let inner = orbit_gnss(measurement_noise_frame, record_list(record)?)
             .map_err(PyValueError::new_err)?;
@@ -26,6 +26,6 @@ impl PyOrbitGNSS {
     }
 }
 
-pub fn register(module: &PyModule) -> PyResult<()> {
+pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyOrbitGNSS>()
 }

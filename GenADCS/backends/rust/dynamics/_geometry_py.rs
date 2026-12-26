@@ -1,6 +1,6 @@
 // Python and NumPy conversions for the Rust-native geometry API.
 
-fn vec3(py: Python<'_>, x: &PyAny, name: &str) -> PyResult<[f64; 3]> {
+fn vec3(py: Python<'_>, x: &Bound<'_, PyAny>, name: &str) -> PyResult<[f64; 3]> {
     let a: Vec<f64> = py
         .import("numpy")?
         .call_method1("asarray", (x,))?
@@ -15,7 +15,7 @@ fn vec3(py: Python<'_>, x: &PyAny, name: &str) -> PyResult<[f64; 3]> {
     Ok([a[0], a[1], a[2]])
 }
 
-fn quat(py: Python<'_>, x: &PyAny) -> PyResult<[f64; 4]> {
+fn quat(py: Python<'_>, x: &Bound<'_, PyAny>) -> PyResult<[f64; 4]> {
     let a: Vec<f64> = py
         .import("numpy")?
         .call_method1("asarray", (x,))?
@@ -30,7 +30,7 @@ fn quat(py: Python<'_>, x: &PyAny) -> PyResult<[f64; 4]> {
     Ok([a[0], a[1], a[2], a[3]])
 }
 
-fn mat3(py: Python<'_>, x: &PyAny, name: &str) -> PyResult<[[f64; 3]; 3]> {
+fn mat3(py: Python<'_>, x: &Bound<'_, PyAny>, name: &str) -> PyResult<[[f64; 3]; 3]> {
     let a: Vec<Vec<f64>> = py
         .import("numpy")?
         .call_method1("asarray", (x,))?
@@ -52,7 +52,7 @@ fn mat3(py: Python<'_>, x: &PyAny, name: &str) -> PyResult<[[f64; 3]; 3]> {
     ])
 }
 
-fn rows(py: Python<'_>, x: &PyAny, name: &str, cols: usize) -> PyResult<Vec<Vec<f64>>> {
+fn rows(py: Python<'_>, x: &Bound<'_, PyAny>, name: &str, cols: usize) -> PyResult<Vec<Vec<f64>>> {
     let a: Vec<Vec<f64>> = py
         .import("numpy")?
         .call_method1("asarray", (x,))?
@@ -69,7 +69,7 @@ fn rows(py: Python<'_>, x: &PyAny, name: &str, cols: usize) -> PyResult<Vec<Vec<
     Ok(a)
 }
 
-fn vals(py: Python<'_>, x: &PyAny, name: &str) -> PyResult<Vec<f64>> {
+fn vals(py: Python<'_>, x: &Bound<'_, PyAny>, name: &str) -> PyResult<Vec<f64>> {
     let a: Vec<f64> = py
         .import("numpy")?
         .call_method1("asarray", (x,))?
@@ -82,6 +82,6 @@ fn vals(py: Python<'_>, x: &PyAny, name: &str) -> PyResult<Vec<f64>> {
     Ok(a)
 }
 
-fn out(py: Python<'_>, v: [f64; 3]) -> PyObject {
-    v.to_pyarray(py).into_py(py)
+fn out(py: Python<'_>, v: [f64; 3]) -> Py<PyAny> {
+    v.to_pyarray(py).into_any().unbind()
 }

@@ -39,12 +39,12 @@ impl PyMagnetometer {
     #[pyo3(signature=(position, orientation, misalignment, saturation_value, noise, bias, estimate_bias=false))]
     fn new(
         py: Python<'_>,
-        position: &PyAny,
-        orientation: &PyAny,
-        misalignment: &PyAny,
+        position: &Bound<'_, PyAny>,
+        orientation: &Bound<'_, PyAny>,
+        misalignment: &Bound<'_, PyAny>,
         saturation_value: f64,
-        noise: &PyAny,
-        bias: &PyAny,
+        noise: &Bound<'_, PyAny>,
+        bias: &Bound<'_, PyAny>,
         estimate_bias: bool,
     ) -> PyResult<Self> {
         let p = vector::<3>(py, position, "position")?;
@@ -56,8 +56,8 @@ impl PyMagnetometer {
             None => vector::<3>(py, bias, "bias")?,
         };
         let n = matrix3(py, noise)?;
-        let mut inner = Native::new(&p, &o, &m, saturation_value, &n, &b)
-            .map_err(PyValueError::new_err)?;
+        let mut inner =
+            Native::new(&p, &o, &m, saturation_value, &n, &b).map_err(PyValueError::new_err)?;
         if let Some(model) = model {
             inner
                 .set_bias_model(&model)
@@ -67,29 +67,29 @@ impl PyMagnetometer {
         Ok(Self { inner })
     }
     #[getter]
-    fn position(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn position(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         array(py, self.inner.sensor.position.to_vec())
     }
     #[setter]
-    fn set_position(&mut self, py: Python<'_>, v: &PyAny) -> PyResult<()> {
+    fn set_position(&mut self, py: Python<'_>, v: &Bound<'_, PyAny>) -> PyResult<()> {
         self.inner.sensor.position = vector(py, v, "position")?;
         Ok(())
     }
     #[getter]
-    fn orientation(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn orientation(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         array(py, self.inner.sensor.orientation.to_vec())
     }
     #[setter]
-    fn set_orientation(&mut self, py: Python<'_>, v: &PyAny) -> PyResult<()> {
+    fn set_orientation(&mut self, py: Python<'_>, v: &Bound<'_, PyAny>) -> PyResult<()> {
         self.inner.sensor.orientation = vector(py, v, "orientation")?;
         Ok(())
     }
     #[getter]
-    fn misalignment(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn misalignment(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         array(py, self.inner.sensor.misalignment.to_vec())
     }
     #[setter]
-    fn set_misalignment(&mut self, py: Python<'_>, v: &PyAny) -> PyResult<()> {
+    fn set_misalignment(&mut self, py: Python<'_>, v: &Bound<'_, PyAny>) -> PyResult<()> {
         self.inner.sensor.misalignment = vector(py, v, "misalignment")?;
         Ok(())
     }
@@ -102,36 +102,36 @@ impl PyMagnetometer {
         self.inner.sensor.saturation_value = v;
     }
     #[getter]
-    fn noise(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn noise(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         array(py, self.inner.sensor.noise.to_vec())
     }
     #[setter]
-    fn set_noise(&mut self, py: Python<'_>, v: &PyAny) -> PyResult<()> {
+    fn set_noise(&mut self, py: Python<'_>, v: &Bound<'_, PyAny>) -> PyResult<()> {
         let n = matrix3(py, v)?;
         self.inner.sensor.noise = std::array::from_fn(|i| std::array::from_fn(|j| n[i][j]));
         Ok(())
     }
     #[getter]
-    fn noise_cholesky(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn noise_cholesky(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         array(py, self.inner.noise_cholesky.to_vec())
     }
     #[setter]
-    fn set_noise_cholesky(&mut self, py: Python<'_>, v: &PyAny) -> PyResult<()> {
+    fn set_noise_cholesky(&mut self, py: Python<'_>, v: &Bound<'_, PyAny>) -> PyResult<()> {
         let n = matrix3(py, v)?;
         self.inner.noise_cholesky = std::array::from_fn(|i| std::array::from_fn(|j| n[i][j]));
         Ok(())
     }
     #[getter]
-    fn bias(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn bias(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         array(py, self.inner.sensor.bias.to_vec())
     }
     #[setter]
-    fn set_bias(&mut self, py: Python<'_>, v: &PyAny) -> PyResult<()> {
+    fn set_bias(&mut self, py: Python<'_>, v: &Bound<'_, PyAny>) -> PyResult<()> {
         self.inner.sensor.bias = vector(py, v, "bias")?;
         Ok(())
     }
     #[getter]
-    fn bias_model(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn bias_model(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         bias_model_object(py, &self.inner.sensor.bias_model)
     }
     /// Advance the sensor bias by elapsed_seconds (s) with optional standard normal draws.
@@ -140,7 +140,7 @@ impl PyMagnetometer {
         &mut self,
         py: Python<'_>,
         elapsed_seconds: f64,
-        standard_normal_draw: Option<&PyAny>,
+        standard_normal_draw: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<()> {
         let draw = bias_draw(py, standard_normal_draw)?;
         self.inner
@@ -170,16 +170,16 @@ impl PyMagnetometer {
     fn noiseless_biasfree_measurement(
         &self,
         py: Python<'_>,
-        args: &PyTuple,
-        kwargs: Option<&PyDict>,
-    ) -> PyResult<PyObject> {
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
         let [field, q] = bind_inputs(args, kwargs, MEASUREMENT_INPUTS)?;
         array(
             py,
             self.inner
                 .noiseless_biasfree_measurement(
-                    vector(py, field, "field")?,
-                    vector(py, q, "attitude")?,
+                    vector(py, &field, "field")?,
+                    vector(py, &q, "attitude")?,
                 )
                 .to_vec(),
         )
@@ -191,16 +191,16 @@ impl PyMagnetometer {
     fn noiseless_biased_measurement(
         &self,
         py: Python<'_>,
-        args: &PyTuple,
-        kwargs: Option<&PyDict>,
-    ) -> PyResult<PyObject> {
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
         let [field, q] = bind_inputs(args, kwargs, MEASUREMENT_INPUTS)?;
         array(
             py,
             self.inner
                 .noiseless_biased_measurement(
-                    vector(py, field, "field")?,
-                    vector(py, q, "attitude")?,
+                    vector(py, &field, "field")?,
+                    vector(py, &q, "attitude")?,
                 )
                 .to_vec(),
         )
@@ -212,14 +212,17 @@ impl PyMagnetometer {
     fn noisy_biasfree_measurement(
         &self,
         py: Python<'_>,
-        args: &PyTuple,
-        kwargs: Option<&PyDict>,
-    ) -> PyResult<PyObject> {
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
         let [field, q] = bind_inputs(args, kwargs, MEASUREMENT_INPUTS)?;
         array(
             py,
             self.inner
-                .noisy_biasfree_measurement(vector(py, field, "field")?, vector(py, q, "attitude")?)
+                .noisy_biasfree_measurement(
+                    vector(py, &field, "field")?,
+                    vector(py, &q, "attitude")?,
+                )
                 .to_vec(),
         )
     }
@@ -230,19 +233,19 @@ impl PyMagnetometer {
     fn noisy_biased_measurement(
         &self,
         py: Python<'_>,
-        args: &PyTuple,
-        kwargs: Option<&PyDict>,
-    ) -> PyResult<PyObject> {
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
         let [field, q] = bind_inputs(args, kwargs, MEASUREMENT_INPUTS)?;
         array(
             py,
             self.inner
-                .noisy_biased_measurement(vector(py, field, "field")?, vector(py, q, "attitude")?)
+                .noisy_biased_measurement(vector(py, &field, "field")?, vector(py, &q, "attitude")?)
                 .to_vec(),
         )
     }
     /// Return the measurement Jacobian with respect to the sensor bias.
-    fn jacobian_bias(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn jacobian_bias(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         array(py, self.inner.jacobian_bias().to_vec())
     }
     /// Return the measurement Jacobian for the attitude error quaternion vector part.
@@ -252,9 +255,9 @@ impl PyMagnetometer {
     fn jacobian_relative_quaternion(
         &self,
         py: Python<'_>,
-        args: &PyTuple,
-        kwargs: Option<&PyDict>,
-    ) -> PyResult<PyObject> {
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
         let [field, q, d] = bind_inputs(
             args,
             kwargs,
@@ -268,9 +271,9 @@ impl PyMagnetometer {
             py,
             self.inner
                 .jacobian_relative_quaternion(
-                    vector(py, field, "field")?,
-                    vector(py, q, "attitude")?,
-                    vector(py, d, "delta quaternion")?,
+                    vector(py, &field, "field")?,
+                    vector(py, &q, "attitude")?,
+                    vector(py, &d, "delta quaternion")?,
                 )
                 .to_vec(),
         )
@@ -282,9 +285,9 @@ impl PyMagnetometer {
     fn jacobian_relative_mrp(
         &self,
         py: Python<'_>,
-        args: &PyTuple,
-        kwargs: Option<&PyDict>,
-    ) -> PyResult<PyObject> {
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
         let [field, q, d] = bind_inputs(
             args,
             kwargs,
@@ -298,9 +301,9 @@ impl PyMagnetometer {
             py,
             self.inner
                 .jacobian_relative_mrp(
-                    vector(py, field, "field")?,
-                    vector(py, q, "attitude")?,
-                    vector(py, d, "delta MRP")?,
+                    vector(py, &field, "field")?,
+                    vector(py, &q, "attitude")?,
+                    vector(py, &d, "delta MRP")?,
                 )
                 .to_vec(),
         )
@@ -312,9 +315,9 @@ impl PyMagnetometer {
     fn jacobian_relative_angle_vector(
         &self,
         py: Python<'_>,
-        args: &PyTuple,
-        kwargs: Option<&PyDict>,
-    ) -> PyResult<PyObject> {
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
         let [field, q, d] = bind_inputs(
             args,
             kwargs,
@@ -328,9 +331,9 @@ impl PyMagnetometer {
             py,
             self.inner
                 .jacobian_relative_angle_vector(
-                    vector(py, field, "field")?,
-                    vector(py, q, "attitude")?,
-                    vector(py, d, "delta angle")?,
+                    vector(py, &field, "field")?,
+                    vector(py, &q, "attitude")?,
+                    vector(py, &d, "delta angle")?,
                 )
                 .to_vec(),
         )
@@ -346,9 +349,9 @@ impl PyMagnetometer {
     fn fisher_information_matrix(
         &self,
         py: Python<'_>,
-        args: &PyTuple,
-        kwargs: Option<&PyDict>,
-    ) -> PyResult<PyObject> {
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
         let [field, q, cov] = bind_inputs(
             args,
             kwargs,
@@ -358,14 +361,14 @@ impl PyMagnetometer {
                 ("field_covariance", "cov"),
             ],
         )?;
-        let cov = matrix3(py, cov)?;
+        let cov = matrix3(py, &cov)?;
         let cov = std::array::from_fn(|i| std::array::from_fn(|j| cov[i][j]));
         array(
             py,
             self.inner
                 .fisher_information_matrix(
-                    vector(py, field, "field")?,
-                    vector(py, q, "attitude")?,
+                    vector(py, &field, "field")?,
+                    vector(py, &q, "attitude")?,
                     cov,
                 )
                 .to_vec(),

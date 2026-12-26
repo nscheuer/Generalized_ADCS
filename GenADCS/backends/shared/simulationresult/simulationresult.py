@@ -16,7 +16,24 @@ from .field_specs import FIELD_SPECS, RESULT_FIELDS, SENSOR_FIELDS as SENSOR_FIE
 from .satellite_configuration import to_satellite as rebuild_satellite
 
 
-@dataclass(slots=True)
+def _values_equal(left: Any, right: Any) -> bool:
+    """Compare nested config/metadata values, using ``np.array_equal`` on arrays."""
+    if isinstance(left, np.ndarray) or isinstance(right, np.ndarray):
+        return np.array_equal(np.asarray(left), np.asarray(right))
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(
+            _values_equal(left[key], right[key]) for key in left
+        )
+    if isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)):
+        return (
+            type(left) is type(right)
+            and len(left) == len(right)
+            and all(_values_equal(a, b) for a, b in zip(left, right, strict=True))
+        )
+    return bool(left == right)
+
+
+@dataclass(slots=True, eq=False)
 class SatelliteResult:
     """Samples for one satellite at elapsed times in seconds.
 
@@ -34,9 +51,27 @@ class SatelliteResult:
 
     times_s: np.ndarray
     fields: dict[str, np.ndarray]
-    satellite_config: dict
+    satellite_config: dict[str, Any]
     estimated_bias_sensors: list[dict[str, Any]] | None = None
     _backend: str = field(default="", init=False, repr=False)
+
+    def __eq__(self, other: object) -> bool:
+        # See AttitudeState: array fields need np.array_equal for a bool result.
+        if not isinstance(other, SatelliteResult):
+            return NotImplemented
+        return (
+            np.array_equal(np.asarray(self.times_s), np.asarray(other.times_s))
+            and self.fields.keys() == other.fields.keys()
+            and all(
+                np.array_equal(np.asarray(self.fields[name]), np.asarray(other.fields[name]))
+                for name in self.fields
+            )
+            and _values_equal(self.satellite_config, other.satellite_config)
+            and _values_equal(self.estimated_bias_sensors, other.estimated_bias_sensors)
+            and self._backend == other._backend
+        )
+
+    __hash__ = None  # type: ignore[assignment]
 
     def to_satellite(self, partial: bool = False):
         """Rebuild the satellite that produced these samples.

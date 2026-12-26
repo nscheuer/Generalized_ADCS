@@ -64,9 +64,9 @@ fn shc_parser_accepts_bundled_data_and_rejects_malformed_rows() {
 
 #[test]
 fn base_model_reports_unimplemented_model() {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         let module = PyModule::new(py, "_magnetic_field_model").unwrap();
-        _magnetic_field_model(py, module).unwrap();
+        _magnetic_field_model(py, &module).unwrap();
         let model = module.getattr("MagneticFieldModel").unwrap().call0().unwrap();
         let error = model
             .call_method1("field", (vec![6_778_137.0, 0.0, 0.0], 2_458_849.5))

@@ -1,6 +1,7 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::pyclass_init::PyClassInitializer;
+use pyo3::IntoPyObjectExt;
 
 use super::attitude_batched_ukf::{self, AttitudeBatchedUKF};
 use super::attitude_mekf_py::{parse_sensor_config, warn_skipped};
@@ -10,7 +11,11 @@ use super::base_py::PyAttitudeEstimator;
 use super::handoff::EstimateHandoff;
 use super::handoff_py;
 
-fn vector<const N: usize>(py: Python<'_>, value: &PyAny, label: &str) -> PyResult<[f64; N]> {
+fn vector<const N: usize>(
+    py: Python<'_>,
+    value: &Bound<'_, PyAny>,
+    label: &str,
+) -> PyResult<[f64; N]> {
     let arr = py
         .import("numpy")?
         .call_method1("asarray", (value, "float64"))?;
@@ -28,7 +33,7 @@ fn vector<const N: usize>(py: Python<'_>, value: &PyAny, label: &str) -> PyResul
 
 fn matrix<const R: usize, const C: usize>(
     py: Python<'_>,
-    value: &PyAny,
+    value: &Bound<'_, PyAny>,
     label: &str,
 ) -> PyResult<[[f64; C]; R]> {
     let arr = py
@@ -44,21 +49,23 @@ fn matrix<const R: usize, const C: usize>(
     Ok(std::array::from_fn(|i| std::array::from_fn(|j| rows[i][j])))
 }
 
-fn out(py: Python<'_>, value: impl IntoPy<PyObject>) -> PyResult<PyObject> {
+fn out<'py>(py: Python<'py>, value: impl IntoPyObject<'py, Target = PyAny>) -> PyResult<Py<PyAny>> {
     Ok(py
         .import("numpy")?
         .call_method1("asarray", (value,))?
         .into())
 }
 
-fn tuple3(py: Python<'_>, q: [f64; 4], w: [f64; 3], p: Mat6) -> PyResult<PyObject> {
+fn tuple3(py: Python<'_>, q: [f64; 4], w: [f64; 3], p: Mat6) -> PyResult<Py<PyAny>> {
     let a = out(py, q.to_vec())?;
     let b = out(py, w.to_vec())?;
     let c = out(py, p.to_vec())?;
-    Ok(pyo3::types::PyTuple::new(py, [a, b, c]).into())
+    Ok(pyo3::types::PyTuple::new(py, [a, b, c])?
+        .into_any()
+        .unbind())
 }
 
-fn parse_psd(py: Python<'_>, acceleration_psd: &PyAny) -> PyResult<Mat3> {
+fn parse_psd(py: Python<'_>, acceleration_psd: &Bound<'_, PyAny>) -> PyResult<Mat3> {
     let arr = py
         .import("numpy")?
         .call_method1("asarray", (acceleration_psd, "float64"))?;
@@ -96,8 +103,8 @@ impl PyAttitudeBatchedUKF {
     fn export_estimate(
         slf: PyRef<'_, Self>,
         py: Python<'_>,
-        sensors: Option<&PyAny>,
-    ) -> PyResult<PyObject> {
+        sensors: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
         let _ = sensors;
         let mut inner = slf.inner.clone();
         inner.base = slf.as_ref().inner.clone();
@@ -110,17 +117,21 @@ impl PyAttitudeBatchedUKF {
     fn import_estimate(
         slf: PyRef<'_, Self>,
         py: Python<'_>,
-        estimate: &PyAny,
-        sensors: Option<&PyAny>,
-    ) -> PyResult<PyObject> {
+        estimate: &Bound<'_, PyAny>,
+        sensors: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
         let estimate = handoff_py::estimate_from_py(py, estimate)?;
         let _ = sensors;
         let mut inner = slf.inner.clone();
         inner.base = slf.as_ref().inner.clone();
-        let report = inner.import_estimate(&estimate).map_err(PyValueError::new_err)?;
-        let init = PyClassInitializer::from(PyAttitudeEstimator { inner: inner.base.clone() })
-            .add_subclass(Self { inner });
-        handoff_py::handoff_result(py, Py::new(py, init)?.into_py(py), report)
+        let report = inner
+            .import_estimate(&estimate)
+            .map_err(PyValueError::new_err)?;
+        let init = PyClassInitializer::from(PyAttitudeEstimator {
+            inner: inner.base.clone(),
+        })
+        .add_subclass(Self { inner });
+        handoff_py::handoff_result(py, Py::new(py, init)?.into_py_any(py)?, report)
     }
 
     #[classattr]
@@ -130,18 +141,18 @@ impl PyAttitudeBatchedUKF {
     #[pyo3(signature=(quaternion, rate, covariance, acceleration_psd, alpha=1.0, beta=2.0, kappa=0.0, record=None, propagation="dynamics", inertia=None, disturbance_torques=None, control_noise=None, saturation_policy="discard", saturation_inflation=None))]
     fn new(
         py: Python<'_>,
-        quaternion: &PyAny,
-        rate: &PyAny,
-        covariance: &PyAny,
-        acceleration_psd: &PyAny,
+        quaternion: &Bound<'_, PyAny>,
+        rate: &Bound<'_, PyAny>,
+        covariance: &Bound<'_, PyAny>,
+        acceleration_psd: &Bound<'_, PyAny>,
         alpha: f64,
         beta: f64,
         kappa: f64,
-        record: Option<&PyAny>,
+        record: Option<&Bound<'_, PyAny>>,
         propagation: &str,
-        inertia: Option<&PyAny>,
-        disturbance_torques: Option<&PyAny>,
-        control_noise: Option<&PyAny>,
+        inertia: Option<&Bound<'_, PyAny>>,
+        disturbance_torques: Option<&Bound<'_, PyAny>>,
+        control_noise: Option<&Bound<'_, PyAny>>,
         saturation_policy: &str,
         saturation_inflation: Option<f64>,
     ) -> PyResult<(Self, PyAttitudeEstimator)> {
@@ -166,8 +177,8 @@ impl PyAttitudeBatchedUKF {
         let base = AttitudeEstimator::new(q, w, p, a, record)
             .map_err(PyValueError::new_err)?
             .with_options(options);
-        let inner =
-            AttitudeBatchedUKF::new(base.clone(), alpha, beta, kappa).map_err(PyValueError::new_err)?;
+        let inner = AttitudeBatchedUKF::new(base.clone(), alpha, beta, kappa)
+            .map_err(PyValueError::new_err)?;
         Ok((Self { inner }, PyAttitudeEstimator { inner: base }))
     }
 
@@ -187,7 +198,7 @@ impl PyAttitudeBatchedUKF {
     }
 
     #[getter]
-    fn ukf_params(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn ukf_params(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         out(py, self.inner.ukf_params().to_vec())
     }
 }
@@ -201,15 +212,15 @@ impl PyAttitudeBatchedUKF {
 #[pyo3(signature=(q, w, p, acceleration_psd, dt, alpha=1.0, beta=2.0, kappa=0.0))]
 fn batched_ukf_predict(
     py: Python<'_>,
-    q: &PyAny,
-    w: &PyAny,
-    p: &PyAny,
-    acceleration_psd: &PyAny,
+    q: &Bound<'_, PyAny>,
+    w: &Bound<'_, PyAny>,
+    p: &Bound<'_, PyAny>,
+    acceleration_psd: &Bound<'_, PyAny>,
     dt: f64,
     alpha: f64,
     beta: f64,
     kappa: f64,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let state = attitude_batched_ukf::predict(
         quaternion(py, q)?,
         vector(py, w, "rate")?,
@@ -235,18 +246,18 @@ fn batched_ukf_predict(
 #[pyo3(signature=(q, w, p, acceleration_psd, dt, readings, sensor_config, references=None, alpha=1.0, beta=2.0, kappa=0.0))]
 fn batched_ukf_step(
     py: Python<'_>,
-    q: &PyAny,
-    w: &PyAny,
-    p: &PyAny,
-    acceleration_psd: &PyAny,
+    q: &Bound<'_, PyAny>,
+    w: &Bound<'_, PyAny>,
+    p: &Bound<'_, PyAny>,
+    acceleration_psd: &Bound<'_, PyAny>,
     dt: f64,
-    readings: &PyAny,
-    sensor_config: &PyAny,
-    references: Option<&PyAny>,
+    readings: &Bound<'_, PyAny>,
+    sensor_config: &Bound<'_, PyAny>,
+    references: Option<&Bound<'_, PyAny>>,
     alpha: f64,
     beta: f64,
     kappa: f64,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let reading: Vec<f64> = py
         .import("numpy")?
         .call_method1("asarray", (readings, "float64"))?
@@ -270,7 +281,7 @@ fn batched_ukf_step(
     tuple3(py, state.0, state.1, state.2)
 }
 
-pub fn register(module: &PyModule) -> PyResult<()> {
+pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyAttitudeBatchedUKF>()?;
     module.add_function(wrap_pyfunction!(batched_ukf_predict, module)?)?;
     module.add_function(wrap_pyfunction!(batched_ukf_step, module)?)?;

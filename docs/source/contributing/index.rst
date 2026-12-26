@@ -42,7 +42,7 @@ Development setup
 
 Follow the :doc:`installation guide <../installation/index>` to create a
 checkout and activate its virtual environment. For all three backends, use
-CPython 3.12 and the tools in :doc:`../local_build`. From the checkout root,
+CPython 3.15 and the tools in :doc:`../local_build`. From the checkout root,
 install the pinned dependencies and editable package, then compile the
 extensions in that same environment.
 

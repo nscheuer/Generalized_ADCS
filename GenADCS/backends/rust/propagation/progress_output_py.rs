@@ -11,7 +11,7 @@ pub(crate) fn write_progress(text: &str) {
         eprint!("{text}");
         return;
     }
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         let written = || -> PyResult<()> {
             let stream = py.import("sys")?.getattr("stderr")?;
             if !stream.is_none() {

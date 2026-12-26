@@ -21,8 +21,8 @@ pub use scale_factor_error::ScaleFactorError as NativeScaleFactorError;
 #[path = "../../../tests/backends/rust/bias/test_bias.rs"]
 mod test_bias;
 
-#[pymodule]
-fn _bias(_py: Python<'_>, module: &PyModule) -> PyResult<()> {
+#[pymodule(gil_used = true)]
+fn _bias(_py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<bias_py::PyBias>()?;
     module.add_class::<fixed_bias_py::FixedBias>()?;
     module.add_class::<linear_drift_py::LinearDrift>()?;

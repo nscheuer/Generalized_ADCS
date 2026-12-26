@@ -14,6 +14,7 @@ GenADCS 3.0 is version 0.3.0 of the package. It is a rewrite of the 0.2.x `ADCS`
 - **Environment.** IGRF-14, WMM2025 (#288) and CHAOS-8.7 magnetic fields, NRLMSISE-00 driven by recorded space-weather indices (#333), the tabulated SMAD atmosphere (#332) and DE421.
 - **Star trackers.** Star catalogues, a Moon exclusion cone and a minimum star count (#341), and an Earth-limb clearance on every backend (#310).
 - **Sun sensor.** Earth albedo (earthshine) on the coarse Sun sensor (#338).
+- **Python 3.15 and current dependencies.** 3.0 requires Python 3.15 (exactly `>=3.15,<3.16`), with floors of NumPy 2.5.5, Numba 0.68.1, SciPy 1.18.1, Matplotlib 3.11.2 and h5py 3.16.0. The C++ backend builds with pybind11 3.1 and the Rust backend with PyO3 0.30, nalgebra 0.35 and the `numpy` crate 0.30. The Rust modules declare `gil_used = true`, so the free-threaded 3.15t build is not supported. See [Installation](../installation/index).
 
 ## Restored from 0.2.x
 

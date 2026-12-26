@@ -3,6 +3,7 @@ use nalgebra::{Matrix3, SVector};
 use numpy::ToPyArray;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+
 use std::f64::consts::PI;
 
 #[allow(dead_code)]
@@ -35,8 +36,8 @@ mod frame_tests;
 #[path = "../../../../../tests/backends/rust/helpers/math/frames/test_conversions.rs"]
 mod conversion_tests;
 
-#[pymodule]
-fn _frames(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
+#[pymodule(gil_used = true)]
+fn _frames(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     macro_rules! add{($($f:ident),*)=>{$(m.add_function(wrap_pyfunction!($f,m)?)?;)*}}
     add!(
         inertial_to_body_matrix,

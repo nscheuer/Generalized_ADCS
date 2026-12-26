@@ -13,11 +13,11 @@ default = []
 python-extension = ["pyo3/extension-module"]
 
 [dependencies]
-pyo3 = { version = "0.20" }
-numpy = { version = "0.20" }
+pyo3 = { version = "0.30" }
+numpy = { version = "0.30" }
 
 [dev-dependencies]
-pyo3 = { version = "0.20", features = ["auto-initialize"] }
+pyo3 = { version = "0.30", features = ["auto-initialize"] }
 
 [lints]
 workspace = true

@@ -3,10 +3,9 @@ Local Build
 
 Build the three backends and the HTML documentation from a source checkout.
 The first native build may take several minutes. Choose your operating system.
-Python 3.10 or newer is required. The Rust backend builds on Python 3.10 to
-3.12 only: its ``pyo3`` 0.20 bindings refuse newer interpreters, so create the
-virtual environment with one of those versions (for example
-``python3.12 -m venv venv``) if you want all three backends.
+Python 3.15 is required. The Rust backend uses ``pyo3`` 0.30, so create the
+virtual environment with Python 3.15 (for example
+``python3.15 -m venv venv``) to build all three backends.
 
 .. tab-set::
 
@@ -57,7 +56,7 @@ virtual environment with one of those versions (for example
    .. tab-item:: Windows
       :sync: windows
 
-      Use PowerShell with Python 3.10+, Git, Visual Studio Build Tools with the
+      Use PowerShell with Python 3.15, Git, Visual Studio Build Tools with the
       C++ workload, CMake, Ninja, and Rust (rustup) installed. Activate a
       native Windows virtual environment:
 
@@ -113,9 +112,8 @@ virtual environment with one of those versions (for example
    .. tab-item:: macOS
       :sync: macos
 
-      Install Xcode Command Line Tools and Homebrew. Use Python 3.10+ rather
-      than the system Python, and Python 3.10 to 3.12 for the Rust backend
-      (Homebrew's ``python3`` may be newer).
+      Install Xcode Command Line Tools and Homebrew. Use Python 3.15 rather
+      than the system Python (Homebrew's ``python3`` may be newer).
 
       .. code-block:: bash
 

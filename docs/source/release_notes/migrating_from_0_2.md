@@ -2,7 +2,7 @@
 
 GenADCS 3.0 (package version 0.3.0) is a rewrite, not an upgrade. The 0.2.x package is on PyPI as `generalized-adcs` and imports as `ADCS`. The 3.0 package imports as `GenADCS`. Code written for 0.2.x does not run unchanged: the simulation entry point, the configuration objects and the quaternion convention all differ. The 0.2.2 documentation stays available from the version selector in the sidebar.
 
-Install 3.0 in its own environment, as the two packages are separate. See the {doc}`installation guide <../installation/index>`.
+Install 3.0 in its own environment, as the two packages are separate. See the {doc}`installation guide <../installation/index>`. 3.0 requires Python 3.15 only (`>=3.15,<3.16`) and current dependency floors: NumPy 2.5.5, Numba 0.68.1, SciPy 1.18.1, Matplotlib 3.11.2 and h5py 3.16.0. The free-threaded Python 3.15t build is not supported: the Rust modules use the GIL.
 
 ## Check these first
 
