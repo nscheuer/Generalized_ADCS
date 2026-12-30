@@ -67,6 +67,12 @@ Method
   durations for even sample counts). Results archived before 3.0 used the
   upper middle duration for even counts instead. The archived sample counts
   vary with the tool and the duration of the run.
+* **Repeatability:** the suite ran three times on the same laptop, and the
+  charts show the run closest to the median of the three. Between runs, the
+  one-orbit rates of the Python backend varied most: 87,000 to 122,000 steps
+  per second with attitude and 68,000 to 119,000 in the orbit benchmark. The
+  other rates differed by 3% to 30%. Small gaps between tools are within this
+  variation.
 * **Accuracy:** the reference is classic RK4 in 40-digit decimal arithmetic
   at three step sizes with two Richardson extrapolations, evaluated at the
   epoch of each tool's own final orbit and attitude state. The scenario uses

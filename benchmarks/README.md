@@ -28,6 +28,15 @@ If no tool produces a final state, the command exits with an explanation
 and leaves the previous results intact. Run the regression checks with
 `python -m unittest discover -s benchmarks -p test_reference.py`.
 
+Basilisk 2.12.2 does not support Python 3.15, which GenADCS 3.0 requires. For
+the recorded results, `.bench/genadcs3` used Python 3.15 and the other three
+environments used Python 3.12. `setup.sh` keeps an environment that already
+exists, so create `.bench/basilisk` with an older Python before running it.
+
+If the C++ build cannot find Python after you change Python versions, rename
+`build/genadcs_cpp_ninja` and build again. Its cached settings still point to
+the old version.
+
 ## Scenario
 
 | | |
@@ -54,7 +63,7 @@ Two scenarios:
 ## Method
 
 * **Speed**: wall-clock time of the propagation call (including each tool's per-step recording), after building the simulation and a warm-up run, both untimed. The headline uses one full orbit and the median of at least 3 runs; fast tools repeat until 2 s of samples are collected (max 20 runs). Reported as simulation steps per second.
-* **First use** can take longer. The untimed warm-up excludes initial Numba compilation from the reported Python step rate.
+* **First use** can take longer. After a fresh install, compiling the Python backend took 15 minutes on a busy 8-core laptop. Later starts load the cached code in seconds. The untimed warm-up excludes initial Numba compilation from the reported Python step rate.
 * **Accuracy** uses 40-digit decimal RK4 at three step sizes and two Richardson extrapolations. The reference matches the final orbital epoch (`reference_time_s`) and, when present, the attitude epoch (`attitude_reference_time_s`). The two can differ by nanoseconds in 2.x. Attitude error is the angle between the final inertial-to-body rotation matrices.
 * **Precision** is reported as the last extrapolation correction before float64 rounding. This estimates integration convergence. The earlier published tables and charts used SciPy DOP853 at a relative tolerance of 1e-13 and the nominal grid time. Regenerate them together with the results before comparing absolute errors across versions.
 * **Isolation**: each tool runs in its own virtual environment (`.bench/<tool>`), launched by `run_all.py` as a subprocess.
