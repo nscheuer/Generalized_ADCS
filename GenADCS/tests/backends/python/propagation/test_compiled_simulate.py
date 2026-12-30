@@ -86,7 +86,9 @@ def test_compiled_solver(environment, kind):
     orbit = None
     if kind == "rk4":
         solver = g.CoupledSolver(g.CoupledRK4Propagator(DT), tf=2 * DT, progress=False)
-        loop = coupled_rk4_propagator._integrate_chunk
+        # An empty ADCS takes the dynamics-only chunk; the full chunk is
+        # exercised by the estimator/controller cases below.
+        loop = coupled_rk4_propagator._integrate_chunk_dynamics
     elif kind == "dop853":
         solver = g.CoupledSolver(
             g.CoupledDOP853Propagator(DT), tf=2 * DT, progress=False

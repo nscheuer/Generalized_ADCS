@@ -366,6 +366,47 @@ def _integrate_chunk(
     return y
 
 
+@njit(cache=True, nogil=True)
+def _integrate_chunk_dynamics(
+    y: np.ndarray,
+    initial_jd: float,
+    dt: float,
+    full_steps: int,
+    remainder: float,
+    p: _Runtime,
+    output: np.ndarray,
+    start: int,
+    count: int,
+    record_every: int,
+    seed: int,
+    stages,
+) -> np.ndarray:
+    """Dynamics-only RK4 chunk for runs with no sensor/estimator/control tick.
+
+    ``_integrate_chunk`` types every tick helper (sensors, all estimators,
+    controllers, OBC/ADCS state machines) even when ``sensor_every``,
+    ``obc_every`` and ``adcs_sm_every`` are all zero, so a bare simulation
+    compiled the whole ADCS stack.  This variant reaches only the derivative
+    chain, and is used only when no tick can ever fire and no control log is
+    requested (see ``CoupledRK4Propagator._run``).
+    """
+    for row in range(start, start + count):
+        elapsed_s = row * dt
+        step_dt = remainder if row == full_steps else dt
+        epoch_jd = initial_jd + elapsed_s / SECONDS_PER_DAY
+        y = _rk4_step(y, epoch_jd, step_dt, stages)
+        check_integration_state(y, p.radius)
+        completed = row + 1
+        if completed <= full_steps and p.disturbance_factors.shape[0]:
+            refresh_body_disturbances(p, seed, completed)
+        if completed % record_every == 0:
+            rec_idx = completed // record_every
+            output[rec_idx, :] = y
+        elif completed == full_steps + int(remainder > 0.0):
+            output[-1, :] = y
+    return y
+
+
 def sensor_workspace(
     satellite: Satellite,
     environment: Environment,
@@ -937,6 +978,52 @@ class CoupledRK4Propagator:
                 ctrl_log_flags,
                 *logs,
                 *feedforward,
+            )
+
+        dynamics_only = (
+            not progress
+            and sensor_every == 0
+            and obc_every == 0
+            and adcs_sm_every == 0
+            and not ctrl_rt.enabled
+            and not ctrl_log_flags
+            and orbit_rt.kind == ORBIT_NONE
+            and not np.any(est_rt.kinds)
+            and est_rt.thruster_changes.size == 0
+        )
+        if dynamics_only:
+            # No tick helper is reachable; skip compiling the ADCS stack.
+            # ``initial_tick`` and the t=0 control row are already guarded by
+            # the same conditions above.
+            for start in range(0, step_count, SIGNAL_CHUNK_STEPS):
+                count = min(SIGNAL_CHUNK_STEPS, step_count - start)
+                y = _integrate_chunk_dynamics(
+                    y,
+                    state.orbit.julian_date,
+                    self.dt,
+                    full_steps,
+                    remainder,
+                    runtime,
+                    output,
+                    start,
+                    count,
+                    record_every,
+                    seed,
+                    _stage_runtime(runtime),
+                )
+            return run_outputs(
+                elapsed,
+                output,
+                sensor_every,
+                est_rt,
+                orbit_rt,
+                clean,
+                reading,
+                estimates,
+                has_sm,
+                logs[0],
+                ctrl_log_flags,
+                logs[1:],
             )
 
         head = (state.orbit.julian_date, self.dt, full_steps, remainder, runtime, output)
