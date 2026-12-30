@@ -632,7 +632,7 @@ def test_quiet_dop853_releases_chunks_between_sparse_samples(monkeypatch) -> Non
     )
 
     env, state, sat, dyn, _ = _make_setup(with_adcs=False)
-    integrate = dop._integrate_adaptive_chunk
+    integrate = dop._integrate_adaptive_dynamics
     buffers = []
 
     def capture(*args):
@@ -645,7 +645,7 @@ def test_quiet_dop853_releases_chunks_between_sparse_samples(monkeypatch) -> Non
         return times, owner, *other
 
     monkeypatch.setattr(dop, "SIGNAL_CHUNK_STEPS", 2)
-    monkeypatch.setattr(dop, "_integrate_adaptive_chunk", capture)
+    monkeypatch.setattr(dop, "_integrate_adaptive_dynamics", capture)
     times, _ = CoupledDOP853Propagator(0.125, max_step=0.125).integrate(
         state, sat, env, dyn, tf=2.0, record_every=8, progress=False,
     )

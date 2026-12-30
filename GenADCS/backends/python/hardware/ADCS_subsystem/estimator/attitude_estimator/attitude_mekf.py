@@ -437,3 +437,128 @@ def step_with_diagnostics(
         error[3:] = truth_w - w
         diagnostics[log_fields.NEES] = attitude_nees(p, error)
     return q, w, p
+
+
+@njit(cache=True, nogil=True)
+def _correct_gyro_reading(
+    q: np.ndarray,
+    w: np.ndarray,
+    p: np.ndarray,
+    value: np.ndarray,
+    orientation_i: np.ndarray,
+    misalignment_i: np.ndarray,
+    bias_i: np.ndarray,
+    chol_i: np.ndarray,
+    scalars_i: np.ndarray,
+    sensor_idx: int,
+    skipped: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    mounting_q = normalize_quaternion(multiply(misalignment_i, orientation_i))
+    mount = quaternion_to_dcm(mounting_q)
+    noise = np.empty((3, 3))
+    for row in range(3):
+        for column in range(3):
+            noise[row, column] = 0.0
+            for k in range(3):
+                noise[row, column] += chol_i[row, k] * chol_i[column, k]
+    h = np.zeros((3, 6))
+    h[:, 3:] = mount
+    residual = value - bias_i[:3] - mount @ w
+    if saturated(SENSOR_GYROSCOPE, value, scalars_i):
+        residual, noise, keep = linear_observation(value, scalars_i, residual, noise, h, p)
+        if not np.any(keep):
+            return q, w, p
+    try:
+        q, w, p = correct(q, w, p, residual, h, noise)
+    except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
+        if skipped is not None:
+            skipped[sensor_idx] += 1.0
+        else:
+            report_skipped_update(sensor_idx)
+    return q, w, p
+
+
+@njit(cache=True, nogil=True)
+def _correct_tracker_reading(
+    q: np.ndarray,
+    w: np.ndarray,
+    p: np.ndarray,
+    value: np.ndarray,
+    orientation_i: np.ndarray,
+    misalignment_i: np.ndarray,
+    chol_i: np.ndarray,
+    sensor_idx: int,
+    skipped: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    mounting_q = normalize_quaternion(multiply(misalignment_i, orientation_i))
+    noise = np.empty((3, 3))
+    for row in range(3):
+        for column in range(3):
+            noise[row, column] = 0.0
+            for k in range(3):
+                noise[row, column] += chol_i[row, k] * chol_i[column, k]
+    try:
+        q, w, p = correct_star_tracker(q, w, p, value, mounting_q, noise)
+    except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
+        if skipped is not None:
+            skipped[sensor_idx] += 1.0
+        else:
+            report_skipped_update(sensor_idx)
+    return q, w, p
+
+
+def step_py(
+    q: np.ndarray,
+    w: np.ndarray,
+    p: np.ndarray,
+    acceleration_psd: np.ndarray,
+    dt: float,
+    readings: np.ndarray,
+    sensor_config: tuple[np.ndarray, ...],
+    references: np.ndarray | None = None,
+    model: tuple[np.ndarray, ...] | None = None,
+    inputs: tuple[np.ndarray, ...] | None = None,
+    skipped: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Python counterpart of ``step`` compiling only active prediction/sensor kernels."""
+    if model is not None and model[0][0] == 1:
+        q, w, p = predict_dynamics(q, w, p, acceleration_psd, dt, model, inputs)
+    else:
+        q, w, p = predict(q, w, p, acceleration_psd, dt)
+    (
+        code, orientation, misalignment, bias, chol, _normal, _fov, _scalars, enabled, offsets,
+        _counts, _starts,
+    ) = sensor_config
+    for i in range(code.size):
+        if not enabled[i]:
+            continue
+        kind = int(code[i])
+        if kind in (
+            SENSOR_MAGNETOMETER,
+            SENSOR_COARSE_SUN_SENSOR,
+            SENSOR_FINE_SUN_SENSOR,
+            SENSOR_FINE_EARTH_SENSOR,
+        ):
+            q, w, p = update_direction(
+                q, w, p, readings, sensor_config, references, False, i, skipped=skipped
+            )
+            continue
+        if kind != SENSOR_GYROSCOPE and kind != SENSOR_AUTONOMOUS_STAR_TRACKER:
+            continue
+        offset = int(offsets[i])
+        width = int(SENSOR_WIDTHS[kind])
+        value = readings[offset : offset + width]
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER and value.size == 4 and not np.any(value):
+            continue
+        if not np.all(np.isfinite(value)):
+            continue
+        if kind == SENSOR_GYROSCOPE:
+            q, w, p = _correct_gyro_reading(
+                q, w, p, value, orientation[i], misalignment[i], bias[i], chol[i], _scalars[i],
+                i, skipped,
+            )
+        else:
+            q, w, p = _correct_tracker_reading(
+                q, w, p, value, orientation[i], misalignment[i], chol[i], i, skipped
+            )
+    return q, w, p

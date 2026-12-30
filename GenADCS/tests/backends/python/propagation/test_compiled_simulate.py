@@ -23,7 +23,10 @@ from GenADCS.backends.python.propagation.coupled_propagators import (
 from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
     _Runtime,
 )
-from GenADCS.backends.python.propagation.uncoupled import _simulate_uncoupled_loop
+from GenADCS.backends.python.propagation.uncoupled import (
+    _kepler_rk4_att_chunk,
+    _sgp4_ref_att_chunk,
+)
 from GenADCS.tests.conformance.propagation.sgp4_reference import TEME_CASES
 
 pytestmark = pytest.mark.skipif(
@@ -93,23 +96,24 @@ def test_compiled_solver(environment, kind):
         solver = g.CoupledSolver(
             g.CoupledDOP853Propagator(DT), tf=2 * DT, progress=False
         )
-        loop = coupled_dop853_propagator._integrate_adaptive_chunk
+        loop = coupled_dop853_propagator._integrate_adaptive_dynamics
     else:
         if kind == "split":
             orbital = g.KeplerianOrbitalPropagator(DT)
             attitude = g.RK4AttitudePropagator(DT)
+            loop = _kepler_rk4_att_chunk
         else:
             tle = TEME_CASES[7][:2]
             orbit = g.OrbitalState.from_tle(*tle)
             orbital = g.SGP4OrbitalPropagator(DT, tle)
             attitude = ReferenceAttitudePropagator(DT, "nadir")
+            loop = _sgp4_ref_att_chunk
         solver = g.Solver(
             orbital=g.OrbitalSolver(orbital),
             attitude=g.AttitudeSolver(attitude),
             tf=2 * DT,
             progress=False,
         )
-        loop = _simulate_uncoupled_loop
     out = _run(environment, g.ADCSSubsystem(), solver, orbit)
     if kind != "sgp4_reference":
         # Torque-free spin about a principal axis.

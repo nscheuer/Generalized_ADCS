@@ -203,6 +203,23 @@ def orbit_tick(
     return y[layout.ORBIT].copy()
 
 
+def orbit_tick_py(
+    rt: OrbitRuntime,
+    y: np.ndarray,
+    julian_date: float,
+    dt: float,
+    reading_row: np.ndarray,
+    sensor_config: SensorConfig,
+    estimates_row: np.ndarray,
+) -> np.ndarray:
+    """Python wrapper that skips compiling ``orbit_tick`` when no orbit filter exists."""
+    if rt.kind == ORBIT_NONE:
+        if rt.sources.selected and rt.use_estimated:
+            return np.full(6, np.nan)
+        return y[layout.ORBIT].copy()
+    return orbit_tick(rt, y, julian_date, dt, reading_row, sensor_config, estimates_row)
+
+
 @njit(cache=True, nogil=True, inline="always")
 def missing_goal_orbit(rt: OrbitRuntime | None) -> bool:
     """Whether the selected navigation source has yet to supply any orbit."""

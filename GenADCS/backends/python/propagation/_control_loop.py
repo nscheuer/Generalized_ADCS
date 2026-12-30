@@ -37,6 +37,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import 
     init_controller_work,
     prepare_controllers,
     step_controller,
+    step_controller_py,
     sync_actuator_enable,
     validate_desaturation_targets,
 )
@@ -1224,6 +1225,405 @@ def record_control_row(
     last_ref_torque: np.ndarray,
 ) -> None:
     """Record state-machine trace and controller logs for one output row."""
+    if obc_every > 0:
+        sm_trace[rec_idx, 0] = active_obc_mode
+    if adcs_sm_every > 0:
+        sm_trace[rec_idx, 1] = active_adcs_mode
+        sm_trace[rec_idx, 2] = active_adcs_goal
+    if obc_every > 0 or adcs_sm_every > 0:
+        sm_trace[rec_idx, 3] = enabled_bitmask(runtime.thruster_enabled)
+    if ctrl_log_flags:
+        if ctrl_log_flags & ctrl.GOAL:
+            gq, gw = evaluate_goal(
+                active_adcs_goal,
+                adcs_sm_runtime.goal_kinds,
+                adcs_sm_runtime.goal_params,
+                y,
+                cur_jd,
+                runtime,
+            )
+            ctrl_log[rec_idx, 0:4] = gq
+            ctrl_log[rec_idx, 4:7] = gw
+        if ctrl_log_flags & ctrl.FEEDFORWARD_TORQUE:
+            ctrl_log[rec_idx, 7:10] = last_ff_torque
+        if ctrl_log_flags & ctrl.FEEDFORWARD_ATTITUDE:
+            ctrl_log[rec_idx, 10:14] = last_ff_q
+        if ctrl_log_flags & ctrl.FEEDFORWARD_RATE:
+            ctrl_log[rec_idx, 14:17] = last_ff_w
+        if ctrl_log_flags & ctrl.REFERENCE_TORQUE:
+            ctrl_log[rec_idx, 17:20] = last_ref_torque
+        if (ctrl_log_flags & ctrl.COMMANDED_WHEEL_TORQUE) and runtime.requested_wheel.size > 0:
+            cmd_wheel_log[rec_idx, :] = runtime.requested_wheel
+        if (ctrl_log_flags & ctrl.COMMANDED_MAGNETIC_DIPOLE) and runtime.requested_dipole.size > 0:
+            cmd_dipole_log[rec_idx, :] = runtime.requested_dipole
+
+
+# ---------------------------------------------------------------------------
+# Python dispatchers for control loop (compile only active subsystems/laws)
+# ---------------------------------------------------------------------------
+
+
+def step_obc_and_sm_py(
+    y: np.ndarray,
+    elapsed_s: float,
+    cur_jd: float,
+    dt_obc: float,
+    on_obc: bool,
+    on_adcs_sm: bool,
+    runtime: RuntimeParameters,
+    sensor_config: SensorConfig,
+    adcs_sm_runtime: ADCSSMRuntime,
+    obc_runtime: OBCRuntime,
+    obc_work: np.ndarray,
+    adcs_work: np.ndarray,
+    estimator_kind: int,
+    estimate_q: np.ndarray,
+    estimate_w: np.ndarray,
+    active_obc_mode: int,
+    active_adcs_mode: int,
+    active_adcs_goal: int,
+    pending_cmd_mode: int,
+    pending_cmd_goal: int,
+    rw_enabled: np.ndarray,
+    mtq_enabled: np.ndarray,
+    base_wheel_max: np.ndarray,
+    base_mtq_max: np.ndarray,
+    ctrl_rt: ControllerRuntime,
+    thruster_changes: np.ndarray,
+    cov_trace: float = -1.0,
+    est_work: np.ndarray | None = None,
+    orbit_rt: OrbitRuntime | None = None,
+):
+    """Python counterpart of ``step_obc_and_sm`` compiling only active SMs."""
+    if cov_trace < 0.0:
+        cov_trace = np.nan
+    old_thrusters = snapshot_thrusters(thruster_changes, runtime)
+    hw_dirty = False
+    was_latched = obc_work[3] != 0.0
+    if on_obc:
+        (
+            ace_rad,
+            _cov_ignored,
+            in_eclipse,
+            rate_err,
+            sun_x,
+            sun_y,
+            sun_z,
+            est_valid,
+            body_rate,
+            onboard,
+            pending,
+        ) = compute_obc_cond_inputs(
+            obc_runtime,
+            adcs_sm_runtime,
+            active_adcs_goal,
+            y,
+            cur_jd,
+            runtime,
+            estimator_kind,
+            estimate_q,
+            estimate_w,
+            np.empty((0, 0)),
+            bool(est_work is not None and est_work[UNAVAILABLE] != 0.0),
+            bool(est_work is not None and est_work[FAULT_AGE] > 0),
+            bool(est_work is not None and est_work[GYRO_VALID] != 0),
+            orbit_rt,
+        )
+        if est_work is not None:
+            obc_work[ESTIMATOR_FAILED_SLOT] = 1.0 if est_work[FAULT_AGE] > 0 else 0.0
+            if est_work[UNAVAILABLE]:
+                cov_trace = np.nan
+        previous_obc_mode = active_obc_mode
+        active_obc_mode, cmd_m, cmd_g, entered_s, _ = _step_obc_core(
+            y,
+            elapsed_s,
+            cur_jd,
+            dt_obc,
+            obc_runtime,
+            obc_work,
+            ace_rad,
+            cov_trace,
+            in_eclipse,
+            rate_err,
+            sun_x,
+            sun_y,
+            sun_z,
+            est_valid,
+            body_rate,
+            onboard,
+            pending,
+            (sensor_config[8], rw_enabled, mtq_enabled, runtime.thruster_enabled),
+        )
+        check_obc_inputs(obc_runtime, obc_work, previous_obc_mode, elapsed_s, orbit_rt)
+        hw_dirty = entered_s >= 0
+        pending_cmd_mode, pending_cmd_goal = _merge_adcs_command(
+            pending_cmd_mode, pending_cmd_goal, cmd_m, cmd_g
+        )
+
+    if on_obc or on_adcs_sm or was_latched:
+        discard_fault_timeline(
+            elapsed_s, obc_runtime, obc_work, adcs_sm_runtime, adcs_work, was_latched
+        )
+    if on_adcs_sm:
+        prev_am = active_adcs_mode
+        active_adcs_mode, active_adcs_goal = step_adcs_sm(
+            elapsed_s, adcs_sm_runtime, adcs_work, pending_cmd_mode, pending_cmd_goal
+        )
+        pending_cmd_mode = -1
+        pending_cmd_goal = -1
+        if active_adcs_mode != prev_am:
+            apply_hw_mask(
+                adcs_sm_runtime.mode_sensor_mask[active_adcs_mode], sensor_config[8]
+            )
+            apply_hw_mask(adcs_sm_runtime.mode_rw_mask[active_adcs_mode], rw_enabled)
+            apply_hw_mask(adcs_sm_runtime.mode_mtq_mask[active_adcs_mode], mtq_enabled)
+            apply_hw_mask(
+                adcs_sm_runtime.mode_thruster_mask[active_adcs_mode], runtime.thruster_enabled
+            )
+            hw_dirty = True
+
+    if hw_dirty:
+        navigation = None
+        if orbit_rt is not None and orbit_rt.use_estimated:
+            if orbit_rt.status[0]:
+                navigation = orbit_rt.x
+            elif orbit_rt.sources.selected:
+                navigation = np.full(6, np.nan)
+        measured = orbit_rt.wheels.speed if orbit_rt is not None else None
+        end_actuator_interval(
+            thruster_changes,
+            old_thrusters,
+            rw_enabled,
+            mtq_enabled,
+            elapsed_s,
+            y,
+            runtime,
+            navigation,
+            measured,
+        )
+        sync_actuator_enable(
+            rw_enabled,
+            mtq_enabled,
+            base_wheel_max,
+            base_mtq_max,
+            ctrl_rt,
+            runtime.requested_wheel,
+            runtime.requested_dipole,
+        )
+        apply_plant_limits(runtime)
+
+    return (
+        int(active_obc_mode),
+        int(active_adcs_mode),
+        int(active_adcs_goal),
+        int(pending_cmd_mode),
+        int(pending_cmd_goal),
+    )
+
+
+def step_ctrl_py(
+    y: np.ndarray,
+    elapsed_s: float,
+    cur_jd: float,
+    dt_ctrl: float,
+    on_ctrl: bool,
+    runtime: RuntimeParameters,
+    sensor_config: SensorConfig,
+    reading_row: np.ndarray,
+    estimator_kind: int,
+    estimate_q: np.ndarray,
+    estimate_w: np.ndarray,
+    ctrl_rt: ControllerRuntime,
+    adcs_sm_runtime: ADCSSMRuntime,
+    ctrl_work: np.ndarray,
+    default_ctrl_idx: int,
+    prev_ctrl_idx: int,
+    active_adcs_mode: int,
+    active_adcs_goal: int,
+    last_ff_torque: np.ndarray,
+    last_ff_q: np.ndarray,
+    last_ff_w: np.ndarray,
+    last_ref_torque: np.ndarray,
+    goal_y: np.ndarray | None = None,
+    orbit_missing: bool = False,
+    orbit_rt: OrbitRuntime | None = None,
+    est_work: np.ndarray | None = None,
+    loaded_kind: int = 0,
+):
+    """Python counterpart of ``step_ctrl`` compiling only the active controller."""
+    if on_ctrl and ctrl_rt.enabled:
+        ctrl_idx = (
+            int(adcs_sm_runtime.mode_default_controller[active_adcs_mode])
+            if adcs_sm_runtime.enabled
+            else int(default_ctrl_idx)
+        )
+        changed = ctrl_idx != prev_ctrl_idx
+        if changed:
+            ctrl_work[:] = 0.0
+            prev_ctrl_idx = ctrl_idx
+        law = int(ctrl_rt.kinds[ctrl_idx])
+        independent = law in (CTRL_NONE, CTRL_BDOT, CTRL_BCROSS)
+        selected = orbit_rt is not None and orbit_rt.sources.selected
+        target = (
+            int(adcs_sm_runtime.goal_kinds[active_adcs_goal])
+            if active_adcs_goal > 0
+            else GOAL_NONE
+        )
+        ctrl_q = estimate_q if estimator_kind else y[layout.QUATERNION]
+        ctrl_w = estimate_w if estimator_kind else y[layout.RATES]
+        wheel_momentum = y[layout.WHEEL_MOMENTUM]
+        inhibit = estimator_kind < 0
+        uses_estimate = True
+        if orbit_rt is not None and selected and not independent:
+            options = orbit_rt.sources
+            if orbit_rt.wheels.speed.size:
+                wheel_momentum = orbit_rt.wheels.momentum
+            uses_wheels = law in (CTRL_ATTITUDE, CTRL_CUSTOM) or (
+                law in (CTRL_LOVERA, CTRL_WISNIEWSKI, CTRL_WISNIEWSKI_PD)
+                and ctrl_rt.params[ctrl_idx, 1] != 0.0
+            )
+            needs_attitude = target not in (GOAL_NONE, GOAL_ANGULAR_RATE) or law == CTRL_CUSTOM
+            if options.ideal_attitude:
+                ctrl_q = y[layout.QUATERNION]
+            elif estimator_kind <= 0 and not needs_attitude:
+                ctrl_q = np.array([1.0, 0.0, 0.0, 0.0])
+            if options.ideal_rate:
+                ctrl_w = y[layout.RATES]
+            rate_valid = estimator_kind > 0
+            if loaded_kind in (EST_QUEST, EST_TRIAD, EST_REQUEST):
+                rate_valid = est_work is not None and est_work[GYRO_VALID] != 0
+            missing = ""
+            if needs_attitude and not options.ideal_attitude and estimator_kind <= 0:
+                missing = "attitude"
+            elif not options.ideal_rate and not rate_valid:
+                missing = "angular_rate"
+            elif orbit_missing and target not in (
+                GOAL_NONE, GOAL_QUATERNION, GOAL_ANGULAR_RATE, GOAL_VECTOR, GOAL_TWO_VECTOR
+            ):
+                missing = "orbit"
+            elif uses_wheels and not np.all(np.isfinite(wheel_momentum)):
+                missing = "wheel_momentum"
+            uses_estimate = not options.ideal_rate or (
+                needs_attitude and not options.ideal_attitude
+            )
+            if (
+                est_work is None
+                or not est_work[FAULT_AGE]
+                or (not uses_estimate and not est_work[TERMINAL])
+            ):
+                inhibit = len(missing) > 0
+                if inhibit and options.strict:
+                    raise ValueError(
+                        "Controller needs " + missing + ". satellite, ADCS mode, t=",
+                        options.member,
+                        active_adcs_mode,
+                        elapsed_s,
+                    )
+        if inhibit and not independent:
+            if (
+                changed
+                or estimator_kind != HOLD_COMMAND
+                or (
+                    selected
+                    and not uses_estimate
+                    and est_work is not None
+                    and not est_work[TERMINAL]
+                )
+            ):
+                runtime.requested_wheel[:] = 0.0
+                runtime.requested_dipole[:] = 0.0
+            apply_plant_limits(runtime)
+            return (
+                prev_ctrl_idx,
+                np.full(3, np.nan),
+                np.full(4, np.nan),
+                np.full(3, np.nan),
+                np.full(3, np.nan),
+            )
+        if (
+            orbit_missing
+            and not selected
+            and not independent
+            and active_adcs_goal > 0
+            and target not in (
+                GOAL_NONE, GOAL_QUATERNION, GOAL_ANGULAR_RATE, GOAL_VECTOR, GOAL_TWO_VECTOR
+            )
+        ):
+            raise ValueError(
+                "Controller goal requires an orbit estimate before the first GNSS fix. "
+                "Enable GNSS or supply an OrbitEKF prior. ADCS mode and time (s)",
+                active_adcs_mode,
+                elapsed_s,
+            )
+        reference = _pointing_state(
+            y if goal_y is None else goal_y,
+            1 if selected else estimator_kind,
+            ctrl_q,
+            adcs_sm_runtime,
+            active_adcs_goal,
+        )
+        q_g, w_g, goal_axis, roll = controller_goal(
+            law,
+            0 if selected and independent else active_adcs_goal,
+            adcs_sm_runtime,
+            reference,
+            cur_jd,
+            runtime,
+        )
+        output = step_controller_py(
+            ctrl_idx,
+            dt_ctrl,
+            ctrl_q,
+            ctrl_w,
+            q_g,
+            w_g,
+            wheel_momentum,
+            reading_row,
+            sensor_config,
+            ctrl_rt,
+            ctrl_work,
+            runtime.requested_wheel,
+            runtime.requested_dipole,
+            elapsed_s,
+            goal_axis,
+            roll,
+        )
+        last_ff_torque = output.feedforward_torque
+        last_ff_q = output.feedforward_attitude
+        last_ff_w = output.feedforward_rate
+        last_ref_torque = output.reference_torque
+        apply_plant_limits(runtime)
+    return (
+        prev_ctrl_idx,
+        last_ff_torque,
+        last_ff_q,
+        last_ff_w,
+        last_ref_torque,
+    )
+
+
+def record_control_row_py(
+    rec_idx: int,
+    y: np.ndarray,
+    cur_jd: float,
+    runtime: RuntimeParameters,
+    adcs_sm_runtime: ADCSSMRuntime,
+    obc_every: int,
+    adcs_sm_every: int,
+    active_obc_mode: int,
+    active_adcs_mode: int,
+    active_adcs_goal: int,
+    ctrl_log_flags: int,
+    sm_trace: np.ndarray,
+    ctrl_log: np.ndarray,
+    cmd_wheel_log: np.ndarray,
+    cmd_dipole_log: np.ndarray,
+    last_ff_torque: np.ndarray,
+    last_ff_q: np.ndarray,
+    last_ff_w: np.ndarray,
+    last_ref_torque: np.ndarray,
+) -> None:
+    """Python counterpart of ``record_control_row`` skipping unused goal/log compiles."""
     if obc_every > 0:
         sm_trace[rec_idx, 0] = active_obc_mode
     if adcs_sm_every > 0:
