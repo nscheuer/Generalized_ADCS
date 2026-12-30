@@ -25,9 +25,11 @@ from pathlib import Path
 import matplotlib
 
 matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # noqa: E402
-import numpy as np  # noqa: E402
-from matplotlib.ticker import FuncFormatter, LogLocator, NullLocator  # noqa: E402
+import itertools
+
+import matplotlib.pyplot as plt
+import numpy as np
+from matplotlib.ticker import FuncFormatter, LogLocator, NullLocator
 
 HERE = Path(__file__).resolve().parent
 
@@ -51,12 +53,28 @@ LEGEND = {
 OURS = {"genadcs3-rust", "genadcs3-cpp", "genadcs3-python"}
 
 THEMES = {
-    "light": dict(bg="#ffffff", fg="#14202e", soft="#414e5e", faint="#5f6b7a", grid="#e3e8ee",
-                  ours=["#003d7a", "#0a6fd1", "#5aa5ec"], prev="#6b7683",
-                  others={"basilisk": "#98a2ae", "orekit": "#c2c9d1"}, group="#0a5cad"),
-    "dark": dict(bg="#0f1620", fg="#e5ecf4", soft="#b6c2d0", faint="#93a1b2", grid="#253244",
-                 ours=["#a9d5ff", "#4d9eff", "#2468b8"], prev="#8793a1",
-                 others={"basilisk": "#64707e", "orekit": "#465160"}, group="#80c0ff"),
+    "light": {
+        "bg": "#ffffff",
+        "fg": "#14202e",
+        "soft": "#414e5e",
+        "faint": "#5f6b7a",
+        "grid": "#e3e8ee",
+        "ours": ["#003d7a", "#0a6fd1", "#5aa5ec"],
+        "prev": "#6b7683",
+        "others": {"basilisk": "#98a2ae", "orekit": "#c2c9d1"},
+        "group": "#0a5cad",
+    },
+    "dark": {
+        "bg": "#0f1620",
+        "fg": "#e5ecf4",
+        "soft": "#b6c2d0",
+        "faint": "#93a1b2",
+        "grid": "#253244",
+        "ours": ["#a9d5ff", "#4d9eff", "#2468b8"],
+        "prev": "#8793a1",
+        "others": {"basilisk": "#64707e", "orekit": "#465160"},
+        "group": "#80c0ff",
+    },
 }
 FONT = ["Inter", "Segoe UI", "Helvetica Neue", "Helvetica", "Arial", "DejaVu Sans", "sans-serif"]
 
@@ -70,20 +88,33 @@ def color(key, t):
 
 
 def setup(t):
-    plt.rcParams.update({
-        "svg.fonttype": "none", "font.family": "sans-serif", "font.sans-serif": FONT,
-        "font.size": 12, "axes.edgecolor": t["grid"], "axes.labelcolor": t["soft"],
-        "xtick.color": t["soft"], "ytick.color": t["faint"], "text.color": t["fg"],
-        "figure.facecolor": t["bg"], "axes.facecolor": t["bg"], "savefig.facecolor": t["bg"],
-    })
+    plt.rcParams.update(
+        {
+            "svg.fonttype": "none",
+            "font.family": "sans-serif",
+            "font.sans-serif": FONT,
+            "font.size": 12,
+            "axes.edgecolor": t["grid"],
+            "axes.labelcolor": t["soft"],
+            "xtick.color": t["soft"],
+            "ytick.color": t["faint"],
+            "text.color": t["fg"],
+            "figure.facecolor": t["bg"],
+            "axes.facecolor": t["bg"],
+            "savefig.facecolor": t["bg"],
+        }
+    )
 
 
 def headline(runs, scenario):
     # Report only completed runs at the same requested duration. A failed
     # long run must not silently turn a short sample into the headline.
     last = max((r["fraction"] for r in runs), default=None)
-    return {r["key"]: r for r in runs
-            if r.get("final") and r["scenario"] == scenario and r["fraction"] == last}
+    return {
+        r["key"]: r
+        for r in runs
+        if r.get("final") and r["scenario"] == scenario and r["fraction"] == last
+    }
 
 
 def fmt_rate(v):
@@ -117,26 +148,54 @@ def footer(fig, meta, t, extra):
     sc = meta["scenario"]
     system = meta["os"].split()[0] + (" (WSL2)" if meta.get("wsl") else "")
     text = [
-        f"500 km, {sc['inclination_deg']}° circular orbit, J2 gravity, torque-free 12 kg spacecraft, "
-        f"RK4 orbit with dt = {sc['dt_s']} s. 2.x attitude uses RK45. Timed after warm-up.",
-        f"{meta['cpu']}, {meta['logical_cpus']} threads, {system}. "
-        f"{meta['date_utc'][:10]}, commit {meta.get('git_commit')}.",
+        (
+            f"500 km, {sc['inclination_deg']}° circular orbit, J2 gravity, torque-free 12 kg spacecraft, "
+            f"RK4 orbit with dt = {sc['dt_s']} s. 2.x attitude uses RK45. Timed after warm-up."
+        ),
+        (
+            f"{meta['cpu']}, {meta['logical_cpus']} threads, {system}. "
+            f"{meta['date_utc'][:10]}, commit {meta.get('git_commit')}."
+        ),
         extra,
     ]
     width = int(fig.get_figwidth() * 13)
     lines = [line for part in text for line in textwrap.wrap(part, width)]
-    fig.text(0.012, 0.015, "\n".join(lines), fontsize=9.5, color=t["faint"], ha="left", va="bottom",
-             linespacing=1.4)
+    fig.text(
+        0.012,
+        0.015,
+        "\n".join(lines),
+        fontsize=9.5,
+        color=t["faint"],
+        ha="left",
+        va="bottom",
+        linespacing=1.4,
+    )
 
 
 def bracket(ax, i0, i1, t):
     """Bracket below the x tick labels grouping the Generalized ADCS 3.0 bars."""
     trans = ax.get_xaxis_transform()
     y = -0.13
-    ax.plot([i0 - 0.35, i0 - 0.35, i1 + 0.35, i1 + 0.35], [y + 0.025, y, y, y + 0.025],
-            transform=trans, color=t["group"], lw=1.4, clip_on=False)
-    ax.text((i0 + i1) / 2, y - 0.02, "Generalized ADCS 3.0", transform=trans, ha="center", va="top",
-            fontsize=11, fontweight="bold", color=t["group"], clip_on=False)
+    ax.plot(
+        [i0 - 0.35, i0 - 0.35, i1 + 0.35, i1 + 0.35],
+        [y + 0.025, y, y, y + 0.025],
+        transform=trans,
+        color=t["group"],
+        lw=1.4,
+        clip_on=False,
+    )
+    ax.text(
+        (i0 + i1) / 2,
+        y - 0.02,
+        "Generalized ADCS 3.0",
+        transform=trans,
+        ha="center",
+        va="top",
+        fontsize=11,
+        fontweight="bold",
+        color=t["group"],
+        clip_on=False,
+    )
 
 
 def bars(ax, keys, vals, t, title, subtitle, fmt, base=0.0, missing="not run"):
@@ -144,13 +203,32 @@ def bars(ax, keys, vals, t, title, subtitle, fmt, base=0.0, missing="not run"):
     xs = np.arange(len(keys))
     for x, k, v in zip(xs, keys, vals):
         if v is None:
-            ax.annotate(missing, (x, base), xytext=(0, 6), textcoords="offset points", ha="center",
-                        va="bottom", fontsize=10, color=t["faint"], style="italic", linespacing=1.2)
+            ax.annotate(
+                missing,
+                (x, base),
+                xytext=(0, 6),
+                textcoords="offset points",
+                ha="center",
+                va="bottom",
+                fontsize=10,
+                color=t["faint"],
+                style="italic",
+                linespacing=1.2,
+            )
             continue
         ax.bar(x, v - base, 0.72, bottom=base, color=color(k, t), zorder=2)
-        ax.annotate(fmt(v), (x, max(v, base)), xytext=(0, 4), textcoords="offset points", ha="center",
-                    va="bottom", zorder=3, fontsize=12, color=t["fg"] if k in OURS else t["soft"],
-                    fontweight="bold" if k in OURS else "normal")
+        ax.annotate(
+            fmt(v),
+            (x, max(v, base)),
+            xytext=(0, 4),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+            zorder=3,
+            fontsize=12,
+            color=t["fg"] if k in OURS else t["soft"],
+            fontweight="bold" if k in OURS else "normal",
+        )
     ax.set_xticks(xs, [LABEL[k] for k in keys], fontsize=11)
     for lbl, k in zip(ax.get_xticklabels(), keys):
         if k in OURS:
@@ -198,20 +276,41 @@ def speed_chart(res, t, out):
         lo = 10 ** math.floor(math.log10(min(rates) / 2))  # keep the slowest bar visible
         log_axis(ax, lo, max(rates) * 3, fmt_tick)
         keys = [k for k in ORDER if k in data or (k == "orekit" and k in orbit)]
-        bars(ax, keys, [data[k]["steps_per_s"] if k in data else None for k in keys], t, title,
-             "Steps per second, log scale. Higher is better.", fmt_rate, base=lo, missing="orbit\nonly")
+        bars(
+            ax,
+            keys,
+            [data[k]["steps_per_s"] if k in data else None for k in keys],
+            t,
+            title,
+            "Steps per second, log scale. Higher is better.",
+            fmt_rate,
+            base=lo,
+            missing="orbit\nonly",
+        )
 
     errors = {k: r["errors"]["position_m"] * 1e6 for k, r in coupled.items() if r.get("errors")}
     if errors:
         axes[2].set_ylim(0, max(errors.values()) * 1.3)
         keys = [k for k in ORDER if k in errors]
-        bars(axes[2], keys, [errors[k] for k in keys], t, "Final position error",
-             "Micrometers. All at the float64 rounding limit.", lambda v: f"{v:.2f}")
+        bars(
+            axes[2],
+            keys,
+            [errors[k] for k in keys],
+            t,
+            "Final position error",
+            "Micrometers. All at the float64 rounding limit.",
+            lambda v: f"{v:.2f}",
+        )
     else:
         no_results(axes[2], "Final position error\nNo results")
     fig.subplots_adjust(left=0.045, right=0.99, top=0.84, bottom=0.285, wspace=0.17)
-    footer(fig, meta, t, "The orbit benchmark includes attitude for 3.0 and Basilisk. Orekit has no "
-                         "attitude dynamics. The position errors are not a ranking.")
+    footer(
+        fig,
+        meta,
+        t,
+        "The orbit benchmark includes attitude for 3.0 and Basilisk. Orekit has no "
+        "attitude dynamics. The position errors are not a ranking.",
+    )
     fig.savefig(out)
     plt.close(fig)
 
@@ -222,7 +321,7 @@ def spread_labels(ys, gap):
     pos = [math.log10(y) for y in ys]
     for _ in range(200):
         moved = False
-        for a, b in zip(order, order[1:]):
+        for a, b in itertools.pairwise(order):
             short = gap - (pos[b] - pos[a])
             if short > 1e-9:
                 pos[a] -= short / 2
@@ -230,7 +329,7 @@ def spread_labels(ys, gap):
                 moved = True
         if not moved:
             break
-    return [10 ** v for v in pos]
+    return [10**v for v in pos]
 
 
 def scaling_chart(res, t, out):
@@ -239,8 +338,11 @@ def scaling_chart(res, t, out):
     fig, ax = plt.subplots(figsize=(14, 6))
     lines = {}
     for k in ORDER:
-        pts = sorted((r["fraction"], r["median_s"]) for r in runs
-                     if r["key"] == k and r["scenario"] == "coupled" and r.get("final"))
+        pts = sorted(
+            (r["fraction"], r["median_s"])
+            for r in runs
+            if r["key"] == k and r["scenario"] == "coupled" and r.get("final")
+        )
         if pts:
             lines[k] = pts
     if not lines:
@@ -250,25 +352,46 @@ def scaling_chart(res, t, out):
         return
     for k, pts in lines.items():
         ours = k in OURS
-        ax.plot([f * period / 60 for f, _ in pts], [y for _, y in pts], "-o", color=color(k, t),
-                lw=3 if ours else 2, ms=8 if ours else 6, markeredgecolor=t["bg"], markeredgewidth=1.5,
-                zorder=3 if ours else 2)
+        ax.plot(
+            [f * period / 60 for f, _ in pts],
+            [y for _, y in pts],
+            "-o",
+            color=color(k, t),
+            lw=3 if ours else 2,
+            ms=8 if ours else 6,
+            markeredgecolor=t["bg"],
+            markeredgewidth=1.5,
+            zorder=3 if ours else 2,
+        )
 
     every = [y for pts in lines.values() for _, y in pts]
     ax.set_xscale("log")
     log_axis(ax, min(every) / 2, max(every) * 2, fmt_seconds)
-    ax.set_xticks([f * period / 60 for f in fracs],
-                  [f"{f * period / 60:.0f} min\n{f:g} orbit" for f in fracs])
+    ax.set_xticks(
+        [f * period / 60 for f in fracs], [f"{f * period / 60:.0f} min\n{f:g} orbit" for f in fracs]
+    )
     ax.xaxis.set_minor_locator(NullLocator())
     ax.tick_params(length=0)
     ax.grid(color=t["grid"], linewidth=0.8, zorder=0)
     ax.set_axisbelow(True)
     for side in ("top", "right", "left"):
         ax.spines[side].set_visible(False)
-    ax.set_title("Run time against simulated time, attitude + orbit", loc="left", fontsize=15,
-                 fontweight="bold", color=t["fg"], pad=26)
-    ax.text(0, 1.03, "Wall-clock time, log scale. Lower is better.", transform=ax.transAxes,
-            fontsize=11, color=t["soft"])
+    ax.set_title(
+        "Run time against simulated time, attitude + orbit",
+        loc="left",
+        fontsize=15,
+        fontweight="bold",
+        color=t["fg"],
+        pad=26,
+    )
+    ax.text(
+        0,
+        1.03,
+        "Wall-clock time, log scale. Lower is better.",
+        transform=ax.transAxes,
+        fontsize=11,
+        color=t["soft"],
+    )
 
     # Name each line at its right end instead of in a legend.
     base = dict(lines.get("genadcs2", []))
@@ -279,10 +402,24 @@ def scaling_chart(res, t, out):
         text = f"{LEGEND[k]}: {fmt_seconds(y)}"
         if frac in base and k != "genadcs2":
             text += f" ({fmt_times(base[frac] / y)} as fast as 2.x)"
-        ax.annotate(text, (frac * period / 60, y), xytext=(1.02, spot),
-                    textcoords=ax.get_yaxis_transform(), va="center", fontsize=11, annotation_clip=False,
-                    fontweight="bold" if k in OURS else "normal", color=t["fg"] if k in OURS else t["soft"],
-                    arrowprops={"arrowstyle": "-", "color": color(k, t), "lw": 1.2, "shrinkA": 2, "shrinkB": 6})
+        ax.annotate(
+            text,
+            (frac * period / 60, y),
+            xytext=(1.02, spot),
+            textcoords=ax.get_yaxis_transform(),
+            va="center",
+            fontsize=11,
+            annotation_clip=False,
+            fontweight="bold" if k in OURS else "normal",
+            color=t["fg"] if k in OURS else t["soft"],
+            arrowprops={
+                "arrowstyle": "-",
+                "color": color(k, t),
+                "lw": 1.2,
+                "shrinkA": 2,
+                "shrinkB": 6,
+            },
+        )
     fig.subplots_adjust(left=0.065, right=0.60, top=0.86, bottom=0.25)
     footer(fig, meta, t, "Each point is the median run. Labels give the longest duration.")
     fig.savefig(out)
@@ -307,12 +444,24 @@ def speedup_chart(res, t, out):
         # Bars start at 1x, so their length is the speed-up itself.
         log_axis(ax, 1.0 if min(every) >= 1 else min(every) / 1.5, max(every) * 3, fmt_times)
         f = factors[scenario]
-        bars(ax, list(f), list(f.values()), t, title,
-             "Times as fast as Generalized ADCS 2.x, log scale. Higher is better.", fmt_times, base=1.0)
+        bars(
+            ax,
+            list(f),
+            list(f.values()),
+            t,
+            title,
+            "Times as fast as Generalized ADCS 2.x, log scale. Higher is better.",
+            fmt_times,
+            base=1.0,
+        )
         ax.axhline(1.0, color=t["faint"], lw=1.2, zorder=1)
     fig.subplots_adjust(left=0.05, right=0.99, top=0.84, bottom=0.285, wspace=0.12)
-    footer(fig, meta, t, "1× is Generalized ADCS 2.x. The orbit benchmark includes attitude for 3.0 "
-                         "and Basilisk.")
+    footer(
+        fig,
+        meta,
+        t,
+        "1× is Generalized ADCS 2.x. The orbit benchmark includes attitude for 3.0 and Basilisk.",
+    )
     fig.savefig(out)
     plt.close(fig)
 
@@ -323,7 +472,7 @@ def round_rate(v):
 
 
 def tables(res, outdir):
-    runs, meta = res["runs"], res["meta"]
+    runs, _meta = res["runs"], res["meta"]
     rows = []
     for k in ORDER:
         row = [LEGEND[k]]
@@ -350,8 +499,10 @@ def tables(res, outdir):
     rst = [".. list-table::", "   :header-rows: 1", "   :widths: 34 18 18 15 15", ""]
     for i, row in enumerate([head] + rows):
         for j, c in enumerate(row):
-            rst.append(("   * - " if j == 0 else "     - ") + (f"**{c}**" if i and row[0].startswith(
-                "Generalized ADCS 3.0") and j == 0 else c))
+            rst.append(
+                ("   * - " if j == 0 else "     - ")
+                + (f"**{c}**" if i and row[0].startswith("Generalized ADCS 3.0") and j == 0 else c)
+            )
     (outdir / "table.rst").write_text("\n".join(rst) + "\n")
 
 
@@ -384,7 +535,10 @@ def main():
         scaling_chart(res, t, outdir / f"scaling-{name}.svg")
         speedup_chart(res, t, outdir / f"speedup-{name}.svg")
     tables(res, outdir)
-    print("wrote", ", ".join(sorted(p.name for p in outdir.iterdir() if p.suffix in (".svg", ".md", ".rst"))))
+    print(
+        "wrote",
+        ", ".join(sorted(p.name for p in outdir.iterdir() if p.suffix in (".svg", ".md", ".rst"))),
+    )
     if len(sys.argv) <= 2:  # default location: also publish into the docs and README
         update_readme(res, outdir)
         docs = HERE.parent / "docs" / "source" / "_static" / "benchmarks"
