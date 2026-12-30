@@ -12,7 +12,7 @@ def test_quest_example_keeps_the_estimate_at_handoff(
 ) -> None:
     monkeypatch.setattr(sys, "path", list(sys.path))
     example = import_module(
-        "GenADCS.examples.hardware.ADCS_subsystem.estimator.example_quest_warm_start"
+        "GenADCS.examples.other.hardware.ADCS_subsystem.estimator.example_quest_warm_start"
     )
     runs = example.run_example()
     # At 10 s the example switches from QUEST to a tight-prior MEKF.
@@ -36,7 +36,7 @@ def test_hohmann_plot_example(backend: str, monkeypatch: pytest.MonkeyPatch) -> 
     import matplotlib.pyplot as plt
 
     monkeypatch.setattr(sys, "path", list(sys.path))
-    example = import_module("GenADCS.examples.plotting.position.hohmann_transfer")
+    example = import_module("GenADCS.examples.other.plotting.position.hohmann_transfer")
     try:
         result = example.main(backend=backend, show=False)
         rows = result.satellites["sat_000"]

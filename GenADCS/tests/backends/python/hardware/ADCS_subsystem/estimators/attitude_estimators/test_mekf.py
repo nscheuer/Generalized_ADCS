@@ -145,7 +145,7 @@ def test_seven_state_ekf_prediction_and_compiled_sensor_step() -> None:
 
 
 def test_plotting_example_converges() -> None:
-    from GenADCS.examples.plotting.estimators._setup import run_example
+    from GenADCS.examples.other.plotting.estimators._setup import run_example
 
     rows = cast(SimulationResult, run_example(progress=False)).satellites["sat_000"]
     dot = np.sum(rows.fields["satellite_attitude"] * rows.fields["estimated_attitude"], axis=1)

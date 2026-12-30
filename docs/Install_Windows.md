@@ -49,7 +49,7 @@ In PowerShell, with the virtual environment active:
 
 ```powershell
 .\venv\Scripts\Activate.ps1
-python GenADCS/examples/quickstart.py
+python GenADCS/examples/other/quickstart.py
 ```
 
 ## Build and view the documentation

@@ -166,7 +166,7 @@ def test_benchmark_progress_bar_covers_all_steps(
     capfd: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import GenADCS.examples.benchmarks.keplerian_solver_rk4 as bench
+    import GenADCS.examples.other.benchmarks.keplerian_solver_rk4 as bench
 
     monkeypatch.setattr(bench, "backend", "python")
     result = bench.main(steps=8)

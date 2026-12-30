@@ -348,4 +348,4 @@ The C++ and Rust backends print the same mode changes.
   no device raises `ValueError` at setup.
 
 The full example with imaging, star-tracker switching and FDIR is
-`GenADCS/examples/hardware/OBC_subsystem/example_obc_state_machine.py`.
+`GenADCS/examples/other/hardware/OBC_subsystem/example_obc_state_machine.py`.

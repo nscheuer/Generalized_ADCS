@@ -22,7 +22,7 @@ FACES = ([1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1])
     ],
 )
 def test_face_photodiode_reads_sun_on_its_own_face(name: str) -> None:
-    mount = import_module(f"GenADCS.examples.{name}")._mount
+    mount = import_module(f"GenADCS.examples.other.{name}")._mount
     # Same construction as the examples: boresight +Z in sensor axes, mounted per face.
     diodes = [
         CoarseSunSensor(
