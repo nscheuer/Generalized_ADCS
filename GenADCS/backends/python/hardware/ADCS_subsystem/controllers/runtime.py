@@ -11,6 +11,7 @@ from numba import njit
 from GenADCS.backends.shared._runtime_spec import CTRL_PARAM_WIDTH
 from GenADCS.backends.shared.controller_records import snapshot_controller
 
+from ..sensors.sensor_config import SensorConfig
 from .allocator import ALLOC_LP, ALLOC_QP
 from .attitude_controller import AttitudeController
 from .attitude_controller import step as attitude_step
@@ -32,7 +33,6 @@ from .controller import (
     ControllerOutput,
     NoController,
 )
-from ..sensors.sensor_config import SensorConfig
 from .custom import CustomController, CustomRuntime, prepare_custom, step_custom
 from .desaturation import DESAT_HOGAN_SCHAUB
 from .lovera import Lovera
@@ -42,7 +42,6 @@ from .wisniewski import Wisniewski
 from .wisniewski import step as wisniewski_step
 from .wisniewski_pd import WisniewskiPD
 from .wisniewski_pd import step as wisniewski_pd_step
-
 
 
 class ControllerTable:
@@ -208,7 +207,9 @@ def prepare_controllers(
         else np.zeros((0, 3), dtype=np.float64)
     )
     m_max = np.ascontiguousarray(mtq_max_dipole, dtype=np.float64)
-    mtq_pinv = _compute_pinv_3xm(m_axes.T) if m_axes.shape[0] > 0 else np.zeros((0, 3), dtype=np.float64)
+    mtq_pinv = (
+        _compute_pinv_3xm(m_axes.T) if m_axes.shape[0] > 0 else np.zeros((0, 3), dtype=np.float64)
+    )
 
     w_axes = (
         np.ascontiguousarray(wheel_axes, dtype=np.float64)
@@ -238,15 +239,13 @@ def prepare_controllers(
         else np.eye(3, dtype=np.float64)
     )
     b_iner = (
-        np.ascontiguousarray(bus_inertia, dtype=np.float64)
-        if bus_inertia is not None
-        else t_iner
+        np.ascontiguousarray(bus_inertia, dtype=np.float64) if bus_inertia is not None else t_iner
     )
 
     width = max(p.size for p in table.params)
     params = np.zeros((len(table.params), width), dtype=np.float64)
     for i, values in enumerate(table.params):
-        params[i, :values.size] = values
+        params[i, : values.size] = values
 
     desat_targets = np.zeros((len(table.objects), n_w), dtype=np.float64)
     for i, ctrl in enumerate(table.objects):
@@ -272,9 +271,7 @@ def prepare_controllers(
         bus_inertia=b_iner,
         desat_targets=desat_targets,
         custom=prepare_custom(table.objects),
-        sensor_orientation=(
-            np.empty((0, 4)) if sensor_orientation is None else sensor_orientation
-        ),
+        sensor_orientation=(np.empty((0, 4)) if sensor_orientation is None else sensor_orientation),
     )
 
 
@@ -371,9 +368,7 @@ def sync_actuator_enable(
             a_active[:, col] = ctrl_rt.wheel_axes[i]
             active_w_idx[col] = i
             col += 1
-    a_pinv_act, null_proj_act, null_basis_act, null_dim_val = _compute_rw_allocation(
-        a_active
-    )
+    a_pinv_act, null_proj_act, null_basis_act, null_dim_val = _compute_rw_allocation(a_active)
     ctrl_rt.null_dim[0] = null_dim_val
     for j in range(active_wheels):
         r = active_w_idx[j]
@@ -627,7 +622,14 @@ def step_controller(
 
 @njit(cache=True, nogil=True)
 def _step_bdot_law(
-    ctrl_idx, dt_ctrl, readings, sensor_config, ctrl_rt, ctrl_work, wheel_commands, dipole_commands
+    ctrl_idx: int,
+    dt_ctrl: float,
+    readings: np.ndarray,
+    sensor_config: SensorConfig,
+    ctrl_rt: ControllerRuntime,
+    ctrl_work: np.ndarray,
+    wheel_commands: np.ndarray,
+    dipole_commands: np.ndarray,
 ) -> None:
     for i in range(wheel_commands.size):
         wheel_commands[i] = 0.0
@@ -646,7 +648,12 @@ def _step_bdot_law(
 
 @njit(cache=True, nogil=True)
 def _step_bcross_law(
-    ctrl_idx, readings, sensor_config, ctrl_rt, wheel_commands, dipole_commands
+    ctrl_idx: int,
+    readings: np.ndarray,
+    sensor_config: SensorConfig,
+    ctrl_rt: ControllerRuntime,
+    wheel_commands: np.ndarray,
+    dipole_commands: np.ndarray,
 ) -> None:
     for i in range(wheel_commands.size):
         wheel_commands[i] = 0.0
@@ -662,7 +669,9 @@ def _step_bcross_law(
 
 
 @njit(cache=True, nogil=True)
-def _gyro_torque_if_enabled(ctrl_idx, omega, wheel_momenta, ctrl_rt):
+def _gyro_torque_if_enabled(
+    ctrl_idx: int, omega: np.ndarray, wheel_momenta: np.ndarray, ctrl_rt: ControllerRuntime
+) -> np.ndarray | None:
     if ctrl_rt.params[ctrl_idx, 1] == 0.0:
         return None
     momentum = ctrl_rt.total_inertia @ omega
@@ -673,19 +682,37 @@ def _gyro_torque_if_enabled(ctrl_idx, omega, wheel_momenta, ctrl_rt):
 
 @njit(cache=True, nogil=True)
 def _step_lovera_law(
-    ctrl_idx, q, omega, q_goal, w_goal, wheel_momenta, readings, sensor_config,
-    ctrl_rt, wheel_commands, dipole_commands,
+    ctrl_idx: int,
+    q: np.ndarray,
+    omega: np.ndarray,
+    q_goal: np.ndarray,
+    w_goal: np.ndarray,
+    wheel_momenta: np.ndarray,
+    readings: np.ndarray,
+    sensor_config: SensorConfig,
+    ctrl_rt: ControllerRuntime,
+    wheel_commands: np.ndarray,
+    dipole_commands: np.ndarray,
 ) -> ControllerOutput:
-    nan_q = np.full(4, np.nan, dtype=np.float64)
     nan_3 = np.full(3, np.nan, dtype=np.float64)
     for i in range(wheel_commands.size):
         wheel_commands[i] = 0.0
     if dipole_commands.size > 0:
         gyro_torque = _gyro_torque_if_enabled(ctrl_idx, omega, wheel_momenta, ctrl_rt)
         tau_des = lovera_step(
-            q, omega, q_goal, w_goal, ctrl_rt.kp[ctrl_idx], ctrl_rt.kd[ctrl_idx],
-            ctrl_rt.params[ctrl_idx, 0], readings, sensor_config,
-            ctrl_rt.mtq_pinv, ctrl_rt.mtq_max_dipole, dipole_commands, gyro_torque,
+            q,
+            omega,
+            q_goal,
+            w_goal,
+            ctrl_rt.kp[ctrl_idx],
+            ctrl_rt.kd[ctrl_idx],
+            ctrl_rt.params[ctrl_idx, 0],
+            readings,
+            sensor_config,
+            ctrl_rt.mtq_pinv,
+            ctrl_rt.mtq_max_dipole,
+            dipole_commands,
+            gyro_torque,
         )
         return ControllerOutput(nan_3, q_goal, w_goal, tau_des)
     return ControllerOutput(nan_3, q_goal, w_goal, nan_3)
@@ -693,19 +720,37 @@ def _step_lovera_law(
 
 @njit(cache=True, nogil=True)
 def _step_wisniewski_law(
-    ctrl_idx, q, omega, q_goal, w_goal, wheel_momenta, readings, sensor_config,
-    ctrl_rt, wheel_commands, dipole_commands,
+    ctrl_idx: int,
+    q: np.ndarray,
+    omega: np.ndarray,
+    q_goal: np.ndarray,
+    w_goal: np.ndarray,
+    wheel_momenta: np.ndarray,
+    readings: np.ndarray,
+    sensor_config: SensorConfig,
+    ctrl_rt: ControllerRuntime,
+    wheel_commands: np.ndarray,
+    dipole_commands: np.ndarray,
 ) -> ControllerOutput:
-    nan_q = np.full(4, np.nan, dtype=np.float64)
     nan_3 = np.full(3, np.nan, dtype=np.float64)
     for i in range(wheel_commands.size):
         wheel_commands[i] = 0.0
     if dipole_commands.size > 0:
         gyro_torque = _gyro_torque_if_enabled(ctrl_idx, omega, wheel_momenta, ctrl_rt)
         tau_des = wisniewski_step(
-            q, omega, q_goal, w_goal, ctrl_rt.kp[ctrl_idx], ctrl_rt.kd[ctrl_idx],
-            ctrl_rt.total_inertia, readings, sensor_config,
-            ctrl_rt.mtq_pinv, ctrl_rt.mtq_max_dipole, dipole_commands, gyro_torque,
+            q,
+            omega,
+            q_goal,
+            w_goal,
+            ctrl_rt.kp[ctrl_idx],
+            ctrl_rt.kd[ctrl_idx],
+            ctrl_rt.total_inertia,
+            readings,
+            sensor_config,
+            ctrl_rt.mtq_pinv,
+            ctrl_rt.mtq_max_dipole,
+            dipole_commands,
+            gyro_torque,
         )
         return ControllerOutput(nan_3, q_goal, w_goal, tau_des)
     return ControllerOutput(nan_3, q_goal, w_goal, nan_3)
@@ -713,19 +758,36 @@ def _step_wisniewski_law(
 
 @njit(cache=True, nogil=True)
 def _step_wisniewski_pd_law(
-    ctrl_idx, q, omega, q_goal, w_goal, wheel_momenta, readings, sensor_config,
-    ctrl_rt, wheel_commands, dipole_commands,
+    ctrl_idx: int,
+    q: np.ndarray,
+    omega: np.ndarray,
+    q_goal: np.ndarray,
+    w_goal: np.ndarray,
+    wheel_momenta: np.ndarray,
+    readings: np.ndarray,
+    sensor_config: SensorConfig,
+    ctrl_rt: ControllerRuntime,
+    wheel_commands: np.ndarray,
+    dipole_commands: np.ndarray,
 ) -> ControllerOutput:
-    nan_q = np.full(4, np.nan, dtype=np.float64)
     nan_3 = np.full(3, np.nan, dtype=np.float64)
     for i in range(wheel_commands.size):
         wheel_commands[i] = 0.0
     if dipole_commands.size > 0:
         gyro_torque = _gyro_torque_if_enabled(ctrl_idx, omega, wheel_momenta, ctrl_rt)
         tau_des = wisniewski_pd_step(
-            q, omega, q_goal, w_goal, ctrl_rt.kp[ctrl_idx], ctrl_rt.kd[ctrl_idx],
-            readings, sensor_config, ctrl_rt.mtq_pinv, ctrl_rt.mtq_max_dipole,
-            dipole_commands, gyro_torque,
+            q,
+            omega,
+            q_goal,
+            w_goal,
+            ctrl_rt.kp[ctrl_idx],
+            ctrl_rt.kd[ctrl_idx],
+            readings,
+            sensor_config,
+            ctrl_rt.mtq_pinv,
+            ctrl_rt.mtq_max_dipole,
+            dipole_commands,
+            gyro_torque,
         )
         return ControllerOutput(nan_3, q_goal, w_goal, tau_des)
     return ControllerOutput(nan_3, q_goal, w_goal, nan_3)
@@ -733,20 +795,39 @@ def _step_wisniewski_pd_law(
 
 @njit(cache=True, nogil=True)
 def _step_magspin_law(
-    ctrl_idx, q, omega, q_goal, w_goal, readings, sensor_config,
-    ctrl_rt, wheel_commands, dipole_commands, goal_axis,
+    ctrl_idx: int,
+    q: np.ndarray,
+    omega: np.ndarray,
+    q_goal: np.ndarray,
+    w_goal: np.ndarray,
+    readings: np.ndarray,
+    sensor_config: SensorConfig,
+    ctrl_rt: ControllerRuntime,
+    wheel_commands: np.ndarray,
+    dipole_commands: np.ndarray,
+    goal_axis: tuple[float, float, float],
 ) -> ControllerOutput:
     nan_3 = np.full(3, np.nan, dtype=np.float64)
     for i in range(wheel_commands.size):
         wheel_commands[i] = 0.0
     if dipole_commands.size > 0:
         tau_des = magspin_step(
-            q, omega, q_goal, ctrl_rt.total_inertia,
-            ctrl_rt.params[ctrl_idx, :3], ctrl_rt.params[ctrl_idx, 3],
-            ctrl_rt.params[ctrl_idx, 4], ctrl_rt.params[ctrl_idx, 5],
-            ctrl_rt.params[ctrl_idx, 6], ctrl_rt.params[ctrl_idx, 7],
-            readings, sensor_config, ctrl_rt.mtq_pinv, ctrl_rt.mtq_max_dipole,
-            dipole_commands, goal_axis,
+            q,
+            omega,
+            q_goal,
+            ctrl_rt.total_inertia,
+            ctrl_rt.params[ctrl_idx, :3],
+            ctrl_rt.params[ctrl_idx, 3],
+            ctrl_rt.params[ctrl_idx, 4],
+            ctrl_rt.params[ctrl_idx, 5],
+            ctrl_rt.params[ctrl_idx, 6],
+            ctrl_rt.params[ctrl_idx, 7],
+            readings,
+            sensor_config,
+            ctrl_rt.mtq_pinv,
+            ctrl_rt.mtq_max_dipole,
+            dipole_commands,
+            goal_axis,
         )
         return ControllerOutput(nan_3, q_goal, w_goal, tau_des)
     return ControllerOutput(nan_3, q_goal, w_goal, nan_3)
@@ -779,9 +860,22 @@ def step_controller_py(
     kind = int(ctrl_rt.kinds[ctrl_idx])
     if kind == CTRL_CUSTOM:
         step_custom(
-            ctrl_idx, time_s, dt_ctrl, q, omega, q_goal, w_goal, wheel_momenta,
-            readings, sensor_config.offsets, ctrl_rt, ctrl_work,
-            wheel_commands, dipole_commands, goal_axis, roll,
+            ctrl_idx,
+            time_s,
+            dt_ctrl,
+            q,
+            omega,
+            q_goal,
+            w_goal,
+            wheel_momenta,
+            readings,
+            sensor_config.offsets,
+            ctrl_rt,
+            ctrl_work,
+            wheel_commands,
+            dipole_commands,
+            goal_axis,
+            roll,
         )
         return _NO_CTRL_OUTPUT
     if kind == CTRL_NONE:
@@ -790,16 +884,31 @@ def step_controller_py(
         return _NO_CTRL_OUTPUT
     if ctrl_rt.sensor_orientation.size:
         sensor_config = SensorConfig(
-            sensor_config.code, ctrl_rt.sensor_orientation, sensor_config.misalignment,
-            sensor_config.bias, sensor_config.chol, sensor_config.normal,
-            sensor_config.fov, sensor_config.scalars, sensor_config.enabled,
-            sensor_config.offsets, sensor_config.counts, sensor_config.starts,
+            sensor_config.code,
+            ctrl_rt.sensor_orientation,
+            sensor_config.misalignment,
+            sensor_config.bias,
+            sensor_config.chol,
+            sensor_config.normal,
+            sensor_config.fov,
+            sensor_config.scalars,
+            sensor_config.enabled,
+            sensor_config.offsets,
+            sensor_config.counts,
+            sensor_config.starts,
         )
     if kind == CTRL_ATTITUDE:
         return attitude_step_py(
-            q, omega, q_goal, w_goal, wheel_momenta,
-            ctrl_rt.total_inertia, ctrl_rt.bus_inertia, ctrl_rt.wheel_axes,
-            ctrl_rt.wheel_max_torque, ctrl_rt.a_pinv,
+            q,
+            omega,
+            q_goal,
+            w_goal,
+            wheel_momenta,
+            ctrl_rt.total_inertia,
+            ctrl_rt.bus_inertia,
+            ctrl_rt.wheel_axes,
+            ctrl_rt.wheel_max_torque,
+            ctrl_rt.a_pinv,
             ctrl_rt.null_basis[:, : int(ctrl_rt.null_dim[0])],
             ctrl_rt.null_proj,
             int(ctrl_rt.params[ctrl_idx, 0]),
@@ -811,14 +920,24 @@ def step_controller_py(
             ctrl_rt.params[ctrl_idx, 4],
             ctrl_rt.desat_targets[ctrl_idx],
             ctrl_rt.params[ctrl_idx, 6],
-            readings, sensor_config,
-            ctrl_rt.mtq_axes, ctrl_rt.mtq_pinv, ctrl_rt.mtq_max_dipole,
-            wheel_commands, dipole_commands,
+            readings,
+            sensor_config,
+            ctrl_rt.mtq_axes,
+            ctrl_rt.mtq_pinv,
+            ctrl_rt.mtq_max_dipole,
+            wheel_commands,
+            dipole_commands,
         )
     if kind == CTRL_BDOT:
         _step_bdot_law(
-            ctrl_idx, dt_ctrl, readings, sensor_config, ctrl_rt, ctrl_work,
-            wheel_commands, dipole_commands,
+            ctrl_idx,
+            dt_ctrl,
+            readings,
+            sensor_config,
+            ctrl_rt,
+            ctrl_work,
+            wheel_commands,
+            dipole_commands,
         )
         return _NO_CTRL_OUTPUT
     if kind == CTRL_BCROSS:
@@ -828,22 +947,58 @@ def step_controller_py(
         return _NO_CTRL_OUTPUT
     if kind == CTRL_LOVERA:
         return _step_lovera_law(
-            ctrl_idx, q, omega, q_goal, w_goal, wheel_momenta, readings, sensor_config,
-            ctrl_rt, wheel_commands, dipole_commands,
+            ctrl_idx,
+            q,
+            omega,
+            q_goal,
+            w_goal,
+            wheel_momenta,
+            readings,
+            sensor_config,
+            ctrl_rt,
+            wheel_commands,
+            dipole_commands,
         )
     if kind == CTRL_WISNIEWSKI:
         return _step_wisniewski_law(
-            ctrl_idx, q, omega, q_goal, w_goal, wheel_momenta, readings, sensor_config,
-            ctrl_rt, wheel_commands, dipole_commands,
+            ctrl_idx,
+            q,
+            omega,
+            q_goal,
+            w_goal,
+            wheel_momenta,
+            readings,
+            sensor_config,
+            ctrl_rt,
+            wheel_commands,
+            dipole_commands,
         )
     if kind == CTRL_WISNIEWSKI_PD:
         return _step_wisniewski_pd_law(
-            ctrl_idx, q, omega, q_goal, w_goal, wheel_momenta, readings, sensor_config,
-            ctrl_rt, wheel_commands, dipole_commands,
+            ctrl_idx,
+            q,
+            omega,
+            q_goal,
+            w_goal,
+            wheel_momenta,
+            readings,
+            sensor_config,
+            ctrl_rt,
+            wheel_commands,
+            dipole_commands,
         )
     if kind == CTRL_MAGSPIN:
         return _step_magspin_law(
-            ctrl_idx, q, omega, q_goal, w_goal, readings, sensor_config,
-            ctrl_rt, wheel_commands, dipole_commands, goal_axis,
+            ctrl_idx,
+            q,
+            omega,
+            q_goal,
+            w_goal,
+            readings,
+            sensor_config,
+            ctrl_rt,
+            wheel_commands,
+            dipole_commands,
+            goal_axis,
         )
     raise ValueError("unknown controller code")

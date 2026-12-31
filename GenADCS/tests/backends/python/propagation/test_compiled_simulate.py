@@ -24,13 +24,14 @@ from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics i
     _Runtime,
 )
 from GenADCS.backends.python.propagation.uncoupled import (
-    _kepler_rk4_att_chunk,
-    _sgp4_ref_att_chunk,
+    _kepler_rk4_att_chunk,  # pyright: ignore[reportPrivateUsage] -- chunk kernel under test.
+    _sgp4_ref_att_chunk,  # pyright: ignore[reportPrivateUsage] -- chunk kernel under test.
 )
 from GenADCS.tests.conformance.propagation.sgp4_reference import TEME_CASES
 
 pytestmark = pytest.mark.skipif(
-    config.DISABLE_JIT, reason="compiled simulation smoke tests"
+    bool(getattr(config, "DISABLE_JIT", False)),
+    reason="compiled simulation smoke tests",
 )
 Q = np.array([1.0, 0.0, 0.0, 0.0])
 W = np.array([0.0, 0.0, 0.01])
@@ -74,10 +75,8 @@ def _run(
         onboard_inputs=onboard_inputs,
     ).satellites["sat_000"]
     np.testing.assert_array_equal(result.times_s, [0.0, DT, 2 * DT])
-    assert (
-        np.linalg.norm(result.satellite_position[2] - result.satellite_position[0])
-        > 1000
-    )
+    position = result.fields["satellite_position"]
+    assert np.linalg.norm(position[2] - position[0]) > 1000
     np.testing.assert_allclose(
         np.linalg.norm(result.satellite_attitude, axis=1), 1, rtol=0, atol=1e-10
     )
@@ -85,18 +84,16 @@ def _run(
 
 
 @pytest.mark.parametrize("kind", ["rk4", "dop853", "split", "sgp4_reference"])
-def test_compiled_solver(environment, kind):
+def test_compiled_solver(environment: g.Environment, kind: str) -> None:
     orbit = None
     if kind == "rk4":
         solver = g.CoupledSolver(g.CoupledRK4Propagator(DT), tf=2 * DT, progress=False)
         # An empty ADCS takes the dynamics-only chunk; the full chunk is
         # exercised by the estimator/controller cases below.
-        loop = coupled_rk4_propagator._integrate_chunk_dynamics
+        loop = coupled_rk4_propagator._integrate_chunk_dynamics  # pyright: ignore[reportPrivateUsage] -- chunk kernel under test.
     elif kind == "dop853":
-        solver = g.CoupledSolver(
-            g.CoupledDOP853Propagator(DT), tf=2 * DT, progress=False
-        )
-        loop = coupled_dop853_propagator._integrate_adaptive_dynamics
+        solver = g.CoupledSolver(g.CoupledDOP853Propagator(DT), tf=2 * DT, progress=False)
+        loop = coupled_dop853_propagator._integrate_adaptive_dynamics  # pyright: ignore[reportPrivateUsage] -- chunk kernel under test.
     else:
         if kind == "split":
             orbital = g.KeplerianOrbitalPropagator(DT)
@@ -135,9 +132,7 @@ def test_compiled_solver(environment, kind):
             assert types["p"].instance_class is _Runtime
             assert types["stages"].instance_class is not _Runtime
         for signature in step.signatures:
-            assert all(
-                getattr(arg, "instance_class", None) is not _Runtime for arg in signature
-            )
+            assert all(getattr(arg, "instance_class", None) is not _Runtime for arg in signature)
 
 
 @pytest.mark.parametrize(
@@ -217,7 +212,7 @@ def test_compiled_attitude_estimator(environment, model):
 
 
 @pytest.mark.parametrize("model", [est.OrbitEKF, est.OrbitGNSS])
-def test_compiled_orbit_estimator(environment, model):
+def test_compiled_orbit_estimator(environment: g.Environment, model: object) -> None:
     receiver = g.GNSS(np.diag([1.0] * 3 + [1e-4] * 3), np.zeros(6))
     orbit = (
         model(R, V, np.eye(6), np.zeros((6, 6)), gravity_degree=0)
@@ -230,7 +225,7 @@ def test_compiled_orbit_estimator(environment, model):
         estimated_position=True,
     )
     np.testing.assert_allclose(
-        out.estimated_position, out.satellite_position, atol=10.0, rtol=0
+        out.fields["estimated_position"], out.fields["satellite_position"], atol=10.0, rtol=0
     )
 
 
@@ -261,8 +256,7 @@ def test_compiled_goal(environment: g.Environment, goal: goals.Goal) -> None:
     mode = ADCSMode("point", goal=goal, controller=ctrl)
     adcs = g.ADCSSubsystem(
         reaction_wheels=[
-            g.ReactionWheel((0.0, 0.0, 0.0), tuple(axis), 1e-4, 0.01, 0.1)
-            for axis in np.eye(3)
+            g.ReactionWheel((0.0, 0.0, 0.0), tuple(axis), 1e-4, 0.01, 0.1) for axis in np.eye(3)
         ],
         state_machine=ADCSStateMachine(initial="point", modes=[mode]),
     )
@@ -285,20 +279,30 @@ def test_compiled_goal(environment: g.Environment, goal: goals.Goal) -> None:
         )
 
 
-def test_compiled_live_and_ordinary_obc_share_the_solver(environment):
+def test_compiled_live_and_ordinary_obc_share_the_solver(environment: g.Environment) -> None:
     """Exercise both paths in one interpreter, including the compiled handoff."""
     from GenADCS.backends.python.hardware import (
-        Mode, OBCStateMachine, OBCSubsystem, Telecommand, Transition,
+        Mode,
+        OBCStateMachine,
+        OBCSubsystem,
+        Telecommand,
+        Transition,
     )
 
-    obc = OBCSubsystem(OBCStateMachine(
-        "idle", [Mode("idle"), Mode("track")],
-        [Transition("idle", "track", Telecommand("GO"))],
-    ))
+    obc = OBCSubsystem(
+        OBCStateMachine(
+            "idle",
+            [Mode("idle"), Mode("track")],
+            [Transition("idle", "track", Telecommand("GO"))],
+        )
+    )
     satellite = g.Satellite(g.SatelliteGeometry(10.0, np.eye(3)), obc=obc)
     orbit = g.OrbitalState.from_cartesian(R, V, 2461000.5)
     args = (
-        satellite, environment, g.DynamicsConfig(), g.State(g.AttitudeState(Q, W), orbit),
+        satellite,
+        environment,
+        g.DynamicsConfig(),
+        g.State(g.AttitudeState(Q, W), orbit),
         g.CoupledSolver(g.CoupledRK4Propagator(DT), tf=2 * DT, progress=False),
     )
     fields = g.ResultsFormat(obc_mode=True)
@@ -314,8 +318,13 @@ def test_compiled_live_and_ordinary_obc_share_the_solver(environment):
     # With JIT disabled the serial loop would hide a misplaced handoff.
     state, solver = args[3:]
     with g.SimulationSession.for_constellation(
-        satellite, environment, args[2], [state, state], solver,
-        recipient="sat_001", resultsformat=fields,
+        satellite,
+        environment,
+        args[2],
+        [state, state],
+        solver,
+        recipient="sat_001",
+        resultsformat=fields,
     ) as session:
         session.advance_to(DT)
         session.send_command("GO")

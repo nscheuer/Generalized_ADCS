@@ -5,27 +5,10 @@ after the OBC and ADCS state machines have stepped, so a mode change switches
 the estimator on the tick it happens (as in the C++ and Rust backends).
 """
 
+from typing import cast
+
 import numpy as np
 from numba import njit, objmode
-
-from GenADCS.backends.shared import _runtime_spec as layout
-from GenADCS.backends.python.helpers.math.time._time_grid import time_reached
-
-from GenADCS.backends.shared._runtime_spec import (
-    SENSOR_COARSE_SUN_SENSOR,
-    SENSOR_FINE_EARTH_SENSOR,
-    SENSOR_FINE_SUN_SENSOR,
-    SENSOR_MAGNETOMETER,
-)
-from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.process_model import (
-    THRUSTER,
-)
-from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.base import (
-    ORBIT_NONE,
-)
-from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
-    OrbitRuntime,
-)
 
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.attitude_determination import (
     determination_gyro,
@@ -38,34 +21,43 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimato
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.innovation import (
     attitude_nees,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.process_model import (
+    THRUSTER,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.base import (
+    ORBIT_NONE,
+)
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
+    OrbitRuntime,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
+    ACQUIRED,
+    ATTITUDE_STARTED,
     EST_AUGMENTED_MEKF,
     EST_AUGMENTED_SRUKF,
     EST_AUGMENTED_UKF,
     EST_NONE,
     EST_QUEST,
-    EST_TRIAD,
     EST_REQUEST,
-    ACQUIRED,
-    GYRO_VALID,
+    EST_TRIAD,
     FAULT_AGE,
+    GYRO_VALID,
+    HOLD_COMMAND,
     HOLD_TICKS,
+    NUMERICAL_FAILURE,
+    PREDICTION_GAP,
     TERMINAL,
     UNAVAILABLE,
-    HOLD_COMMAND,
     ZERO_COMMAND,
-    PREDICTION_GAP,
-    ATTITUDE_STARTED,
-    held_gap_inputs,
-    prediction_interval,
-    select_actuator_changes,
-    NUMERICAL_FAILURE,
     EstimatorLive,
     EstimatorRuntime,
     EstimatorTable,
+    held_gap_inputs,
     live_augmented,
     live_covariance,
+    prediction_interval,
     prediction_interval_py,
+    select_actuator_changes,
     switch_estimator,
     update_augmented_estimator,
     update_augmented_estimator_py,
@@ -88,12 +80,19 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
 from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation import (
     quaternion_to_rotation_vector,
 )
-
+from GenADCS.backends.python.helpers.math.time._time_grid import time_reached
 from GenADCS.backends.python.propagation._sensor_history import history_index
+from GenADCS.backends.shared import _runtime_spec as layout
+from GenADCS.backends.shared._runtime_spec import (
+    SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR,
+    SENSOR_FINE_SUN_SENSOR,
+    SENSOR_MAGNETOMETER,
+)
+from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
 from GenADCS.backends.shared.skipped_updates import warn_first_skip
 
 from ._coupled_dynamics import RuntimeParameters as _Runtime
-from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
 
 
 def allocate_estimates(
@@ -270,7 +269,7 @@ def estimator_tick(
         return _unavailable(est_work, changes)
     # From here on the row's own measurement models; the model lists the
     # same sensor kinds, offsets and enable flags as the truth configuration.
-    sensor_config = est_rt.sensor_models[est_idx]
+    sensor_config = cast(SensorConfig, est_rt.sensor_models[est_idx])
     covariance = live_covariance(est_rt, live, est_idx)
     time = index * dt
     missing_orbit = orbit_rt is not None and orbit_rt.sources.selected and np.isnan(orbit_pos[0])
@@ -662,7 +661,7 @@ def estimator_tick_py(
     if est_work[TERMINAL]:
         estimates[row, : estimates.shape[1] - orbit_width] = np.nan
         return int(_unavailable(est_work, changes))
-    sensor_config = est_rt.sensor_models[est_idx]
+    sensor_config = cast(SensorConfig, est_rt.sensor_models[est_idx])
     covariance = live_covariance(est_rt, live, est_idx)
     time = index * dt
     missing_orbit = (

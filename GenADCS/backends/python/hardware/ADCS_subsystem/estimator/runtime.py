@@ -1,6 +1,6 @@
 """Small numeric dispatch boundary shared by the compiled propagators."""
 
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, cast
 
 import numpy as np
 from numba import config, njit
@@ -32,6 +32,10 @@ from GenADCS.backends.python.environment.magnetic_field_model.wmm.wmm import (
 )
 from GenADCS.backends.python.helpers.math.time._time_grid import time_reached
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
+from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
+    RuntimeParameters,
+)
+from GenADCS.backends.shared import _runtime_spec as runtime_codes
 from GenADCS.backends.shared._runtime_spec import (
     ATMOSPHERE_SMAD,
     MAGNETIC_CHAOS8,
@@ -39,9 +43,10 @@ from GenADCS.backends.shared._runtime_spec import (
     MAGNETIC_NONE,
     MAGNETIC_WMM,
 )
-from GenADCS.backends.shared import _runtime_spec as runtime_codes
+from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
 from GenADCS.backends.shared.validation import symmetric_geometry_inertia
 
+from ..sensors.sensor_config import SensorConfig
 from .attitude_estimator import (
     AttitudeBatchedUKF,
     AttitudeEKF,
@@ -77,8 +82,8 @@ from .attitude_estimator.attitude_sequential_ukf import step as ukf_step
 from .attitude_estimator.augmented_attitude_mekf import _step_augmented
 from .attitude_estimator.augmented_attitude_srukf import (
     _step_augmented_srukf,
-    predict_sqrt_augmented,
     load_srukf_factor,
+    predict_sqrt_augmented,
     store_srukf_factor,
 )
 from .attitude_estimator.augmented_attitude_ukf import (
@@ -106,13 +111,9 @@ from .attitude_estimator.process_model import (
     disturbance_flags,
     process_model,
 )
-from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
 
 if TYPE_CHECKING:
     from GenADCS.backends.python.hardware.OBC_subsystem.obc_subsystem import OBCSubsystem
-    from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
-        RuntimeParameters,
-    )
 
 
 # The nopython compiler only supports matching Exception. Keep the interpreted
@@ -226,9 +227,10 @@ def prepare_estimator_model(
         flags |= RESIDUAL_DIPOLE
     # With an estimated mechanical block, the measured wheel impulse
     # includes the rotor's acceleration. Use full inertia in the solve.
-    use_impulse = any(getattr(estimator, name, False) for name in (
-        "estimate_inertia", "estimate_residual_dipole", "estimate_external_torque"
-    ))
+    use_impulse = any(
+        getattr(estimator, name, False)
+        for name in ("estimate_inertia", "estimate_residual_dipole", "estimate_external_torque")
+    )
     if flags & SRP and runtime.ephemeris_segments.size == 0:  # type: ignore[attr-defined]
         raise ValueError("the srp disturbance torque requires environment.ephemeris=DE421()")
     if flags & RESIDUAL_DIPOLE and runtime.magnetic_kind == MAGNETIC_NONE:  # type: ignore[attr-defined]
@@ -261,7 +263,7 @@ def estimator_inputs(
     model: tuple[np.ndarray, ...],
     y: np.ndarray,
     jd: float,
-    p: "RuntimeParameters",
+    p: RuntimeParameters,
     enabled: np.ndarray,
     orbit_state: np.ndarray | None = None,
 ) -> _ProcessInputs:
@@ -294,7 +296,11 @@ def estimator_inputs(
             environment[12] = nrlmsise00_density(position, jd, f107, f107a, ap)
     if flags & SRP:
         sun = 1000.0 * ephemeris_position(
-            BODY_SUN, utc_jd_to_tdb_jd(jd), p.ephemeris_segments, p.ephemeris_times, p.ephemeris_data
+            BODY_SUN,
+            utc_jd_to_tdb_jd(jd),
+            p.ephemeris_segments,
+            p.ephemeris_times,
+            p.ephemeris_data,
         )
         environment[9:12] = sun
         illumination, _, _ = eclipse_state(position, sun, p.radius, SUN_RADIUS_M)
@@ -340,7 +346,7 @@ def estimator_inputs(
 
 def thruster_history(
     models: tuple[tuple[np.ndarray, ...], ...],
-    runtime: "RuntimeParameters",
+    runtime: RuntimeParameters,
     sensor_every: int,
     obc_every: int,
 ) -> np.ndarray:
@@ -372,7 +378,7 @@ def thruster_history(
 
 
 @njit(cache=True, nogil=True)
-def snapshot_thrusters(history: np.ndarray, runtime: "RuntimeParameters") -> np.ndarray:
+def snapshot_thrusters(history: np.ndarray, runtime: RuntimeParameters) -> np.ndarray:
     """Keep the previous mask until the active filter is known."""
     if history.size and history[0, 1]:
         return runtime.thruster_enabled.copy()
@@ -387,7 +393,7 @@ def end_actuator_interval(
     mtq_enabled: np.ndarray,
     elapsed: float,
     y: np.ndarray,
-    runtime: "RuntimeParameters",
+    runtime: RuntimeParameters,
     orbit_state: np.ndarray | None = None,
     measured_speed: np.ndarray | None = None,
 ) -> None:
@@ -417,7 +423,7 @@ def end_actuator_interval(
     state_start = dipole_start + runtime.requested_dipole.size
     row[wheel_start:dipole_start] = runtime.requested_wheel
     row[dipole_start:state_start] = runtime.requested_dipole
-    row[state_start:] = y[:row.size - state_start]
+    row[state_start:] = y[: row.size - state_start]
     if measured_speed is not None and measured_speed.size:
         # The next active filter converts the available speed using its own
         # inertia. Never synthesize encoder readings at intermediate steps.
@@ -447,7 +453,7 @@ def select_actuator_changes(history: np.ndarray, process: tuple[np.ndarray, ...]
 
 @njit(cache=True, nogil=True)
 def held_gap_inputs(
-    history: np.ndarray, runtime: "RuntimeParameters", flags: int, first: bool
+    history: np.ndarray, runtime: RuntimeParameters, flags: int, first: bool
 ) -> bool:
     """Save or compare the first span's requests across a navigation gap.
 
@@ -535,8 +541,22 @@ def _predict_augmented_span(
             p1 = store_srukf_factor(lower, factor)
         else:
             q1, w1, state1, p1 = predict_augmented_ukf(
-                q, w, state, cov, psd, aug_psd, meta, model[1], unused, unused, unused,
-                dt, params[0], params[1], params[2], (model, inputs),
+                q,
+                w,
+                state,
+                cov,
+                psd,
+                aug_psd,
+                meta,
+                model[1],
+                unused,
+                unused,
+                unused,
+                dt,
+                params[0],
+                params[1],
+                params[2],
+                (model, inputs),
             )
     q[:] = q1
     w[:] = w1
@@ -598,7 +618,7 @@ def prediction_interval(
     now: float,
     jd: float,
     dt: float,
-    runtime: "RuntimeParameters",
+    runtime: RuntimeParameters,
     augmented: _AugmentedSpan | None = None,
     orbit_state: np.ndarray | None = None,
     measured_wheels: bool = False,
@@ -791,9 +811,7 @@ class EstimatorTable:
         sensor_count: int | None = None,
     ) -> None:
         self.sensors: list[object] = list(sensors) if sensors is not None else []
-        self.sensor_count: int = (
-            len(self.sensors) if sensor_count is None else int(sensor_count)
-        )
+        self.sensor_count: int = len(self.sensors) if sensor_count is None else int(sensor_count)
         if sensors is not None and sensor_count is not None and sensor_count != len(self.sensors):
             raise ValueError("sensor_count must equal the number of sensors")
         self.inertia = None if inertia is None else np.asarray(inertia, dtype=np.float64)
@@ -803,9 +821,7 @@ class EstimatorTable:
         self.covariances: list[np.ndarray] = [np.zeros((6, 6))]
         self.psds: list[np.ndarray] = [np.zeros((3, 3))]
         self.ukf_params: list[np.ndarray] = [_ukf_param_row(None)]
-        self.weights: list[np.ndarray] = [
-            _entry_determination_weights(None, self.sensor_count)
-        ]
+        self.weights: list[np.ndarray] = [_entry_determination_weights(None, self.sensor_count)]
         self.objects: list[AttitudeEstimator | None] = [None]
         empty = prepare_augmented_estimator(None, self._sensor_list())
         self.augmented: list[tuple[np.ndarray, ...]] = [empty]
@@ -848,9 +864,7 @@ class EstimatorTable:
         # inertia is the augmented filter's nominal inertia.
         model = self._model_of(estimator)
         if model is None:
-            augmented = prepare_augmented_estimator(
-                estimator, self._sensor_list(), self.inertia
-            )
+            augmented = prepare_augmented_estimator(estimator, self._sensor_list(), self.inertia)
         else:
             augmented = prepare_augmented_estimator(
                 estimator,
@@ -860,15 +874,15 @@ class EstimatorTable:
         if kind in (EST_AUGMENTED_MEKF, EST_AUGMENTED_UKF, EST_AUGMENTED_SRUKF):
             meta, bias_map = augmented[2], augmented[3]
             for other_kind, other in zip(self.kinds, self.augmented):
-                if other_kind in (EST_AUGMENTED_MEKF, EST_AUGMENTED_UKF, EST_AUGMENTED_SRUKF):
-                    if not (
-                        np.array_equal(other[2], meta)
-                        and np.array_equal(other[3], bias_map)
-                    ):
-                        raise ValueError(
-                            "augmented estimators switched at runtime must share one "
-                            "augmented layout (the same estimated blocks and sensor biases)"
-                        )
+                if other_kind in (
+                    EST_AUGMENTED_MEKF,
+                    EST_AUGMENTED_UKF,
+                    EST_AUGMENTED_SRUKF,
+                ) and not (np.array_equal(other[2], meta) and np.array_equal(other[3], bias_map)):
+                    raise ValueError(
+                        "augmented estimators switched at runtime must share one "
+                        "augmented layout (the same estimated blocks and sensor biases)"
+                    )
         idx = len(self.kinds)
         self.kinds.append(kind)
         self.quaternions.append(np.ascontiguousarray(q))
@@ -900,8 +914,11 @@ class EstimatorTable:
         return None
 
     def build_models(
-        self, satellite: object, runtime: object, model_runtimes=None
-    ) -> tuple:
+        self,
+        satellite: object,
+        runtime: object,
+        model_runtimes: tuple[object, ...] | None = None,
+    ) -> tuple[tuple[np.ndarray, ...], ...]:
         """One process model per table row, in row order.
 
         Each entry builds its own model from its estimator's propagation
@@ -1000,9 +1017,7 @@ class EstimatorTable:
         p_max = self.max_covariance_size
         # Custom estimators belong to the subsystem. Modes may inherit it
         # or select built-in filters via the existing handoff mechanism.
-        custom = next(
-            (obj for obj in self.objects if isinstance(obj, CustomEstimator)), None
-        )
+        custom = next((obj for obj in self.objects if isinstance(obj, CustomEstimator)), None)
         return EstimatorLive(
             q=np.array([1.0, 0.0, 0.0, 0.0]),
             w=np.zeros(3),
@@ -1069,7 +1084,7 @@ ZERO_COMMAND = -1
 HOLD_COMMAND = -2
 
 
-def new_estimator_work(obc: "OBCSubsystem | None" = None) -> np.ndarray:
+def new_estimator_work(obc: OBCSubsystem | None = None) -> np.ndarray:
     """Prepare switch bookkeeping, recovery policy and per-satellite health."""
     hold = -1 if obc is None or obc.estimator_failure == "raise" else obc.estimator_hold_ticks
     return np.array([-1, -1, 0, hold, 0, 0, 0, 0, 0, 0, 0], dtype=np.int64)
@@ -1318,11 +1333,7 @@ def _fine_sensor_options(
     """
     underweighting = ukf_params is not None and ukf_params.size > 3 and ukf_params[3] != 0.0
     no_reading = ukf_params is not None and ukf_params.size > 4 and ukf_params[4] != 0.0
-    sun_lit = (
-        references is not None
-        and references.shape[0] > 3
-        and references[3, 0] > 0.0
-    )
+    sun_lit = references is not None and references.shape[0] > 3 and references[3, 0] > 0.0
     return underweighting, no_reading, sun_lit
 
 
@@ -1374,8 +1385,17 @@ def update_estimator(
         if custom is None or references is None or diagnostics is None:
             raise ValueError("CustomEstimator requires a prepared sensor update")
         step_custom_estimator(
-            custom, time_s, dt, readings, sensor_config, references,
-            q, w, covariance, flags, diagnostics,
+            custom,
+            time_s,
+            dt,
+            readings,
+            sensor_config,
+            references,
+            q,
+            w,
+            covariance,
+            flags,
+            diagnostics,
         )
     elif kind == EST_MEKF:
         if flags & DIAGNOSTICS_MASK:
@@ -1720,7 +1740,15 @@ def update_augmented_estimator(
 
 
 @njit(cache=True, nogil=True)
-def _predict_mekf_span(q, w, cov, psd, span, model, inputs) -> bool:
+def _predict_mekf_span(
+    q: np.ndarray,
+    w: np.ndarray,
+    cov: np.ndarray,
+    psd: np.ndarray,
+    span: float,
+    model: tuple[np.ndarray, ...],
+    inputs: _ProcessInputs,
+) -> bool:
     try:
         q[:], w[:], cov[:, :] = predict_mekf(q, w, cov, psd, span, model, inputs)
     except NUMERICAL_FAILURE:
@@ -1729,7 +1757,15 @@ def _predict_mekf_span(q, w, cov, psd, span, model, inputs) -> bool:
 
 
 @njit(cache=True, nogil=True)
-def _predict_ekf_span(q, w, cov, psd, span, model, inputs) -> bool:
+def _predict_ekf_span(
+    q: np.ndarray,
+    w: np.ndarray,
+    cov: np.ndarray,
+    psd: np.ndarray,
+    span: float,
+    model: tuple[np.ndarray, ...],
+    inputs: _ProcessInputs,
+) -> bool:
     try:
         q[:], w[:], cov[:, :] = predict_ekf(q, w, cov, psd, span, model, inputs)
     except NUMERICAL_FAILURE:
@@ -1738,7 +1774,18 @@ def _predict_ekf_span(q, w, cov, psd, span, model, inputs) -> bool:
 
 
 @njit(cache=True, nogil=True)
-def _predict_srukf_span(q, w, cov, psd, span, model, inputs, alpha, beta, kappa) -> bool:
+def _predict_srukf_span(
+    q: np.ndarray,
+    w: np.ndarray,
+    cov: np.ndarray,
+    psd: np.ndarray,
+    span: float,
+    model: tuple[np.ndarray, ...],
+    inputs: _ProcessInputs,
+    alpha: float,
+    beta: float,
+    kappa: float,
+) -> bool:
     try:
         q[:], w[:], cov[:, :] = predict_srukf(
             q, w, cov, psd, span, model, inputs, alpha, beta, kappa
@@ -1749,18 +1796,29 @@ def _predict_srukf_span(q, w, cov, psd, span, model, inputs, alpha, beta, kappa)
 
 
 @njit(cache=True, nogil=True)
-def _predict_ukf_span(q, w, cov, psd, span, model, inputs, alpha, beta, kappa) -> bool:
+def _predict_ukf_span(
+    q: np.ndarray,
+    w: np.ndarray,
+    cov: np.ndarray,
+    psd: np.ndarray,
+    span: float,
+    model: tuple[np.ndarray, ...],
+    inputs: _ProcessInputs,
+    alpha: float,
+    beta: float,
+    kappa: float,
+) -> bool:
     try:
-        q[:], w[:], cov[:, :] = predict_ukf(
-            q, w, cov, psd, span, model, inputs, alpha, beta, kappa
-        )
+        q[:], w[:], cov[:, :] = predict_ukf(q, w, cov, psd, span, model, inputs, alpha, beta, kappa)
     except NUMERICAL_FAILURE:
         return False
     return True
 
 
 @njit(cache=True, nogil=True)
-def _prep_aug_wheel_impulse(inputs, dt, y, meta, previous) -> None:
+def _prep_aug_wheel_impulse(
+    inputs: _ProcessInputs, dt: float, y: np.ndarray, meta: np.ndarray, previous: np.ndarray
+) -> None:
     if meta[1] or meta[3] or meta[5]:
         for i in range(previous.size):
             momentum = y[runtime_codes.BASE_SIZE + i]
@@ -1771,7 +1829,17 @@ def _prep_aug_wheel_impulse(inputs, dt, y, meta, previous) -> None:
 
 
 @njit(cache=True, nogil=True)
-def _predict_aug_mekf_span(q, w, cov, psd, model, inputs, dt, y, augmented) -> bool:
+def _predict_aug_mekf_span(
+    q: np.ndarray,
+    w: np.ndarray,
+    cov: np.ndarray,
+    psd: np.ndarray,
+    model: tuple[np.ndarray, ...],
+    inputs: _ProcessInputs,
+    dt: float,
+    y: np.ndarray,
+    augmented: _AugmentedSpan,
+) -> bool:
     state, aug_psd, meta, previous, _factor = augmented
     try:
         _prep_aug_wheel_impulse(inputs, dt, y, meta, previous)
@@ -1790,7 +1858,18 @@ def _predict_aug_mekf_span(q, w, cov, psd, model, inputs, dt, y, augmented) -> b
 
 
 @njit(cache=True, nogil=True)
-def _predict_aug_ukf_span(q, w, cov, psd, params, model, inputs, dt, y, augmented) -> bool:
+def _predict_aug_ukf_span(
+    q: np.ndarray,
+    w: np.ndarray,
+    cov: np.ndarray,
+    psd: np.ndarray,
+    params: np.ndarray,
+    model: tuple[np.ndarray, ...],
+    inputs: _ProcessInputs,
+    dt: float,
+    y: np.ndarray,
+    augmented: _AugmentedSpan,
+) -> bool:
     state, aug_psd, meta, previous, _factor = augmented
     try:
         _prep_aug_wheel_impulse(inputs, dt, y, meta, previous)
@@ -1798,8 +1877,22 @@ def _predict_aug_ukf_span(q, w, cov, psd, params, model, inputs, dt, y, augmente
             return True
         unused = np.zeros(3)
         q1, w1, state1, p1 = predict_augmented_ukf(
-            q, w, state, cov, psd, aug_psd, meta, model[1], unused, unused, unused,
-            dt, params[0], params[1], params[2], (model, inputs),
+            q,
+            w,
+            state,
+            cov,
+            psd,
+            aug_psd,
+            meta,
+            model[1],
+            unused,
+            unused,
+            unused,
+            dt,
+            params[0],
+            params[1],
+            params[2],
+            (model, inputs),
         )
         q[:] = q1
         w[:] = w1
@@ -1811,7 +1904,18 @@ def _predict_aug_ukf_span(q, w, cov, psd, params, model, inputs, dt, y, augmente
 
 
 @njit(cache=True, nogil=True)
-def _predict_aug_srukf_span(q, w, cov, psd, params, model, inputs, dt, y, augmented) -> bool:
+def _predict_aug_srukf_span(
+    q: np.ndarray,
+    w: np.ndarray,
+    cov: np.ndarray,
+    psd: np.ndarray,
+    params: np.ndarray,
+    model: tuple[np.ndarray, ...],
+    inputs: _ProcessInputs,
+    dt: float,
+    y: np.ndarray,
+    augmented: _AugmentedSpan,
+) -> bool:
     state, aug_psd, meta, previous, factor = augmented
     try:
         _prep_aug_wheel_impulse(inputs, dt, y, meta, previous)
@@ -1819,8 +1923,22 @@ def _predict_aug_srukf_span(q, w, cov, psd, params, model, inputs, dt, y, augmen
             return True
         unused = np.zeros(3)
         q1, w1, state1, lower = predict_sqrt_augmented(
-            q, w, state, load_srukf_factor(cov, factor), psd, aug_psd, meta, model[1],
-            unused, unused, unused, dt, params[0], params[1], params[2], (model, inputs),
+            q,
+            w,
+            state,
+            load_srukf_factor(cov, factor),
+            psd,
+            aug_psd,
+            meta,
+            model[1],
+            unused,
+            unused,
+            unused,
+            dt,
+            params[0],
+            params[1],
+            params[2],
+            (model, inputs),
         )
         p1 = store_srukf_factor(lower, factor)
         q[:] = q1
@@ -1832,7 +1950,19 @@ def _predict_aug_srukf_span(q, w, cov, psd, params, model, inputs, dt, y, augmen
     return True
 
 
-def _predict_span_py(kind, q, w, cov, psd, params, model, inputs, span, y, augmented) -> bool:
+def _predict_span_py(
+    kind: int,
+    q: np.ndarray,
+    w: np.ndarray,
+    cov: np.ndarray,
+    psd: np.ndarray,
+    params: np.ndarray,
+    model: tuple[np.ndarray, ...],
+    inputs: _ProcessInputs,
+    span: float,
+    y: np.ndarray,
+    augmented: _AugmentedSpan | None,
+) -> bool:
     if augmented is not None:
         if kind == EST_AUGMENTED_MEKF:
             return _predict_aug_mekf_span(q, w, cov, psd, model, inputs, span, y, augmented)
@@ -1849,16 +1979,14 @@ def _predict_span_py(kind, q, w, cov, psd, params, model, inputs, span, y, augme
         return _predict_srukf_span(
             q, w, cov, psd, span, model, inputs, params[0], params[1], params[2]
         )
-    return _predict_ukf_span(
-        q, w, cov, psd, span, model, inputs, params[0], params[1], params[2]
-    )
+    return _predict_ukf_span(q, w, cov, psd, span, model, inputs, params[0], params[1], params[2])
 
 
 def estimator_inputs_py(
     model: tuple[np.ndarray, ...],
     y: np.ndarray,
     jd: float,
-    p: "RuntimeParameters",
+    p: RuntimeParameters,
     enabled: np.ndarray,
     orbit_state: np.ndarray | None = None,
 ) -> _ProcessInputs:
@@ -1885,7 +2013,11 @@ def estimator_inputs_py(
             environment[12] = nrlmsise00_density(position, jd, f107, f107a, ap)
     if flags & SRP:
         sun = 1000.0 * ephemeris_position(
-            BODY_SUN, utc_jd_to_tdb_jd(jd), p.ephemeris_segments, p.ephemeris_times, p.ephemeris_data
+            BODY_SUN,
+            utc_jd_to_tdb_jd(jd),
+            p.ephemeris_segments,
+            p.ephemeris_times,
+            p.ephemeris_data,
         )
         environment[9:12] = sun
         illumination, _, _ = eclipse_state(position, sun, p.radius, SUN_RADIUS_M)
@@ -1940,7 +2072,7 @@ def prediction_interval_py(
     now: float,
     jd: float,
     dt: float,
-    runtime: "RuntimeParameters",
+    runtime: RuntimeParameters,
     augmented: _AugmentedSpan | None = None,
     orbit_state: np.ndarray | None = None,
     measured_wheels: bool = False,
@@ -1992,7 +2124,7 @@ def update_estimator_py(
     acceleration_psd: np.ndarray,
     dt: float,
     readings: np.ndarray,
-    sensor_config: tuple[np.ndarray, ...],
+    sensor_config: SensorConfig,
     flags: int = 0,
     truth_q: np.ndarray | None = None,
     truth_w: np.ndarray | None = None,
@@ -2015,13 +2147,35 @@ def update_estimator_py(
                 if truth_q is None or truth_w is None or diagnostics is None:
                     raise ValueError("estimator diagnostics require truth state and row buffer")
                 q_new, w_new, p_new = step_with_diagnostics(
-                    q, w, covariance, acceleration_psd, dt, readings, sensor_config,
-                    flags, truth_q, truth_w, diagnostics, references, model, inputs, skipped,
+                    q,
+                    w,
+                    covariance,
+                    acceleration_psd,
+                    dt,
+                    readings,
+                    sensor_config,
+                    flags,
+                    truth_q,
+                    truth_w,
+                    diagnostics,
+                    references,
+                    model,
+                    inputs,
+                    skipped,
                 )
             else:
                 q_new, w_new, p_new = mekf_step_py(
-                    q, w, covariance, acceleration_psd, dt, readings, sensor_config,
-                    references=references, model=model, inputs=inputs, skipped=skipped,
+                    q,
+                    w,
+                    covariance,
+                    acceleration_psd,
+                    dt,
+                    readings,
+                    sensor_config,
+                    references=references,
+                    model=model,
+                    inputs=inputs,
+                    skipped=skipped,
                 )
             _store_step_result(q, w, covariance, q_new, w_new, p_new)
             return True
@@ -2030,13 +2184,35 @@ def update_estimator_py(
                 if truth_q is None or truth_w is None or diagnostics is None:
                     raise ValueError("estimator diagnostics require truth state and row buffer")
                 q_new, w_new, p_new = ekf_step(
-                    q, w, covariance, acceleration_psd, dt, readings, sensor_config,
-                    flags, truth_q, truth_w, diagnostics, references, model, inputs, skipped,
+                    q,
+                    w,
+                    covariance,
+                    acceleration_psd,
+                    dt,
+                    readings,
+                    sensor_config,
+                    flags,
+                    truth_q,
+                    truth_w,
+                    diagnostics,
+                    references,
+                    model,
+                    inputs,
+                    skipped,
                 )
             else:
                 q_new, w_new, p_new = ekf_step_py(
-                    q, w, covariance, acceleration_psd, dt, readings, sensor_config,
-                    references=references, model=model, inputs=inputs, skipped=skipped,
+                    q,
+                    w,
+                    covariance,
+                    acceleration_psd,
+                    dt,
+                    readings,
+                    sensor_config,
+                    references=references,
+                    model=model,
+                    inputs=inputs,
+                    skipped=skipped,
                 )
             _store_step_result(q, w, covariance, q_new, w_new, p_new)
             return True
@@ -2047,16 +2223,47 @@ def update_estimator_py(
                 if truth_q is None or truth_w is None or diagnostics is None:
                     raise ValueError("estimator diagnostics require truth state and row buffer")
                 q_new, w_new, p_new = ukf_step(
-                    q, w, covariance, acceleration_psd, dt, readings, sensor_config,
-                    flags, truth_q, truth_w, diagnostics, references, alpha, beta, kappa,
-                    underweighting, no_reading, sun_lit, model, inputs, skipped,
+                    q,
+                    w,
+                    covariance,
+                    acceleration_psd,
+                    dt,
+                    readings,
+                    sensor_config,
+                    flags,
+                    truth_q,
+                    truth_w,
+                    diagnostics,
+                    references,
+                    alpha,
+                    beta,
+                    kappa,
+                    underweighting,
+                    no_reading,
+                    sun_lit,
+                    model,
+                    inputs,
+                    skipped,
                 )
             else:
                 q_new, w_new, p_new = ukf_step(
-                    q, w, covariance, acceleration_psd, dt, readings, sensor_config,
-                    references=references, alpha=alpha, beta=beta, kappa=kappa,
-                    fine_sensor_underweighting=underweighting, no_reading_update=no_reading,
-                    sun_lit=sun_lit, model=model, inputs=inputs, skipped=skipped,
+                    q,
+                    w,
+                    covariance,
+                    acceleration_psd,
+                    dt,
+                    readings,
+                    sensor_config,
+                    references=references,
+                    alpha=alpha,
+                    beta=beta,
+                    kappa=kappa,
+                    fine_sensor_underweighting=underweighting,
+                    no_reading_update=no_reading,
+                    sun_lit=sun_lit,
+                    model=model,
+                    inputs=inputs,
+                    skipped=skipped,
                 )
             _store_step_result(q, w, covariance, q_new, w_new, p_new)
             return True
@@ -2067,16 +2274,47 @@ def update_estimator_py(
                 if truth_q is None or truth_w is None or diagnostics is None:
                     raise ValueError("estimator diagnostics require truth state and row buffer")
                 q_new, w_new, p_new = srukf_step(
-                    q, w, covariance, acceleration_psd, dt, readings, sensor_config,
-                    flags, truth_q, truth_w, diagnostics, references, alpha, beta, kappa,
-                    underweighting, no_reading, sun_lit, model, inputs, skipped,
+                    q,
+                    w,
+                    covariance,
+                    acceleration_psd,
+                    dt,
+                    readings,
+                    sensor_config,
+                    flags,
+                    truth_q,
+                    truth_w,
+                    diagnostics,
+                    references,
+                    alpha,
+                    beta,
+                    kappa,
+                    underweighting,
+                    no_reading,
+                    sun_lit,
+                    model,
+                    inputs,
+                    skipped,
                 )
             else:
                 q_new, w_new, p_new = srukf_step(
-                    q, w, covariance, acceleration_psd, dt, readings, sensor_config,
-                    references=references, alpha=alpha, beta=beta, kappa=kappa,
-                    fine_sensor_underweighting=underweighting, no_reading_update=no_reading,
-                    sun_lit=sun_lit, model=model, inputs=inputs, skipped=skipped,
+                    q,
+                    w,
+                    covariance,
+                    acceleration_psd,
+                    dt,
+                    readings,
+                    sensor_config,
+                    references=references,
+                    alpha=alpha,
+                    beta=beta,
+                    kappa=kappa,
+                    fine_sensor_underweighting=underweighting,
+                    no_reading_update=no_reading,
+                    sun_lit=sun_lit,
+                    model=model,
+                    inputs=inputs,
+                    skipped=skipped,
                 )
             _store_step_result(q, w, covariance, q_new, w_new, p_new)
             return True
@@ -2086,24 +2324,59 @@ def update_estimator_py(
                 if truth_q is None or truth_w is None or diagnostics is None:
                     raise ValueError("estimator diagnostics require truth state and row buffer")
                 q_new, w_new, p_new = batched_ukf_step(
-                    q, w, covariance, acceleration_psd, dt, readings, sensor_config,
-                    flags, truth_q, truth_w, diagnostics, references, alpha, beta, kappa,
-                    model, inputs, skipped,
+                    q,
+                    w,
+                    covariance,
+                    acceleration_psd,
+                    dt,
+                    readings,
+                    sensor_config,
+                    flags,
+                    truth_q,
+                    truth_w,
+                    diagnostics,
+                    references,
+                    alpha,
+                    beta,
+                    kappa,
+                    model,
+                    inputs,
+                    skipped,
                 )
             else:
                 q_new, w_new, p_new = batched_ukf_step(
-                    q, w, covariance, acceleration_psd, dt, readings, sensor_config,
-                    references=references, alpha=alpha, beta=beta, kappa=kappa,
-                    model=model, inputs=inputs, skipped=skipped,
+                    q,
+                    w,
+                    covariance,
+                    acceleration_psd,
+                    dt,
+                    readings,
+                    sensor_config,
+                    references=references,
+                    alpha=alpha,
+                    beta=beta,
+                    kappa=kappa,
+                    model=model,
+                    inputs=inputs,
+                    skipped=skipped,
                 )
             _store_step_result(q, w, covariance, q_new, w_new, p_new)
             return True
         if kind == EST_QUEST or kind == EST_TRIAD:
             if references is None:
                 return True
-            q_new, w_new, p_new = step_determination(
-                kind, q, w, covariance, readings, sensor_config, references,
-                np.ones(0) if weights is None else weights,
+            q_new, w_new, p_new = cast(
+                tuple[np.ndarray, np.ndarray, np.ndarray],
+                step_determination(
+                    kind,
+                    q,
+                    w,
+                    covariance,
+                    readings,
+                    sensor_config,
+                    references,
+                    np.ones(0) if weights is None else weights,
+                ),
             )
             _store_step_result(q, w, covariance, q_new, w_new, p_new)
             _record_determination_diagnostics(flags, covariance, diagnostics)
@@ -2113,10 +2386,23 @@ def update_estimator_py(
                 return True
             if ukf_params is None:
                 raise ValueError("REQUEST needs its parameters")
-            request_memory = memory if memory is not None else ukf_params[4 : 4 + REQUEST_MEMORY_SIZE]
-            q_new, w_new, p_new = step_request(
-                q, w, covariance, request_memory, ukf_params[0], dt, readings,
-                sensor_config, references, np.ones(0) if weights is None else weights,
+            request_memory = (
+                memory if memory is not None else ukf_params[4 : 4 + REQUEST_MEMORY_SIZE]
+            )
+            q_new, w_new, p_new = cast(
+                tuple[np.ndarray, np.ndarray, np.ndarray],
+                step_request(
+                    q,
+                    w,
+                    covariance,
+                    request_memory,
+                    ukf_params[0],
+                    dt,
+                    readings,
+                    sensor_config,
+                    references,
+                    np.ones(0) if weights is None else weights,
+                ),
             )
             _store_step_result(q, w, covariance, q_new, w_new, p_new)
             _record_determination_diagnostics(flags, covariance, diagnostics)
@@ -2125,8 +2411,17 @@ def update_estimator_py(
             if custom is None or references is None or diagnostics is None:
                 raise ValueError("CustomEstimator requires a prepared sensor update")
             step_custom_estimator(
-                custom, time_s, dt, readings, sensor_config, references,
-                q, w, covariance, flags, diagnostics,
+                custom,
+                time_s,
+                dt,
+                readings,
+                sensor_config,
+                references,
+                q,
+                w,
+                covariance,
+                flags,
+                diagnostics,
             )
             return True
     except NUMERICAL_FAILURE:
@@ -2148,7 +2443,7 @@ def update_augmented_estimator_py(
     wheel_momentum: np.ndarray,
     dt: float,
     readings: np.ndarray,
-    sensor_config: tuple[np.ndarray, ...],
+    sensor_config: SensorConfig,
     references: np.ndarray | None = None,
     estimator_kind: int = EST_AUGMENTED_MEKF,
     ukf_params: np.ndarray | None = None,
@@ -2163,25 +2458,77 @@ def update_augmented_estimator_py(
             alpha, beta, kappa = _sigma_point_weights(ukf_params, 3.0 - covariance.shape[0])
             underweighting = ukf_params is not None and ukf_params.size > 3 and ukf_params[3] != 0.0
             q_new, w_new, aug_new, p_new = _step_augmented_ukf(
-                q, w, aug_state, covariance, acceleration_psd, aug_psd, aug_meta,
-                sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum,
-                dt, readings, sensor_config, references, alpha, beta, kappa,
-                underweighting, flags, diagnostics, skipped,
+                q,
+                w,
+                aug_state,
+                covariance,
+                acceleration_psd,
+                aug_psd,
+                aug_meta,
+                sensor_bias_map,
+                nominal_inertia,
+                applied_torque,
+                wheel_momentum,
+                dt,
+                readings,
+                sensor_config,
+                references,
+                alpha,
+                beta,
+                kappa,
+                underweighting,
+                flags,
+                diagnostics,
+                skipped,
             )
         elif estimator_kind == EST_AUGMENTED_SRUKF:
             alpha, beta, kappa = _sigma_point_weights(ukf_params, 3.0 - covariance.shape[0])
             underweighting = ukf_params is not None and ukf_params.size > 3 and ukf_params[3] != 0.0
             q_new, w_new, aug_new, p_new = _step_augmented_srukf(
-                q, w, aug_state, covariance, acceleration_psd, aug_psd, aug_meta,
-                sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum,
-                dt, readings, sensor_config, references, alpha, beta, kappa,
-                underweighting, flags, diagnostics, skipped, srukf_factor,
+                q,
+                w,
+                aug_state,
+                covariance,
+                acceleration_psd,
+                aug_psd,
+                aug_meta,
+                sensor_bias_map,
+                nominal_inertia,
+                applied_torque,
+                wheel_momentum,
+                dt,
+                readings,
+                sensor_config,
+                references,
+                alpha,
+                beta,
+                kappa,
+                underweighting,
+                flags,
+                diagnostics,
+                skipped,
+                srukf_factor,
             )
         else:
             q_new, w_new, aug_new, p_new = _step_augmented(
-                q, w, aug_state, covariance, acceleration_psd, aug_psd, aug_meta,
-                sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum,
-                dt, readings, sensor_config, references, flags, diagnostics, skipped,
+                q,
+                w,
+                aug_state,
+                covariance,
+                acceleration_psd,
+                aug_psd,
+                aug_meta,
+                sensor_bias_map,
+                nominal_inertia,
+                applied_torque,
+                wheel_momentum,
+                dt,
+                readings,
+                sensor_config,
+                references,
+                flags,
+                diagnostics,
+                skipped,
             )
         aug_state[:] = aug_new
         _store_step_result(q, w, covariance, q_new, w_new, p_new)

@@ -109,10 +109,11 @@ def main() -> int:
         os.environ["NUMBA_DISABLE_JIT"] = "1"
 
     t0 = time.perf_counter()
+    from importlib import import_module
+
     import numpy as np
 
     import GenADCS as g
-    from importlib import import_module
 
     simulate_module = import_module("GenADCS.backends.python.simulate")
     from GenADCS.backends.python.config import DynamicsConfig
@@ -162,21 +163,13 @@ def main() -> int:
         identity = np.array([1.0, 0.0, 0.0, 0.0])
         wheels: list = []
         if args.scenario == "mekf":
-            gyro = Gyroscope(
-                np.zeros(3), identity, identity, 10.0, np.eye(3) * 1e-8, np.zeros(3)
-            )
-            estimator = AttitudeMEKF(
-                identity, np.array([0.05, 0.05, 0.05]), np.eye(6) * 0.1, 1e-8
-            )
+            gyro = Gyroscope(np.zeros(3), identity, identity, 10.0, np.eye(3) * 1e-8, np.zeros(3))
+            estimator = AttitudeMEKF(identity, np.array([0.05, 0.05, 0.05]), np.eye(6) * 0.1, 1e-8)
             adcs = ADCSSubsystem(sensors=[gyro], estimator=estimator, N=2)
-            record = dict(gyroscope_reading=True, estimated_attitude=True, estimated_rate=True)
+            record = {"gyroscope_reading": True, "estimated_attitude": True, "estimated_rate": True}
         elif args.scenario == "mekf-rw":
-            gyro = Gyroscope(
-                np.zeros(3), identity, identity, 10.0, np.eye(3) * 1e-8, np.zeros(3)
-            )
-            estimator = AttitudeMEKF(
-                identity, np.array([0.05, 0.05, 0.05]), np.eye(6) * 0.1, 1e-8
-            )
+            gyro = Gyroscope(np.zeros(3), identity, identity, 10.0, np.eye(3) * 1e-8, np.zeros(3))
+            estimator = AttitudeMEKF(identity, np.array([0.05, 0.05, 0.05]), np.eye(6) * 0.1, 1e-8)
             wheels = [
                 ReactionWheel(
                     position=(0.0, 0.0, 0.0),
@@ -194,21 +187,19 @@ def main() -> int:
                 reaction_wheels=wheels,
                 N=2,
             )
-            record = dict(
-                gyroscope_reading=True,
-                estimated_attitude=True,
-                estimated_rate=True,
-                commanded_wheel_torque=True,
-            )
+            record = {
+                "gyroscope_reading": True,
+                "estimated_attitude": True,
+                "estimated_rate": True,
+                "commanded_wheel_torque": True,
+            }
         else:
             adcs = ADCSSubsystem()
             record = {}
         state = State(
             AttitudeState(identity, np.array([0.02, -0.01, 0.03])),
             OrbitalState.from_cartesian([r, 0.0, 0.0], [0.0, v, 0.0], 2461000.5),
-            internal=WheelMomentumState(
-                wheel_momentum=np.array([0.0]) if wheels else np.empty(0)
-            ),
+            internal=WheelMomentumState(wheel_momentum=np.array([0.0]) if wheels else np.empty(0)),
         )
         geom = SatelliteGeometry(mass=12.0, inertia=np.diag((0.13, 0.10, 0.05)), panels=[])
         satellite = Satellite(geom, adcs=adcs)
@@ -217,13 +208,9 @@ def main() -> int:
             N=2, satellite_position=True, satellite_velocity=True, **record
         )
         if args.solver == "rk4":
-            solver = CoupledSolver(
-                CoupledRK4Propagator(args.dt), tf=args.tf, progress=False
-            )
+            solver = CoupledSolver(CoupledRK4Propagator(args.dt), tf=args.tf, progress=False)
         elif args.solver == "dop853":
-            solver = CoupledSolver(
-                CoupledDOP853Propagator(args.dt), tf=args.tf, progress=False
-            )
+            solver = CoupledSolver(CoupledDOP853Propagator(args.dt), tf=args.tf, progress=False)
         else:
             solver = Solver(
                 orbital=OrbitalSolver(KeplerianOrbitalPropagator(args.dt)),

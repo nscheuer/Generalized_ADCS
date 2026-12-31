@@ -1,25 +1,16 @@
 """Fixed-step RK4 integration of the prepared coupled dynamics."""
 
-import numpy as np
-from numba import njit
 from typing import Any, NamedTuple, cast
 
-from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.wheel_speed import sample_wheel_speeds
+import numpy as np
+from numba import njit
+
 from GenADCS.backends.python.config.dynamics_config import DynamicsConfig
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware.ADCS_subsystem.actuators.reaction_wheel import (
     max_torque_limits,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.runtime import ControllerRuntime
-from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
-    live_trace,
-    loaded_estimator_kind,
-    new_estimator_work,
-    switch_estimator,
-    EST_NONE,
-    EstimatorLive,
-    EstimatorRuntime,
-)
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.base import (
     ORBIT_NONE,
 )
@@ -32,6 +23,15 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.r
     orbit_tick_py,
     prepare_orbit_runtime,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
+    EST_NONE,
+    EstimatorLive,
+    EstimatorRuntime,
+    live_trace,
+    loaded_estimator_kind,
+    new_estimator_work,
+    switch_estimator,
+)
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
     SensorConfig,
     SensorErrors,
@@ -40,6 +40,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling imp
     sample_sensors,
     sample_sensors_py,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.wheel_speed import sample_wheel_speeds
 from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import ADCSSMRuntime
 from GenADCS.backends.python.hardware.OBC_subsystem.runtime import OBCRuntime
 from GenADCS.backends.python.hardware.satellite import Satellite
@@ -67,19 +68,25 @@ from GenADCS.backends.python.state import State
 from ._coupled_dynamics import (
     SECONDS_PER_DAY,
     SIGNAL_CHUNK_STEPS,
-    RuntimeParameters as _Runtime,
-    _LocalStageRuntime as _LocalStageRuntime,
-    _StageRuntime as _StageRuntime,
-    _stage_runtime,
+    _stage_runtime,  # pyright: ignore[reportPrivateUsage] -- stage runtime shared with DOP853.
     check_integration_state,
     dynamics_only,
-    derivative as _derivative,
-    prepare_runtime as _prepare,
-    project_wheel_momentum as _project_wheel_momentum,
     refresh_body_disturbances,
     rk4_with_wheel_events,
 )
-from ._estimator_tick import (  # noqa: F401  (re-exported for the other loops)
+from ._coupled_dynamics import (
+    RuntimeParameters as _Runtime,
+)
+from ._coupled_dynamics import (
+    derivative as _derivative,
+)
+from ._coupled_dynamics import (
+    prepare_runtime as _prepare,
+)
+from ._coupled_dynamics import (
+    project_wheel_momentum as _project_wheel_momentum,
+)
+from ._estimator_tick import (
     allocate_estimates,
     estimator_tick,
     estimator_tick_py,
@@ -164,14 +171,10 @@ def _integrate_chunk(
         completed = row + 1
         # The endpoint sensor and the next step share the new plant draw.
         if completed <= full_steps and p.disturbance_factors.shape[0]:
-            refresh_body_disturbances(p, seed, completed)
+            refresh_body_disturbances(p, int(seed), completed)
         on_obc = obc_every > 0 and completed <= full_steps and completed % obc_every == 0
-        on_adcs = (
-            adcs_sm_every > 0 and completed <= full_steps and completed % adcs_sm_every == 0
-        )
-        on_sensor = (
-            sensor_every > 0 and completed <= full_steps and completed % sensor_every == 0
-        )
+        on_adcs = adcs_sm_every > 0 and completed <= full_steps and completed % adcs_sm_every == 0
+        on_sensor = sensor_every > 0 and completed <= full_steps and completed % sensor_every == 0
         dt_ctrl = dt * sensor_every if sensor_every > 0 else dt
         dt_obc = dt * obc_every if obc_every > 0 else dt
         jd_now = initial_jd + completed * dt / SECONDS_PER_DAY
@@ -384,8 +387,8 @@ def _integrate_chunk_dynamics(
     start: int,
     count: int,
     record_every: int,
-    seed: int,
-    stages,
+    seed: int | np.uint64,
+    stages: Any,
 ) -> np.ndarray:
     """Dynamics-only RK4 chunk for runs with no sensor/estimator/control tick.
 
@@ -404,7 +407,7 @@ def _integrate_chunk_dynamics(
         check_integration_state(y, p.radius)
         completed = row + 1
         if completed <= full_steps and p.disturbance_factors.shape[0]:
-            refresh_body_disturbances(p, seed, completed)
+            refresh_body_disturbances(p, int(seed), completed)
         if completed % record_every == 0:
             rec_idx = completed // record_every
             output[rec_idx, :] = y
@@ -862,10 +865,7 @@ class CoupledRK4Propagator:
         tf = float(tf)
         if not np.isfinite(tf) or tf < 0.0:
             raise ValueError("tf must be finite and nonnegative seconds")
-        if progress and (
-            isinstance(progress_chunk_steps, bool)
-            or progress_chunk_steps <= 0
-        ):
+        if progress and (isinstance(progress_chunk_steps, bool) or progress_chunk_steps <= 0):
             raise ValueError("progress_chunk_steps must be a positive integer")
         runtime = _prepare(satellite, environment, dynamics)
         y = pack_state(state, runtime.wheel_commands.size)
@@ -874,10 +874,7 @@ class CoupledRK4Propagator:
         check_integration_state(y, runtime.radius)
         full_steps, remainder = split_duration(tf, self.dt)
         step_count = full_steps + int(remainder > 0.0)
-        if (
-            isinstance(record_every, bool)
-            or record_every < 1
-        ):
+        if isinstance(record_every, bool) or record_every < 1:
             raise ValueError("record_every must be a positive integer")
         elapsed = recorded_elapsed(step_count, record_every, self.dt, tf)
         output = np.empty((len(elapsed), y.size), dtype=np.float64)
@@ -987,40 +984,75 @@ class CoupledRK4Propagator:
             )
 
         stages = _stage_runtime(runtime)
-        if not (
-            sensor_every > 0
-            or obc_every > 0
-            or adcs_sm_every > 0
-            or ctrl_log_flags
-        ):
+        if not (sensor_every > 0 or obc_every > 0 or adcs_sm_every > 0 or ctrl_log_flags):
             # Pure dynamics (with or without progress bar): run compiled chunks.
             if progress and step_count:
                 from tqdm import tqdm
 
                 with tqdm(total=1, desc="Compiling Numba kernels", unit="stage") as bar:
                     _integrate_chunk_dynamics(
-                        y, state.orbit.julian_date, self.dt, full_steps, remainder,
-                        runtime, output, 0, 0, record_every, seed, stages,
+                        y,
+                        state.orbit.julian_date,
+                        self.dt,
+                        full_steps,
+                        remainder,
+                        runtime,
+                        output,
+                        0,
+                        0,
+                        record_every,
+                        seed,
+                        stages,
                     )
                     bar.update(1)
                 with tqdm(total=step_count, desc="Running Python (Numba)", unit="step") as bar:
                     for start in range(0, step_count, progress_chunk_steps):
                         count = min(progress_chunk_steps, step_count - start)
                         y = _integrate_chunk_dynamics(
-                            y, state.orbit.julian_date, self.dt, full_steps, remainder,
-                            runtime, output, start, count, record_every, seed, stages,
+                            y,
+                            state.orbit.julian_date,
+                            self.dt,
+                            full_steps,
+                            remainder,
+                            runtime,
+                            output,
+                            start,
+                            count,
+                            record_every,
+                            seed,
+                            stages,
                         )
                         bar.update(count)
             else:
                 for start in range(0, step_count, SIGNAL_CHUNK_STEPS):
                     count = min(SIGNAL_CHUNK_STEPS, step_count - start)
                     y = _integrate_chunk_dynamics(
-                        y, state.orbit.julian_date, self.dt, full_steps, remainder,
-                        runtime, output, start, count, record_every, seed, stages,
+                        y,
+                        state.orbit.julian_date,
+                        self.dt,
+                        full_steps,
+                        remainder,
+                        runtime,
+                        output,
+                        start,
+                        count,
+                        record_every,
+                        seed,
+                        stages,
                     )
             return run_outputs(
-                elapsed, output, sensor_every, est_rt, orbit_rt, clean, reading,
-                estimates, has_sm, logs[0], ctrl_log_flags, logs[1:],
+                elapsed,
+                output,
+                sensor_every,
+                est_rt,
+                orbit_rt,
+                clean,
+                reading,
+                estimates,
+                has_sm,
+                logs[0],
+                ctrl_log_flags,
+                logs[1:],
             )
 
         # Event-span loop: advance plant dynamics inside Numba between ticks,
@@ -1051,8 +1083,7 @@ class CoupledRK4Propagator:
                             nxt = cand
             if need_ctrl_log:
                 cand = ((row_start // record_every) + 1) * record_every
-                if cand < nxt:
-                    nxt = cand
+                nxt = min(nxt, cand)
             return nxt
 
         def _advance_to(end_step: int) -> None:
@@ -1065,17 +1096,39 @@ class CoupledRK4Propagator:
                 bar = tqdm(total=end_step, desc="Running Python (Numba)", unit="step")
             try:
                 while row < end_step:
-                    cap = min(end_step, row + (progress_chunk_steps if progress else SIGNAL_CHUNK_STEPS))
+                    cap = min(
+                        end_step, row + (progress_chunk_steps if progress else SIGNAL_CHUNK_STEPS)
+                    )
                     nxt = _next_boundary(row, cap)
                     count = nxt - row
                     y = _integrate_chunk_dynamics(
-                        y, initial_jd, self.dt, full_steps, remainder,
-                        runtime, output, row, count, record_every, seed, stages,
+                        y,
+                        initial_jd,
+                        self.dt,
+                        full_steps,
+                        remainder,
+                        runtime,
+                        output,
+                        row,
+                        count,
+                        record_every,
+                        seed,
+                        stages,
                     )
                     completed = nxt
-                    on_obc = obc_every > 0 and completed <= full_steps and completed % obc_every == 0
-                    on_adcs = adcs_sm_every > 0 and completed <= full_steps and completed % adcs_sm_every == 0
-                    on_sensor = sensor_every > 0 and completed <= full_steps and completed % sensor_every == 0
+                    on_obc = (
+                        obc_every > 0 and completed <= full_steps and completed % obc_every == 0
+                    )
+                    on_adcs = (
+                        adcs_sm_every > 0
+                        and completed <= full_steps
+                        and completed % adcs_sm_every == 0
+                    )
+                    on_sensor = (
+                        sensor_every > 0
+                        and completed <= full_steps
+                        and completed % sensor_every == 0
+                    )
                     jd_now = initial_jd + completed * self.dt / SECONDS_PER_DAY
                     if on_obc or on_adcs:
                         loaded = int(est_work[0])
@@ -1087,30 +1140,66 @@ class CoupledRK4Propagator:
                             sm_scalars[4],
                             sm_scalars[5],
                         ) = step_obc_and_sm_py(
-                            y, completed * self.dt, jd_now, dt_obc, on_obc, on_adcs,
-                            runtime, sensor_config, adcs_sm_runtime, obc_runtime,
-                            obc_work, adcs_work, loaded_k, live.q, live.w,
-                            int(sm_scalars[1]), int(sm_scalars[2]), int(sm_scalars[3]),
-                            int(sm_scalars[4]), int(sm_scalars[5]),
-                            rw_enabled, mtq_enabled, base_wheel_max, base_mtq_max,
-                            ctrl_rt, est_rt.thruster_changes,
-                            float(live_trace(est_rt, live, est_work)) if (on_obc and np.any(est_rt.kinds)) else -1.0,
-                            est_work, orbit_rt,
+                            y,
+                            completed * self.dt,
+                            jd_now,
+                            dt_obc,
+                            on_obc,
+                            on_adcs,
+                            runtime,
+                            sensor_config,
+                            adcs_sm_runtime,
+                            obc_runtime,
+                            obc_work,
+                            adcs_work,
+                            loaded_k,
+                            live.q,
+                            live.w,
+                            int(sm_scalars[1]),
+                            int(sm_scalars[2]),
+                            int(sm_scalars[3]),
+                            int(sm_scalars[4]),
+                            int(sm_scalars[5]),
+                            rw_enabled,
+                            mtq_enabled,
+                            base_wheel_max,
+                            base_mtq_max,
+                            ctrl_rt,
+                            est_rt.thruster_changes,
+                            float(live_trace(est_rt, live, est_work))
+                            if (on_obc and np.any(est_rt.kinds))
+                            else -1.0,
+                            est_work,
+                            orbit_rt,
                         )
                     if on_sensor:
                         tick = completed // sensor_every
-                        index = int(prepare_history_row(tick, history_every, clean, reading, estimates))
+                        index = int(
+                            prepare_history_row(tick, history_every, clean, reading, estimates)
+                        )
                         sample_sensors_py(
-                            y, jd_now, runtime, sensor_config,
-                            clean[index], reading[index], seed, tick, sensor_errors,
+                            y,
+                            jd_now,
+                            runtime,
+                            sensor_config,
+                            clean[index],
+                            reading[index],
+                            seed,
+                            tick,
+                            sensor_errors,
                         )
                         sample_wheel_speeds(orbit_rt.wheels, y, seed, tick, dt_ctrl)
                         goal_y = y
                         kind = EST_NONE
                         if run_estimation:
                             orbit = orbit_tick_py(
-                                orbit_rt, y, jd_now, dt_ctrl,
-                                reading[index], sensor_config, estimates[index],
+                                orbit_rt,
+                                y,
+                                jd_now,
+                                dt_ctrl,
+                                reading[index],
+                                sensor_config,
+                                estimates[index],
                             )
                             goal_y = goal_state(y, orbit)
                             mode = int(sm_scalars[2])
@@ -1125,24 +1214,62 @@ class CoupledRK4Propagator:
                                 else False
                             )
                             kind = estimator_tick_py(
-                                est_idx, mode, reset_est, est_work, est_rt, live,
-                                y, jd_now, dt_ctrl, runtime, sensor_config,
-                                reading[index], estimator_flags, estimates, tick,
-                                cov_start, orbit[0:3], orbit_width, history_every,
-                                orbit_state=orbit, orbit_rt=orbit_rt,
+                                est_idx,
+                                mode,
+                                reset_est,
+                                est_work,
+                                est_rt,
+                                live,
+                                y,
+                                jd_now,
+                                dt_ctrl,
+                                runtime,
+                                sensor_config,
+                                reading[index],
+                                estimator_flags,
+                                estimates,
+                                tick,
+                                cov_start,
+                                orbit[0:3],
+                                orbit_width,
+                                history_every,
+                                orbit_state=orbit,
+                                orbit_rt=orbit_rt,
                             )
                         if ctrl_rt.enabled:
                             (
-                                sm_scalars[0], ff_t, ff_q, ff_w, ref_t,
+                                sm_scalars[0],
+                                ff_t,
+                                ff_q,
+                                ff_w,
+                                ref_t,
                             ) = step_ctrl_py(
-                                y, completed * self.dt, jd_now, dt_ctrl, True,
-                                runtime, sensor_config, reading[index], kind,
-                                live.q, live.w, ctrl_rt, adcs_sm_runtime, ctrl_work,
-                                default_ctrl_idx, int(sm_scalars[0]), int(sm_scalars[2]),
-                                int(sm_scalars[3]), last_ff_torque, last_ff_q, last_ff_w,
-                                last_ref_torque, goal_y,
+                                y,
+                                completed * self.dt,
+                                jd_now,
+                                dt_ctrl,
+                                True,
+                                runtime,
+                                sensor_config,
+                                reading[index],
+                                kind,
+                                live.q,
+                                live.w,
+                                ctrl_rt,
+                                adcs_sm_runtime,
+                                ctrl_work,
+                                default_ctrl_idx,
+                                int(sm_scalars[0]),
+                                int(sm_scalars[2]),
+                                int(sm_scalars[3]),
+                                last_ff_torque,
+                                last_ff_q,
+                                last_ff_w,
+                                last_ref_torque,
+                                goal_y,
                                 bool(missing_goal_orbit(orbit_rt)),
-                                orbit_rt=orbit_rt, est_work=est_work,
+                                orbit_rt=orbit_rt,
+                                est_work=est_work,
                                 loaded_kind=int(loaded_estimator_kind(est_rt, est_work)),
                             )
                             last_ff_torque[:] = ff_t
@@ -1152,22 +1279,56 @@ class CoupledRK4Propagator:
                     if need_ctrl_log:
                         if completed % record_every == 0:
                             rec_idx = completed // record_every
-                            rec_jd = initial_jd + min(completed * self.dt, full_steps * self.dt + remainder) / SECONDS_PER_DAY
+                            rec_jd = (
+                                initial_jd
+                                + min(completed * self.dt, full_steps * self.dt + remainder)
+                                / SECONDS_PER_DAY
+                            )
                             record_control_row_py(
-                                rec_idx, y, rec_jd, runtime, adcs_sm_runtime,
-                                obc_every, adcs_sm_every,
-                                int(sm_scalars[1]), int(sm_scalars[2]), int(sm_scalars[3]),
-                                ctrl_log_flags, sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log,
-                                last_ff_torque, last_ff_q, last_ff_w, last_ref_torque,
+                                rec_idx,
+                                y,
+                                rec_jd,
+                                runtime,
+                                adcs_sm_runtime,
+                                obc_every,
+                                adcs_sm_every,
+                                int(sm_scalars[1]),
+                                int(sm_scalars[2]),
+                                int(sm_scalars[3]),
+                                ctrl_log_flags,
+                                sm_trace,
+                                ctrl_log,
+                                cmd_wheel_log,
+                                cmd_dipole_log,
+                                last_ff_torque,
+                                last_ff_q,
+                                last_ff_w,
+                                last_ref_torque,
                             )
                         elif completed == final_completed:
-                            rec_jd = initial_jd + (full_steps * self.dt + remainder) / SECONDS_PER_DAY
+                            rec_jd = (
+                                initial_jd + (full_steps * self.dt + remainder) / SECONDS_PER_DAY
+                            )
                             record_control_row_py(
-                                output.shape[0] - 1, y, rec_jd, runtime, adcs_sm_runtime,
-                                obc_every, adcs_sm_every,
-                                int(sm_scalars[1]), int(sm_scalars[2]), int(sm_scalars[3]),
-                                ctrl_log_flags, sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log,
-                                last_ff_torque, last_ff_q, last_ff_w, last_ref_torque,
+                                output.shape[0] - 1,
+                                y,
+                                rec_jd,
+                                runtime,
+                                adcs_sm_runtime,
+                                obc_every,
+                                adcs_sm_every,
+                                int(sm_scalars[1]),
+                                int(sm_scalars[2]),
+                                int(sm_scalars[3]),
+                                ctrl_log_flags,
+                                sm_trace,
+                                ctrl_log,
+                                cmd_wheel_log,
+                                cmd_dipole_log,
+                                last_ff_torque,
+                                last_ff_q,
+                                last_ff_w,
+                                last_ref_torque,
                             )
                     if bar is not None:
                         bar.update(count)
@@ -1224,7 +1385,54 @@ class CoupledRK4Propagator:
         return unpack_state(result, state, self.dt)
 
 
-def integrate_rk4_chunk_py(head, tail, start: int, count: int) -> np.ndarray:
+_Rk4ChunkHead = tuple[np.ndarray, float, float, int, float, _Runtime, np.ndarray]
+_Rk4ChunkTail = tuple[
+    int,
+    int,
+    SensorConfig,
+    np.ndarray,
+    np.ndarray,
+    np.uint64,
+    EstimatorRuntime,
+    int,
+    np.ndarray,
+    EstimatorLive,
+    int,
+    np.ndarray,
+    int,
+    ControllerRuntime,
+    ADCSSMRuntime,
+    OBCRuntime,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    int,
+    int,
+    int,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    int,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    SensorErrors,
+    OrbitRuntime,
+    int,
+    Any,
+]
+
+
+def integrate_rk4_chunk_py(
+    head: _Rk4ChunkHead, tail: _Rk4ChunkTail, start: int, count: int
+) -> np.ndarray:
     """Advance one RK4 chunk from ``start`` for ``count`` steps using Python tick dispatch.
 
     Shared by ``simulate_constellation`` so constellation members compile only
@@ -1232,25 +1440,77 @@ def integrate_rk4_chunk_py(head, tail, start: int, count: int) -> np.ndarray:
     """
     y, initial_jd, dt, full_steps, remainder, runtime, output = head
     (
-        record_every, sensor_every, sensor_config, clean, reading, seed,
-        est_rt, est_inherit, est_work, live, cov_start, estimates, estimator_flags,
-        ctrl_rt, adcs_sm_runtime, obc_runtime, obc_work, adcs_work, ctrl_work,
-        default_ctrl_idx, obc_every, adcs_sm_every, rw_enabled, mtq_enabled,
-        base_wheel_max, base_mtq_max, sm_scalars,
-        last_ff_torque, last_ff_q, last_ff_w, last_ref_torque,
-        ctrl_log_flags, sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log,
-        sensor_errors, orbit_rt, history_every, stages,
+        record_every,
+        sensor_every,
+        sensor_config,
+        clean,
+        reading,
+        seed,
+        est_rt,
+        est_inherit,
+        est_work,
+        live,
+        cov_start,
+        estimates,
+        estimator_flags,
+        ctrl_rt,
+        adcs_sm_runtime,
+        obc_runtime,
+        obc_work,
+        adcs_work,
+        ctrl_work,
+        default_ctrl_idx,
+        obc_every,
+        adcs_sm_every,
+        rw_enabled,
+        mtq_enabled,
+        base_wheel_max,
+        base_mtq_max,
+        sm_scalars,
+        last_ff_torque,
+        last_ff_q,
+        last_ff_w,
+        last_ref_torque,
+        ctrl_log_flags,
+        sm_trace,
+        ctrl_log,
+        cmd_wheel_log,
+        cmd_dipole_log,
+        sensor_errors,
+        orbit_rt,
+        history_every,
+        stages,
     ) = tail
     if count <= 0:
         return _integrate_chunk_dynamics(
-            y, initial_jd, dt, full_steps, remainder,
-            runtime, output, start, 0, record_every, seed, stages,
+            y,
+            initial_jd,
+            dt,
+            full_steps,
+            remainder,
+            runtime,
+            output,
+            start,
+            0,
+            record_every,
+            seed,
+            stages,
         )
     need_ctrl_log = bool(obc_every > 0 or adcs_sm_every > 0 or ctrl_log_flags)
     if not (sensor_every > 0 or obc_every > 0 or adcs_sm_every > 0 or need_ctrl_log):
         return _integrate_chunk_dynamics(
-            y, initial_jd, dt, full_steps, remainder,
-            runtime, output, start, count, record_every, seed, stages,
+            y,
+            initial_jd,
+            dt,
+            full_steps,
+            remainder,
+            runtime,
+            output,
+            start,
+            count,
+            record_every,
+            seed,
+            stages,
         )
     run_estimation = (
         orbit_rt.kind != ORBIT_NONE
@@ -1275,11 +1535,20 @@ def integrate_rk4_chunk_py(head, tail, start: int, count: int) -> np.ndarray:
                         nxt = cand
         if need_ctrl_log:
             cand = ((row // record_every) + 1) * record_every
-            if cand < nxt:
-                nxt = cand
+            nxt = min(nxt, cand)
         y = _integrate_chunk_dynamics(
-            y, initial_jd, dt, full_steps, remainder,
-            runtime, output, row, nxt - row, record_every, seed, stages,
+            y,
+            initial_jd,
+            dt,
+            full_steps,
+            remainder,
+            runtime,
+            output,
+            row,
+            nxt - row,
+            record_every,
+            seed,
+            stages,
         )
         completed = nxt
         on_obc = obc_every > 0 and completed <= full_steps and completed % obc_every == 0
@@ -1290,32 +1559,70 @@ def integrate_rk4_chunk_py(head, tail, start: int, count: int) -> np.ndarray:
             loaded = int(est_work[0])
             loaded_k = int(est_rt.kinds[loaded]) if loaded >= 0 else 0
             (
-                sm_scalars[1], sm_scalars[2], sm_scalars[3], sm_scalars[4], sm_scalars[5],
+                sm_scalars[1],
+                sm_scalars[2],
+                sm_scalars[3],
+                sm_scalars[4],
+                sm_scalars[5],
             ) = step_obc_and_sm_py(
-                y, completed * dt, jd_now, dt_obc, on_obc, on_adcs,
-                runtime, sensor_config, adcs_sm_runtime, obc_runtime,
-                obc_work, adcs_work, loaded_k, live.q, live.w,
-                int(sm_scalars[1]), int(sm_scalars[2]), int(sm_scalars[3]),
-                int(sm_scalars[4]), int(sm_scalars[5]),
-                rw_enabled, mtq_enabled, base_wheel_max, base_mtq_max,
-                ctrl_rt, est_rt.thruster_changes,
-                float(live_trace(est_rt, live, est_work)) if (on_obc and np.any(est_rt.kinds)) else -1.0,
-                est_work, orbit_rt,
+                y,
+                completed * dt,
+                jd_now,
+                dt_obc,
+                on_obc,
+                on_adcs,
+                runtime,
+                sensor_config,
+                adcs_sm_runtime,
+                obc_runtime,
+                obc_work,
+                adcs_work,
+                loaded_k,
+                live.q,
+                live.w,
+                int(sm_scalars[1]),
+                int(sm_scalars[2]),
+                int(sm_scalars[3]),
+                int(sm_scalars[4]),
+                int(sm_scalars[5]),
+                rw_enabled,
+                mtq_enabled,
+                base_wheel_max,
+                base_mtq_max,
+                ctrl_rt,
+                est_rt.thruster_changes,
+                float(live_trace(est_rt, live, est_work))
+                if (on_obc and np.any(est_rt.kinds))
+                else -1.0,
+                est_work,
+                orbit_rt,
             )
         if on_sensor:
             tick = completed // sensor_every
             index = int(prepare_history_row(tick, history_every, clean, reading, estimates))
             sample_sensors_py(
-                y, jd_now, runtime, sensor_config,
-                clean[index], reading[index], seed, tick, sensor_errors,
+                y,
+                jd_now,
+                runtime,
+                sensor_config,
+                clean[index],
+                reading[index],
+                seed,
+                tick,
+                sensor_errors,
             )
             sample_wheel_speeds(orbit_rt.wheels, y, seed, tick, dt_ctrl)
             goal_y = y
             kind = EST_NONE
             if run_estimation:
                 orbit = orbit_tick_py(
-                    orbit_rt, y, jd_now, dt_ctrl,
-                    reading[index], sensor_config, estimates[index],
+                    orbit_rt,
+                    y,
+                    jd_now,
+                    dt_ctrl,
+                    reading[index],
+                    sensor_config,
+                    estimates[index],
                 )
                 goal_y = goal_state(y, orbit)
                 mode = int(sm_scalars[2])
@@ -1330,21 +1637,56 @@ def integrate_rk4_chunk_py(head, tail, start: int, count: int) -> np.ndarray:
                     else False
                 )
                 kind = estimator_tick_py(
-                    est_idx, mode, reset_est, est_work, est_rt, live,
-                    y, jd_now, dt_ctrl, runtime, sensor_config,
-                    reading[index], estimator_flags, estimates, tick,
-                    cov_start, orbit[0:3], orbit_width, history_every,
-                    orbit_state=orbit, orbit_rt=orbit_rt,
+                    est_idx,
+                    mode,
+                    reset_est,
+                    est_work,
+                    est_rt,
+                    live,
+                    y,
+                    jd_now,
+                    dt_ctrl,
+                    runtime,
+                    sensor_config,
+                    reading[index],
+                    estimator_flags,
+                    estimates,
+                    tick,
+                    cov_start,
+                    orbit[0:3],
+                    orbit_width,
+                    history_every,
+                    orbit_state=orbit,
+                    orbit_rt=orbit_rt,
                 )
             if ctrl_rt.enabled:
                 sm_scalars[0], ff_t, ff_q, ff_w, ref_t = step_ctrl_py(
-                    y, completed * dt, jd_now, dt_ctrl, True,
-                    runtime, sensor_config, reading[index], kind,
-                    live.q, live.w, ctrl_rt, adcs_sm_runtime, ctrl_work,
-                    default_ctrl_idx, int(sm_scalars[0]), int(sm_scalars[2]),
-                    int(sm_scalars[3]), last_ff_torque, last_ff_q, last_ff_w,
-                    last_ref_torque, goal_y, bool(missing_goal_orbit(orbit_rt)),
-                    orbit_rt=orbit_rt, est_work=est_work,
+                    y,
+                    completed * dt,
+                    jd_now,
+                    dt_ctrl,
+                    True,
+                    runtime,
+                    sensor_config,
+                    reading[index],
+                    kind,
+                    live.q,
+                    live.w,
+                    ctrl_rt,
+                    adcs_sm_runtime,
+                    ctrl_work,
+                    default_ctrl_idx,
+                    int(sm_scalars[0]),
+                    int(sm_scalars[2]),
+                    int(sm_scalars[3]),
+                    last_ff_torque,
+                    last_ff_q,
+                    last_ff_w,
+                    last_ref_torque,
+                    goal_y,
+                    bool(missing_goal_orbit(orbit_rt)),
+                    orbit_rt=orbit_rt,
+                    est_work=est_work,
                     loaded_kind=int(loaded_estimator_kind(est_rt, est_work)),
                 )
                 last_ff_torque[:] = ff_t
@@ -1354,22 +1696,52 @@ def integrate_rk4_chunk_py(head, tail, start: int, count: int) -> np.ndarray:
         if need_ctrl_log:
             if completed % record_every == 0:
                 rec_idx = completed // record_every
-                rec_jd = initial_jd + min(completed * dt, full_steps * dt + remainder) / SECONDS_PER_DAY
+                rec_jd = (
+                    initial_jd + min(completed * dt, full_steps * dt + remainder) / SECONDS_PER_DAY
+                )
                 record_control_row_py(
-                    rec_idx, y, rec_jd, runtime, adcs_sm_runtime,
-                    obc_every, adcs_sm_every,
-                    int(sm_scalars[1]), int(sm_scalars[2]), int(sm_scalars[3]),
-                    ctrl_log_flags, sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log,
-                    last_ff_torque, last_ff_q, last_ff_w, last_ref_torque,
+                    rec_idx,
+                    y,
+                    rec_jd,
+                    runtime,
+                    adcs_sm_runtime,
+                    obc_every,
+                    adcs_sm_every,
+                    int(sm_scalars[1]),
+                    int(sm_scalars[2]),
+                    int(sm_scalars[3]),
+                    ctrl_log_flags,
+                    sm_trace,
+                    ctrl_log,
+                    cmd_wheel_log,
+                    cmd_dipole_log,
+                    last_ff_torque,
+                    last_ff_q,
+                    last_ff_w,
+                    last_ref_torque,
                 )
             elif completed == final_completed:
                 rec_jd = initial_jd + (full_steps * dt + remainder) / SECONDS_PER_DAY
                 record_control_row_py(
-                    output.shape[0] - 1, y, rec_jd, runtime, adcs_sm_runtime,
-                    obc_every, adcs_sm_every,
-                    int(sm_scalars[1]), int(sm_scalars[2]), int(sm_scalars[3]),
-                    ctrl_log_flags, sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log,
-                    last_ff_torque, last_ff_q, last_ff_w, last_ref_torque,
+                    output.shape[0] - 1,
+                    y,
+                    rec_jd,
+                    runtime,
+                    adcs_sm_runtime,
+                    obc_every,
+                    adcs_sm_every,
+                    int(sm_scalars[1]),
+                    int(sm_scalars[2]),
+                    int(sm_scalars[3]),
+                    ctrl_log_flags,
+                    sm_trace,
+                    ctrl_log,
+                    cmd_wheel_log,
+                    cmd_dipole_log,
+                    last_ff_torque,
+                    last_ff_q,
+                    last_ff_w,
+                    last_ref_torque,
                 )
         row = completed
     return y

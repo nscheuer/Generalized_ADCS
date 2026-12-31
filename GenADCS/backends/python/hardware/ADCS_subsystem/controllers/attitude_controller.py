@@ -166,9 +166,7 @@ def step(
 
     # 4. Compensate for known magnetic dumping torque, then allocate
     mtq_dump_active = (
-        desat_kind == DESAT_HOGAN_SCHAUB
-        and desat_mtq_gain > 0.0
-        and dipole_commands.size > 0
+        desat_kind == DESAT_HOGAN_SCHAUB and desat_mtq_gain > 0.0 and dipole_commands.size > 0
     )
     if alloc_kind == ALLOC_LP or alloc_kind == ALLOC_QP or mtq_dump_active:
         ok_mag, b_body = read_first_sensor_body(1, readings, sensor_config)
@@ -221,9 +219,7 @@ def step(
                 wheel_max_torque,
                 mtq_max_dipole,
             )
-            u_rw = desaturate_nullspace(
-                u_rw, null_basis, null_proj, u_0, wheel_max_torque
-            )
+            u_rw = desaturate_nullspace(u_rw, null_basis, null_proj, u_0, wheel_max_torque)
         for i in range(wheel_commands.size):
             wheel_commands[i] = u_rw[i]
         for i in range(dipole_commands.size):
@@ -233,9 +229,7 @@ def step(
         for i in range(wheel_commands.size):
             wheel_commands[i] = u_rw[i]
     else:
-        u_rw = allocate_linfinity(
-            tau_rw_req, a_pinv, null_basis, null_proj, u_0, wheel_max_torque
-        )
+        u_rw = allocate_linfinity(tau_rw_req, a_pinv, null_basis, null_proj, u_0, wheel_max_torque)
         for i in range(wheel_commands.size):
             wheel_commands[i] = u_rw[i]
 
@@ -293,8 +287,18 @@ def step_py(
             tau_c = np.cross(omega, angular_momentum) + bus_inertia @ acceleration + ff_torque
         else:
             tau_c = mrp_feedback_linearized_step(
-                q, omega, q_d, w_d, w_d_dot, ff_torque,
-                wheel_momenta, total_inertia, bus_inertia, wheel_axes, kp, kd,
+                q,
+                omega,
+                q_d,
+                w_d,
+                w_d_dot,
+                ff_torque,
+                wheel_momenta,
+                total_inertia,
+                bus_inertia,
+                wheel_axes,
+                kp,
+                kd,
             )
     elif fb_kind == FB_QUATERNION_PD:
         tau_c = quaternion_pd_step(
@@ -317,8 +321,15 @@ def step_py(
         u_0 = hogan_schaub_u0(wheel_momenta, desat_gain, desat_target)
         pointing_first = alloc_kind == ALLOC_LP or alloc_kind == ALLOC_QP
         hogan_schaub_mtq_dump(
-            wheel_momenta, wheel_axes, 0.0 if pointing_first else desat_mtq_gain,
-            desat_target, readings, sensor_config, mtq_pinv, mtq_max_dipole, dipole_commands,
+            wheel_momenta,
+            wheel_axes,
+            0.0 if pointing_first else desat_mtq_gain,
+            desat_target,
+            readings,
+            sensor_config,
+            mtq_pinv,
+            mtq_max_dipole,
+            dipole_commands,
         )
     else:
         u_0 = np.zeros(wheel_commands.size, dtype=np.float64)
@@ -326,9 +337,7 @@ def step_py(
 
     # 4. Compensate for known magnetic dumping torque, then allocate
     mtq_dump_active = (
-        desat_kind == DESAT_HOGAN_SCHAUB
-        and desat_mtq_gain > 0.0
-        and dipole_commands.size > 0
+        desat_kind == DESAT_HOGAN_SCHAUB and desat_mtq_gain > 0.0 and dipole_commands.size > 0
     )
     if alloc_kind == ALLOC_LP or alloc_kind == ALLOC_QP or mtq_dump_active:
         ok_mag, b_body = read_first_sensor_body(1, readings, sensor_config)
@@ -357,8 +366,17 @@ def step_py(
             )
         if desat_kind == DESAT_HOGAN_SCHAUB:
             add_leftover_mtq_dump(
-                u_rw, u_mtq, wheel_momenta, wheel_axes, a_pinv, desat_mtq_gain,
-                desat_target, b_body, mtq_axes, wheel_max_torque, mtq_max_dipole,
+                u_rw,
+                u_mtq,
+                wheel_momenta,
+                wheel_axes,
+                a_pinv,
+                desat_mtq_gain,
+                desat_target,
+                b_body,
+                mtq_axes,
+                wheel_max_torque,
+                mtq_max_dipole,
             )
             u_rw = desaturate_nullspace(u_rw, null_basis, null_proj, u_0, wheel_max_torque)
         wheel_commands[:] = u_rw

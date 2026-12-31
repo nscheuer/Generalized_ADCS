@@ -11,6 +11,7 @@ from numba import njit
 from numba.extending import register_jitable
 
 from GenADCS.backends.python.config.dynamics_config import DynamicsConfig
+from GenADCS.backends.python.dynamics._body_disturbances import disturbance_draw
 from GenADCS.backends.python.dynamics.drag_model.projected_area import (
     projected_area_drag_force,
     projected_area_drag_torque,
@@ -82,7 +83,6 @@ from GenADCS.backends.python.helpers.math.frames.frames import (
     body_to_inertial,
     quaternion_to_dcm,
 )
-from GenADCS.backends.python.dynamics._body_disturbances import disturbance_draw
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
 from GenADCS.backends.shared import _runtime_spec as layout
 from GenADCS.backends.shared._runtime_spec import (
@@ -912,14 +912,14 @@ def rk4_with_wheel_events(
 class _SelectedModels(NamedTuple):
     """The one instance of each built-in model type that the kernels apply."""
 
-    drag_force: "ProjectedAreaDragForceModel | SentmanDragForceModel | None"
-    drag_torque: "ProjectedAreaDragTorqueModel | SentmanDragTorqueModel | None"
-    srp_force: "ProjectedAreaSRPForceModel | None"
-    srp_torque: "ProjectedAreaSRPTorqueModel | None"
-    gravity_gradient: "StaticGravityGradientModel | None"
-    residual_dipole: "StaticResidualDipoleModel | None"
-    third_body: "LunisolarForceModel | None"
-    zonal: "ZonalForceModel | None"
+    drag_force: ProjectedAreaDragForceModel | SentmanDragForceModel | None
+    drag_torque: ProjectedAreaDragTorqueModel | SentmanDragTorqueModel | None
+    srp_force: ProjectedAreaSRPForceModel | None
+    srp_torque: ProjectedAreaSRPTorqueModel | None
+    gravity_gradient: StaticGravityGradientModel | None
+    residual_dipole: StaticResidualDipoleModel | None
+    third_body: LunisolarForceModel | None
+    zonal: ZonalForceModel | None
 
 
 def _check_model_counts(force_models: list[object], torque_models: list[object]) -> None:

@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import nullcontext
-import math
 from typing import Any, cast
 
 import numpy as np
 from numba import config, literal_unroll, njit, typed, typeof
 
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.wheel_speed import sample_wheel_speeds
+from GenADCS.backends.shared.constellation import constellation_epoch, member_threads
+from GenADCS.backends.shared.montecarlo import _noise_seed  # pyright: ignore[reportPrivateUsage] -- shared Monte Carlo seed helper.
+from GenADCS.backends.shared.montecarlo_model import SatelliteWithDipole
 from GenADCS.backends.shared.onboard_inputs import (
     FleetInputs,
     flight_view,
@@ -19,10 +22,8 @@ from GenADCS.backends.shared.onboard_inputs import (
     member_scope,
 )
 from GenADCS.backends.shared.preparation import prepare_run, run_options
-from GenADCS.backends.shared.montecarlo import _noise_seed
-from GenADCS.backends.shared.montecarlo_model import SatelliteWithDipole
-from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult import SatelliteResult, SimulationResult
+from GenADCS.backends.shared.simulationresult.configuration import records_configuration
 from GenADCS.backends.shared.simulationresult.record import (
     check_fleet_biases,
     drop_unrequested_fields,
@@ -38,34 +39,28 @@ from GenADCS.backends.shared.space_weather import (
     fleet_weather_checked,
     warn_if_constellation_leaves_space_weather,
 )
-from GenADCS.backends.shared.constellation import constellation_epoch, member_threads
 from GenADCS.backends.shared.validation import (
     member_estimator_models,
     normalize_model_satellites,
-    warn_if_j_gravity_unused,
     warn_if_initial_wheel_momentum_clipped,
+    warn_if_j_gravity_unused,
     warn_if_mekf_step_unreliable,
-    warn_if_thruster_wildcard,
     warn_if_tf_off_record_grid,
+    warn_if_thruster_wildcard,
 )
 
 from .config import DynamicsConfig
 from .environment import Environment
 from .hardware import Satellite
-from .propagation import CoupledDOP853Propagator
-from .propagation._sensor_history import history_rows, history_stride
-from .propagation._control_loop import (
-    allocate_control_logs,
-    init_control_loop_state,
-    model_bus_inertia,
-    prepare_control_loop,
-    record_control_row,
-    record_control_row_py,
-    step_ctrl,
-    step_ctrl_py,
-)
 from .hardware.ADCS_subsystem.actuators.reaction_wheel import max_torque_limits
 from .hardware.ADCS_subsystem.controllers.runtime import ControllerRuntime
+from .hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
+    goal_state,
+    missing_goal_orbit,
+    orbit_record_width,
+    orbit_tick_py,
+    prepare_orbit_runtime,
+)
 from .hardware.ADCS_subsystem.estimator.runtime import (
     EstimatorRuntime,
     new_estimator_work,
@@ -75,21 +70,22 @@ from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
     SensorConfig,
     prepare_sensor_errors,
     prepare_sensors,
-    sample_sensors,
     sample_sensors_py,
     sensor_ticks,
-)
-from .hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
-    goal_state,
-    missing_goal_orbit,
-    orbit_record_width,
-    orbit_tick,
-    orbit_tick_py,
-    prepare_orbit_runtime,
 )
 from .helpers.input_output.resultsformat import ResultsFormat
 from .helpers.math.time._time_grid import recorded_elapsed, split_duration
 from .helpers.random.philox import validate_seed
+from .propagation import CoupledDOP853Propagator
+from .propagation._control_loop import (
+    allocate_control_logs,
+    init_control_loop_state,
+    model_bus_inertia,
+    prepare_control_loop,
+    record_control_row_py,
+    step_ctrl_py,
+)
+from .propagation._sensor_history import history_rows, history_stride
 from .propagation.coupled_propagators._coupled_dynamics import (
     SIGNAL_CHUNK_STEPS,
     check_integration_state,
@@ -99,13 +95,12 @@ from .propagation.coupled_propagators._estimator_tick import allocate_estimates
 from .propagation.coupled_propagators.coupled_rk4_propagator import (
     CoupledRK4Propagator,
     _integrate_chunk,
-    _stage_runtime,
-    integrate_rk4_chunk_py,
-    new_feedforward,
-    estimator_tick,
-    estimator_tick_py,
     _prepare,
     _project_wheel_momentum,
+    _stage_runtime,  # pyright: ignore[reportPrivateUsage] -- stage runtime shared with the coupled propagators.
+    estimator_tick_py,
+    integrate_rk4_chunk_py,
+    new_feedforward,
     pack_state,
 )
 from .simulate import (
@@ -170,7 +165,7 @@ def _integrate_constellation_chunk(
     is raised, as without threads.
     """
 
-    integrate = cast(Any, _integrate_chunk)
+    cast(Any, _integrate_chunk)
 
     def run(i: int) -> None:
         head, tail = members[i]
@@ -219,7 +214,9 @@ def _normalize_inputs(
     else:
         dyn_list = list(dynamics)
         if len(dyn_list) != n_sats:
-            raise ValueError(f"expected {n_sats} dynamics configs to match states, got {len(dyn_list)}")
+            raise ValueError(
+                f"expected {n_sats} dynamics configs to match states, got {len(dyn_list)}"
+            )
 
     return sat_list, dyn_list, state_list
 

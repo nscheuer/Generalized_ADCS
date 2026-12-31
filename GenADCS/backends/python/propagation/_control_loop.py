@@ -4,22 +4,19 @@ from __future__ import annotations
 
 import math
 from types import SimpleNamespace
+from typing import cast
 
 import numpy as np
 from numba import njit
 from numba.extending import register_jitable
 
+from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.environment.ephemeris import (
     BODY_SUN,
     SUN_RADIUS_M,
     eclipse_state,
     ephemeris_position,
 )
-from GenADCS.backends.python.helpers.math.dynamics import bus_inertia_excluding_rotors
-from GenADCS.backends.python.helpers.math.time._time_grid import time_reached
-from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
-
-from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware.ADCS_subsystem.controllers.controller import (
     CTRL_ATTITUDE,
     CTRL_BCROSS,
@@ -46,15 +43,15 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.r
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     EST_QUEST,
-    EST_TRIAD,
     EST_REQUEST,
+    EST_TRIAD,
+    FAULT_AGE,
+    GYRO_VALID,
+    HOLD_COMMAND,
+    TERMINAL,
+    UNAVAILABLE,
     EstimatorRuntime,
     EstimatorTable,
-    FAULT_AGE,
-    TERMINAL,
-    HOLD_COMMAND,
-    UNAVAILABLE,
-    GYRO_VALID,
     build_estimator_table,
     end_actuator_interval,
     snapshot_thrusters,
@@ -68,17 +65,17 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import (
     GOAL_ANGULAR_RATE,
     GOAL_NONE,
     GOAL_QUATERNION,
+    GOAL_SUN,
     GOAL_TWO_VECTOR,
     GOAL_VECTOR,
-    GOAL_SUN,
     ADCSSMRuntime,
     GoalTable,
     apply_hw_mask,
     enabled_bitmask,
     evaluate_goal,
     goal_pointing_axis,
-    pointing_roll,
     init_adcs_work,
+    pointing_roll,
     prepare_adcs_sm,
     require_goal_field_model,
     step_adcs_sm,
@@ -94,17 +91,20 @@ from GenADCS.backends.python.hardware.OBC_subsystem.runtime import (
     unavailable_signal,
 )
 from GenADCS.backends.python.hardware.satellite import Satellite
+from GenADCS.backends.python.helpers.math.dynamics import bus_inertia_excluding_rotors
+from GenADCS.backends.python.helpers.math.time._time_grid import time_reached
+from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
+from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
+    RuntimeParameters,
+    prepare_runtime,
+)
 from GenADCS.backends.shared import _runtime_spec as layout
-from GenADCS.backends.shared.simulationresult import control_log as ctrl
 from GenADCS.backends.shared._runtime_spec import (
     ESTIMATOR_FAILED_SLOT,
     SENSOR_GYROSCOPE,
     UNAVAILABLE_SLOT,
 )
-from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
-    RuntimeParameters,
-    prepare_runtime,
-)
+from GenADCS.backends.shared.simulationresult import control_log as ctrl
 
 # A model satellite only describes hardware: its own dynamics models are not
 # prepared, so they are not checked against its geometry.
@@ -250,9 +250,7 @@ def prepare_control_loop(
         estimator_inherit=est_inherit,
     )
     default_ctrl_idx = (
-        ctrl_table.register(satellite.adcs.controller)
-        if not adcs_sm_runtime.enabled
-        else 0
+        ctrl_table.register(satellite.adcs.controller) if not adcs_sm_runtime.enabled else 0
     )
     ctrl_rt = prepare_controllers(
         (),
@@ -309,24 +307,14 @@ def prepare_control_loop(
             ephemeris_times=ephemeris._times,
             ephemeris_data=ephemeris._data,
         )
-    rw_enabled = np.asarray(
-        [w.enabled for w in satellite.adcs.reaction_wheels], dtype=np.bool_
-    )
-    mtq_enabled = np.asarray(
-        [m.enabled for m in satellite.adcs.magnetorquers], dtype=np.bool_
-    )
+    rw_enabled = np.asarray([w.enabled for w in satellite.adcs.reaction_wheels], dtype=np.bool_)
+    mtq_enabled = np.asarray([m.enabled for m in satellite.adcs.magnetorquers], dtype=np.bool_)
     base_wheel_max = ctrl_rt.wheel_max_torque.copy()
     base_mtq_max = ctrl_rt.mtq_max_dipole.copy()
-    obc_every = (
-        int(satellite.obc.N)
-        if satellite.obc is not None and obc_runtime.enabled
-        else 0
-    )
+    obc_every = int(satellite.obc.N) if satellite.obc is not None and obc_runtime.enabled else 0
     # An OBC binds goals even without an ADCS state machine, so the ADCS side
     # steps whenever either exists (as the split solver, C++ and Rust do).
-    adcs_sm_every = (
-        int(satellite.adcs.N) if (adcs_sm_runtime.enabled or obc_every > 0) else 0
-    )
+    adcs_sm_every = int(satellite.adcs.N) if (adcs_sm_runtime.enabled or obc_every > 0) else 0
     return (
         ctrl_rt,
         adcs_sm_runtime,
@@ -352,23 +340,23 @@ def _estimator_runtime(
     sensor_config: SensorConfig | None,
     environment: Environment | None,
     obc_every: int,
-):
+) -> EstimatorRuntime:
     """Flatten the estimator table with each row's own model satellite.
 
     A row without a model holds the truth runtime's actuator axes and the
     truth sensor configuration, with its own policy for saturated readings.
     """
-    views = {}
-    model_runtimes = []
+    views: dict[int, tuple[RuntimeParameters, SensorConfig]] = {}
+    model_runtimes: list[RuntimeParameters | None] = []
     sensor_models: list[SensorConfig | None] = []
     for model in est_table.model_satellites:
-        if model is None or sensor_config is None:
+        if model is None or sensor_config is None or environment is None:
             model_runtimes.append(None)
             sensor_models.append(sensor_config)
             continue
         if id(model) not in views:
             views[id(model)] = prepare_model(
-                satellite, model, runtime, sensor_config, environment
+                satellite, cast(Satellite, model), runtime, sensor_config, environment
             )
         model_runtimes.append(views[id(model)][0])
         sensor_models.append(views[id(model)][1])
@@ -392,22 +380,18 @@ def _estimator_runtime(
         models,
         thruster_changes=thruster_history(models, runtime, satellite.adcs.N, obc_every),
         sensor_models=None if sensor_config is None else tuple(sensor_models),
-        wheel_axes=np.stack(
-            [(runtime if m is None else m).wheel_axes for m in model_runtimes]
-        ),
-        mtq_axes=np.stack(
-            [(runtime if m is None else m).mtq_axes for m in model_runtimes]
-        ),
+        wheel_axes=np.stack([(runtime if m is None else m).wheel_axes for m in model_runtimes]),
+        mtq_axes=np.stack([(runtime if m is None else m).mtq_axes for m in model_runtimes]),
     )
 
 
 @njit(cache=True, nogil=True)
-def _obc_sun_position_km(cur_jd, segments, times, data):
+def _obc_sun_position_km(
+    cur_jd: float, segments: np.ndarray, times: np.ndarray, data: np.ndarray
+) -> np.ndarray:
     """Report the failing OBC tick even in a compiled propagation loop."""
     try:
-        return ephemeris_position(
-            BODY_SUN, utc_jd_to_tdb_jd(cur_jd), segments, times, data
-        )
+        return ephemeris_position(BODY_SUN, utc_jd_to_tdb_jd(cur_jd), segments, times, data)
     except Exception:  # noqa: BLE001, S110 - Numba allows only Exception (see below)
         # Numba only catches Exception and must leave the handler before
         # raising a new exception with the dynamic Julian date.
@@ -546,13 +530,9 @@ def compute_obc_cond_inputs(
         if obc_runtime.has_ace_cond and attitude_valid and not np.isnan(q_g_ace[0]):
             cq = q
             dot_q = abs(
-                cq[0] * q_g_ace[0]
-                + cq[1] * q_g_ace[1]
-                + cq[2] * q_g_ace[2]
-                + cq[3] * q_g_ace[3]
+                cq[0] * q_g_ace[0] + cq[1] * q_g_ace[1] + cq[2] * q_g_ace[2] + cq[3] * q_g_ace[3]
             )
-            if dot_q > 1.0:
-                dot_q = 1.0
+            dot_q = min(dot_q, 1.0)
             ace_rad = 2.0 * math.acos(dot_q)
         has_goal_rate = obc_runtime.has_rate_err_cond and np.all(np.isfinite(w_g_ref))
         if has_goal_rate and rate_valid:
@@ -759,7 +739,9 @@ def init_control_loop_state(
         apply_hw_mask(adcs_sm_runtime.mode_sensor_mask[active_adcs_mode], sensor_config[8])
         apply_hw_mask(adcs_sm_runtime.mode_rw_mask[active_adcs_mode], rw_enabled)
         apply_hw_mask(adcs_sm_runtime.mode_mtq_mask[active_adcs_mode], mtq_enabled)
-        apply_hw_mask(adcs_sm_runtime.mode_thruster_mask[active_adcs_mode], runtime.thruster_enabled)
+        apply_hw_mask(
+            adcs_sm_runtime.mode_thruster_mask[active_adcs_mode], runtime.thruster_enabled
+        )
     sync_actuator_enable(
         rw_enabled,
         mtq_enabled,
@@ -897,12 +879,12 @@ def step_obc_and_sm(
         pending_cmd_mode = -1
         pending_cmd_goal = -1
         if active_adcs_mode != prev_am:
-            apply_hw_mask(
-                adcs_sm_runtime.mode_sensor_mask[active_adcs_mode], sensor_config[8]
-            )
+            apply_hw_mask(adcs_sm_runtime.mode_sensor_mask[active_adcs_mode], sensor_config[8])
             apply_hw_mask(adcs_sm_runtime.mode_rw_mask[active_adcs_mode], rw_enabled)
             apply_hw_mask(adcs_sm_runtime.mode_mtq_mask[active_adcs_mode], mtq_enabled)
-            apply_hw_mask(adcs_sm_runtime.mode_thruster_mask[active_adcs_mode], runtime.thruster_enabled)
+            apply_hw_mask(
+                adcs_sm_runtime.mode_thruster_mask[active_adcs_mode], runtime.thruster_enabled
+            )
             hw_dirty = True
 
     if hw_dirty:
@@ -1372,9 +1354,7 @@ def step_obc_and_sm_py(
         pending_cmd_mode = -1
         pending_cmd_goal = -1
         if active_adcs_mode != prev_am:
-            apply_hw_mask(
-                adcs_sm_runtime.mode_sensor_mask[active_adcs_mode], sensor_config[8]
-            )
+            apply_hw_mask(adcs_sm_runtime.mode_sensor_mask[active_adcs_mode], sensor_config[8])
             apply_hw_mask(adcs_sm_runtime.mode_rw_mask[active_adcs_mode], rw_enabled)
             apply_hw_mask(adcs_sm_runtime.mode_mtq_mask[active_adcs_mode], mtq_enabled)
             apply_hw_mask(
@@ -1465,9 +1445,7 @@ def step_ctrl_py(
         independent = law in (CTRL_NONE, CTRL_BDOT, CTRL_BCROSS)
         selected = orbit_rt is not None and orbit_rt.sources.selected
         target = (
-            int(adcs_sm_runtime.goal_kinds[active_adcs_goal])
-            if active_adcs_goal > 0
-            else GOAL_NONE
+            int(adcs_sm_runtime.goal_kinds[active_adcs_goal]) if active_adcs_goal > 0 else GOAL_NONE
         )
         ctrl_q = estimate_q if estimator_kind else y[layout.QUATERNION]
         ctrl_w = estimate_w if estimator_kind else y[layout.RATES]
@@ -1498,7 +1476,11 @@ def step_ctrl_py(
             elif not options.ideal_rate and not rate_valid:
                 missing = "angular_rate"
             elif orbit_missing and target not in (
-                GOAL_NONE, GOAL_QUATERNION, GOAL_ANGULAR_RATE, GOAL_VECTOR, GOAL_TWO_VECTOR
+                GOAL_NONE,
+                GOAL_QUATERNION,
+                GOAL_ANGULAR_RATE,
+                GOAL_VECTOR,
+                GOAL_TWO_VECTOR,
             ):
                 missing = "orbit"
             elif uses_wheels and not np.all(np.isfinite(wheel_momentum)):
@@ -1545,9 +1527,8 @@ def step_ctrl_py(
             and not selected
             and not independent
             and active_adcs_goal > 0
-            and target not in (
-                GOAL_NONE, GOAL_QUATERNION, GOAL_ANGULAR_RATE, GOAL_VECTOR, GOAL_TWO_VECTOR
-            )
+            and target
+            not in (GOAL_NONE, GOAL_QUATERNION, GOAL_ANGULAR_RATE, GOAL_VECTOR, GOAL_TWO_VECTOR)
         ):
             raise ValueError(
                 "Controller goal requires an orbit estimate before the first GNSS fix. "

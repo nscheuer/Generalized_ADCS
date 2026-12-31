@@ -1,15 +1,6 @@
 """Six-error-state multiplicative EKF. All operations are Numba nopython kernels."""
 
 import numpy as np
-from GenADCS.backends.shared._runtime_spec import (
-    SENSOR_WIDTHS,
-    SENSOR_AUTONOMOUS_STAR_TRACKER,
-    SENSOR_COARSE_SUN_SENSOR,
-    SENSOR_FINE_EARTH_SENSOR,
-    SENSOR_FINE_SUN_SENSOR,
-    SENSOR_GYROSCOPE,
-    SENSOR_MAGNETOMETER,
-)
 from numba import njit
 
 from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
@@ -29,13 +20,22 @@ from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
     so3_left_jacobian_inverse,
 )
 from GenADCS.backends.python.helpers.math.vector import skew
+from GenADCS.backends.shared._runtime_spec import (
+    SENSOR_AUTONOMOUS_STAR_TRACKER,
+    SENSOR_COARSE_SUN_SENSOR,
+    SENSOR_FINE_EARTH_SENSOR,
+    SENSOR_FINE_SUN_SENSOR,
+    SENSOR_GYROSCOPE,
+    SENSOR_MAGNETOMETER,
+    SENSOR_WIDTHS,
+)
+from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
 
 from .base import AttitudeFilter
 from .direction_updates import update_one as update_direction
+from .innovation import attitude_nees, innovation_nis, innovation_solve, report_skipped_update
 from .process_model import acceleration_noise, error_transition, held_command_noise
 from .saturated_updates import linear_observation, mask_discarded, saturated
-from .innovation import attitude_nees, innovation_nis, innovation_solve, report_skipped_update
-from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
 
 
 class AttitudeMEKF(AttitudeFilter):
@@ -145,9 +145,7 @@ def _apply_correction(
     delta: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Apply the gain and increment already computed for the measurement."""
-    q_next = normalize_quaternion(
-        multiply(rotation_vector_to_quaternion(delta[:3]), q)
-    )
+    q_next = normalize_quaternion(multiply(rotation_vector_to_quaternion(delta[:3]), q))
     w_next = w + delta[3:6]
     identity = np.eye(6)
     remainder = identity - gain @ h
@@ -526,8 +524,18 @@ def step_py(
     else:
         q, w, p = predict(q, w, p, acceleration_psd, dt)
     (
-        code, orientation, misalignment, bias, chol, _normal, _fov, _scalars, enabled, offsets,
-        _counts, _starts,
+        code,
+        orientation,
+        misalignment,
+        bias,
+        chol,
+        _normal,
+        _fov,
+        _scalars,
+        enabled,
+        offsets,
+        _counts,
+        _starts,
     ) = sensor_config
     for i in range(code.size):
         if not enabled[i]:
@@ -554,8 +562,17 @@ def step_py(
             continue
         if kind == SENSOR_GYROSCOPE:
             q, w, p = _correct_gyro_reading(
-                q, w, p, value, orientation[i], misalignment[i], bias[i], chol[i], _scalars[i],
-                i, skipped,
+                q,
+                w,
+                p,
+                value,
+                orientation[i],
+                misalignment[i],
+                bias[i],
+                chol[i],
+                _scalars[i],
+                i,
+                skipped,
             )
         else:
             q, w, p = _correct_tracker_reading(

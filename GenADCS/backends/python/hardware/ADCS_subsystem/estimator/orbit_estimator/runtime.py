@@ -13,8 +13,9 @@ from typing import Any, NamedTuple
 import numpy as np
 from numba import njit
 
-from ...sensors.sensor_config import SensorConfig
 from GenADCS.backends.shared import _runtime_spec as layout
+
+from ...sensors.sensor_config import SensorConfig
 from ...sensors.wheel_speed import WheelTelemetry, prepare_wheel_telemetry
 from .base import (
     ORBIT_NONE,
