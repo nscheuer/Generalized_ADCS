@@ -65,6 +65,7 @@ from .attitude_estimator.attitude_determination import (
 )
 from .attitude_estimator.attitude_ekf import predict_dynamics as predict_ekf
 from .attitude_estimator.attitude_ekf import step as ekf_step
+from .attitude_estimator.attitude_ekf import step_py as ekf_step_py
 from .attitude_estimator.attitude_mekf import predict_dynamics as predict_mekf
 from .attitude_estimator.attitude_mekf import step as mekf_step
 from .attitude_estimator.attitude_mekf import step_py as mekf_step_py
@@ -1983,231 +1984,6 @@ def prediction_interval_py(
     return span, inputs, True
 
 
-@njit(cache=True, nogil=True)
-def _update_mekf_plain(
-    q, w, covariance, acceleration_psd, dt, readings, sensor_config,
-    references, model, inputs, skipped,
-) -> bool:
-    try:
-        q_new, w_new, p_new = mekf_step(
-            q, w, covariance, acceleration_psd, dt, readings, sensor_config,
-            references=references, model=model, inputs=inputs, skipped=skipped,
-        )
-        _store_step_result(q, w, covariance, q_new, w_new, p_new)
-    except NUMERICAL_FAILURE:
-        return False
-    return True
-
-
-@njit(cache=True, nogil=True)
-def _update_mekf_diag(
-    q, w, covariance, acceleration_psd, dt, readings, sensor_config, flags,
-    truth_q, truth_w, diagnostics, references, model, inputs, skipped,
-) -> bool:
-    try:
-        _validate_diagnostics(truth_q, truth_w, diagnostics)
-        q_new, w_new, p_new = step_with_diagnostics(
-            q, w, covariance, acceleration_psd, dt, readings, sensor_config,
-            flags, truth_q, truth_w, diagnostics, references, model, inputs, skipped,
-        )
-        _store_step_result(q, w, covariance, q_new, w_new, p_new)
-    except NUMERICAL_FAILURE:
-        return False
-    return True
-
-
-@njit(cache=True, nogil=True)
-def _update_ekf_plain(
-    q, w, covariance, acceleration_psd, dt, readings, sensor_config,
-    references, model, inputs, skipped,
-) -> bool:
-    try:
-        q_new, w_new, p_new = ekf_step(
-            q, w, covariance, acceleration_psd, dt, readings, sensor_config,
-            references=references, model=model, inputs=inputs, skipped=skipped,
-        )
-        _store_step_result(q, w, covariance, q_new, w_new, p_new)
-    except NUMERICAL_FAILURE:
-        return False
-    return True
-
-
-@njit(cache=True, nogil=True)
-def _update_ekf_diag(
-    q, w, covariance, acceleration_psd, dt, readings, sensor_config, flags,
-    truth_q, truth_w, diagnostics, references, model, inputs, skipped,
-) -> bool:
-    try:
-        _validate_diagnostics(truth_q, truth_w, diagnostics)
-        q_new, w_new, p_new = ekf_step(
-            q, w, covariance, acceleration_psd, dt, readings, sensor_config,
-            flags, truth_q, truth_w, diagnostics, references, model, inputs, skipped,
-        )
-        _store_step_result(q, w, covariance, q_new, w_new, p_new)
-    except NUMERICAL_FAILURE:
-        return False
-    return True
-
-
-@njit(cache=True, nogil=True)
-def _update_ukf_plain(
-    q, w, covariance, acceleration_psd, dt, readings, sensor_config,
-    references, ukf_params, model, inputs, skipped,
-) -> bool:
-    try:
-        alpha, beta, kappa = _sigma_point_weights(ukf_params, 0.0)
-        underweighting, no_reading, sun_lit = _fine_sensor_options(ukf_params, references)
-        q_new, w_new, p_new = ukf_step(
-            q, w, covariance, acceleration_psd, dt, readings, sensor_config,
-            references=references, alpha=alpha, beta=beta, kappa=kappa,
-            fine_sensor_underweighting=underweighting, no_reading_update=no_reading,
-            sun_lit=sun_lit, model=model, inputs=inputs, skipped=skipped,
-        )
-        _store_step_result(q, w, covariance, q_new, w_new, p_new)
-    except NUMERICAL_FAILURE:
-        return False
-    return True
-
-
-@njit(cache=True, nogil=True)
-def _update_ukf_diag(
-    q, w, covariance, acceleration_psd, dt, readings, sensor_config, flags,
-    truth_q, truth_w, diagnostics, references, ukf_params, model, inputs, skipped,
-) -> bool:
-    try:
-        alpha, beta, kappa = _sigma_point_weights(ukf_params, 0.0)
-        underweighting, no_reading, sun_lit = _fine_sensor_options(ukf_params, references)
-        _validate_diagnostics(truth_q, truth_w, diagnostics)
-        q_new, w_new, p_new = ukf_step(
-            q, w, covariance, acceleration_psd, dt, readings, sensor_config,
-            flags, truth_q, truth_w, diagnostics, references, alpha, beta, kappa,
-            underweighting, no_reading, sun_lit, model, inputs, skipped,
-        )
-        _store_step_result(q, w, covariance, q_new, w_new, p_new)
-    except NUMERICAL_FAILURE:
-        return False
-    return True
-
-
-@njit(cache=True, nogil=True)
-def _update_srukf_plain(
-    q, w, covariance, acceleration_psd, dt, readings, sensor_config,
-    references, ukf_params, model, inputs, skipped,
-) -> bool:
-    try:
-        alpha, beta, kappa = _sigma_point_weights(ukf_params, 0.0)
-        underweighting, no_reading, sun_lit = _fine_sensor_options(ukf_params, references)
-        q_new, w_new, p_new = srukf_step(
-            q, w, covariance, acceleration_psd, dt, readings, sensor_config,
-            references=references, alpha=alpha, beta=beta, kappa=kappa,
-            fine_sensor_underweighting=underweighting, no_reading_update=no_reading,
-            sun_lit=sun_lit, model=model, inputs=inputs, skipped=skipped,
-        )
-        _store_step_result(q, w, covariance, q_new, w_new, p_new)
-    except NUMERICAL_FAILURE:
-        return False
-    return True
-
-
-@njit(cache=True, nogil=True)
-def _update_srukf_diag(
-    q, w, covariance, acceleration_psd, dt, readings, sensor_config, flags,
-    truth_q, truth_w, diagnostics, references, ukf_params, model, inputs, skipped,
-) -> bool:
-    try:
-        alpha, beta, kappa = _sigma_point_weights(ukf_params, 0.0)
-        underweighting, no_reading, sun_lit = _fine_sensor_options(ukf_params, references)
-        _validate_diagnostics(truth_q, truth_w, diagnostics)
-        q_new, w_new, p_new = srukf_step(
-            q, w, covariance, acceleration_psd, dt, readings, sensor_config,
-            flags, truth_q, truth_w, diagnostics, references, alpha, beta, kappa,
-            underweighting, no_reading, sun_lit, model, inputs, skipped,
-        )
-        _store_step_result(q, w, covariance, q_new, w_new, p_new)
-    except NUMERICAL_FAILURE:
-        return False
-    return True
-
-
-@njit(cache=True, nogil=True)
-def _update_batched_ukf_plain(
-    q, w, covariance, acceleration_psd, dt, readings, sensor_config,
-    references, ukf_params, model, inputs, skipped,
-) -> bool:
-    try:
-        alpha, beta, kappa = _sigma_point_weights(ukf_params, 0.0)
-        q_new, w_new, p_new = batched_ukf_step(
-            q, w, covariance, acceleration_psd, dt, readings, sensor_config,
-            references=references, alpha=alpha, beta=beta, kappa=kappa,
-            model=model, inputs=inputs, skipped=skipped,
-        )
-        _store_step_result(q, w, covariance, q_new, w_new, p_new)
-    except NUMERICAL_FAILURE:
-        return False
-    return True
-
-
-@njit(cache=True, nogil=True)
-def _update_batched_ukf_diag(
-    q, w, covariance, acceleration_psd, dt, readings, sensor_config, flags,
-    truth_q, truth_w, diagnostics, references, ukf_params, model, inputs, skipped,
-) -> bool:
-    try:
-        alpha, beta, kappa = _sigma_point_weights(ukf_params, 0.0)
-        _validate_diagnostics(truth_q, truth_w, diagnostics)
-        q_new, w_new, p_new = batched_ukf_step(
-            q, w, covariance, acceleration_psd, dt, readings, sensor_config,
-            flags, truth_q, truth_w, diagnostics, references, alpha, beta, kappa,
-            model, inputs, skipped,
-        )
-        _store_step_result(q, w, covariance, q_new, w_new, p_new)
-    except NUMERICAL_FAILURE:
-        return False
-    return True
-
-
-@njit(cache=True, nogil=True)
-def _update_determination(
-    kind, q, w, covariance, readings, sensor_config, references, weights, flags, diagnostics
-) -> bool:
-    try:
-        if references is None:
-            return True
-        if weights is None:
-            weights = np.ones(0)
-        q_new, w_new, p_new = step_determination(
-            kind, q, w, covariance, readings, sensor_config, references, weights
-        )
-        _store_step_result(q, w, covariance, q_new, w_new, p_new)
-        _record_determination_diagnostics(flags, covariance, diagnostics)
-    except NUMERICAL_FAILURE:
-        return False
-    return True
-
-
-@njit(cache=True, nogil=True)
-def _update_request(
-    q, w, covariance, memory, ukf_params, dt, readings, sensor_config, references, weights, flags, diagnostics
-) -> bool:
-    try:
-        if references is None:
-            return True
-        if ukf_params is None:
-            raise ValueError("REQUEST needs its parameters")
-        if weights is None:
-            weights = np.ones(0)
-        request_memory = memory if memory is not None else ukf_params[4 : 4 + REQUEST_MEMORY_SIZE]
-        q_new, w_new, p_new = step_request(
-            q, w, covariance, request_memory, ukf_params[0], dt, readings,
-            sensor_config, references, weights,
-        )
-        _store_step_result(q, w, covariance, q_new, w_new, p_new)
-        _record_determination_diagnostics(flags, covariance, diagnostics)
-    except NUMERICAL_FAILURE:
-        return False
-    return True
-
-
 def update_estimator_py(
     kind: int,
     q: np.ndarray,
@@ -2258,7 +2034,7 @@ def update_estimator_py(
                     flags, truth_q, truth_w, diagnostics, references, model, inputs, skipped,
                 )
             else:
-                q_new, w_new, p_new = ekf_step(
+                q_new, w_new, p_new = ekf_step_py(
                     q, w, covariance, acceleration_psd, dt, readings, sensor_config,
                     references=references, model=model, inputs=inputs, skipped=skipped,
                 )
@@ -2358,69 +2134,6 @@ def update_estimator_py(
     raise ValueError("unsupported estimator kind")
 
 
-@njit(cache=True, nogil=True)
-def _update_aug_mekf(
-    q, w, aug_state, covariance, acceleration_psd, aug_psd, aug_meta,
-    sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum,
-    dt, readings, sensor_config, references, flags, diagnostics, skipped,
-) -> bool:
-    try:
-        q_new, w_new, aug_new, p_new = _step_augmented(
-            q, w, aug_state, covariance, acceleration_psd, aug_psd, aug_meta,
-            sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum,
-            dt, readings, sensor_config, references, flags, diagnostics, skipped,
-        )
-        aug_state[:] = aug_new
-        _store_step_result(q, w, covariance, q_new, w_new, p_new)
-    except NUMERICAL_FAILURE:
-        return False
-    return True
-
-
-@njit(cache=True, nogil=True)
-def _update_aug_ukf(
-    q, w, aug_state, covariance, acceleration_psd, aug_psd, aug_meta,
-    sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum,
-    dt, readings, sensor_config, references, ukf_params, flags, diagnostics, skipped,
-) -> bool:
-    try:
-        alpha, beta, kappa = _sigma_point_weights(ukf_params, 3.0 - covariance.shape[0])
-        underweighting = ukf_params is not None and ukf_params.size > 3 and ukf_params[3] != 0.0
-        q_new, w_new, aug_new, p_new = _step_augmented_ukf(
-            q, w, aug_state, covariance, acceleration_psd, aug_psd, aug_meta,
-            sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum,
-            dt, readings, sensor_config, references, alpha, beta, kappa,
-            underweighting, flags, diagnostics, skipped,
-        )
-        aug_state[:] = aug_new
-        _store_step_result(q, w, covariance, q_new, w_new, p_new)
-    except NUMERICAL_FAILURE:
-        return False
-    return True
-
-
-@njit(cache=True, nogil=True)
-def _update_aug_srukf(
-    q, w, aug_state, covariance, acceleration_psd, aug_psd, aug_meta,
-    sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum,
-    dt, readings, sensor_config, references, ukf_params, flags, diagnostics, skipped, srukf_factor,
-) -> bool:
-    try:
-        alpha, beta, kappa = _sigma_point_weights(ukf_params, 3.0 - covariance.shape[0])
-        underweighting = ukf_params is not None and ukf_params.size > 3 and ukf_params[3] != 0.0
-        q_new, w_new, aug_new, p_new = _step_augmented_srukf(
-            q, w, aug_state, covariance, acceleration_psd, aug_psd, aug_meta,
-            sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum,
-            dt, readings, sensor_config, references, alpha, beta, kappa,
-            underweighting, flags, diagnostics, skipped, srukf_factor,
-        )
-        aug_state[:] = aug_new
-        _store_step_result(q, w, covariance, q_new, w_new, p_new)
-    except NUMERICAL_FAILURE:
-        return False
-    return True
-
-
 def update_augmented_estimator_py(
     q: np.ndarray,
     w: np.ndarray,
@@ -2444,21 +2157,34 @@ def update_augmented_estimator_py(
     skipped: np.ndarray | None = None,
     srukf_factor: np.ndarray | None = None,
 ) -> bool:
-    """Python dispatcher that compiles only the selected augmented estimator kernel."""
-    if estimator_kind == EST_AUGMENTED_UKF:
-        return _update_aug_ukf(
-            q, w, aug_state, covariance, acceleration_psd, aug_psd, aug_meta,
-            sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum,
-            dt, readings, sensor_config, references, ukf_params, flags, diagnostics, skipped,
-        )
-    if estimator_kind == EST_AUGMENTED_SRUKF:
-        return _update_aug_srukf(
-            q, w, aug_state, covariance, acceleration_psd, aug_psd, aug_meta,
-            sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum,
-            dt, readings, sensor_config, references, ukf_params, flags, diagnostics, skipped, srukf_factor,
-        )
-    return _update_aug_mekf(
-        q, w, aug_state, covariance, acceleration_psd, aug_psd, aug_meta,
-        sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum,
-        dt, readings, sensor_config, references, flags, diagnostics, skipped,
-    )
+    """Python dispatcher that calls each augmented estimator kernel directly."""
+    try:
+        if estimator_kind == EST_AUGMENTED_UKF:
+            alpha, beta, kappa = _sigma_point_weights(ukf_params, 3.0 - covariance.shape[0])
+            underweighting = ukf_params is not None and ukf_params.size > 3 and ukf_params[3] != 0.0
+            q_new, w_new, aug_new, p_new = _step_augmented_ukf(
+                q, w, aug_state, covariance, acceleration_psd, aug_psd, aug_meta,
+                sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum,
+                dt, readings, sensor_config, references, alpha, beta, kappa,
+                underweighting, flags, diagnostics, skipped,
+            )
+        elif estimator_kind == EST_AUGMENTED_SRUKF:
+            alpha, beta, kappa = _sigma_point_weights(ukf_params, 3.0 - covariance.shape[0])
+            underweighting = ukf_params is not None and ukf_params.size > 3 and ukf_params[3] != 0.0
+            q_new, w_new, aug_new, p_new = _step_augmented_srukf(
+                q, w, aug_state, covariance, acceleration_psd, aug_psd, aug_meta,
+                sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum,
+                dt, readings, sensor_config, references, alpha, beta, kappa,
+                underweighting, flags, diagnostics, skipped, srukf_factor,
+            )
+        else:
+            q_new, w_new, aug_new, p_new = _step_augmented(
+                q, w, aug_state, covariance, acceleration_psd, aug_psd, aug_meta,
+                sensor_bias_map, nominal_inertia, applied_torque, wheel_momentum,
+                dt, readings, sensor_config, references, flags, diagnostics, skipped,
+            )
+        aug_state[:] = aug_new
+        _store_step_result(q, w, covariance, q_new, w_new, p_new)
+    except NUMERICAL_FAILURE:
+        return False
+    return True

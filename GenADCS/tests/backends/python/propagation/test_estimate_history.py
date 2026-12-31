@@ -162,7 +162,7 @@ def test_rk4_gyro_skips_inactive_estimators_after_initialization(
     )
 
     module: Any = rk4
-    dispatcher = module._integrate_chunk
+    dispatcher = module._integrate_chunk_dynamics
     chunk = getattr(dispatcher, "py_func", dispatcher)
     seen: list[bool] = []
 
@@ -173,11 +173,11 @@ def test_rk4_gyro_skips_inactive_estimators_after_initialization(
         seen.append(True)
         # Initialization can still call either helper at t=0.
         with monkeypatch.context() as hooks:
-            hooks.setattr(rk4, "orbit_tick", unexpected)
-            hooks.setattr(rk4, "estimator_tick", unexpected)
+            hooks.setattr(rk4, "orbit_tick_py", unexpected)
+            hooks.setattr(rk4, "estimator_tick_py", unexpected)
             return chunk(*args, **kwargs)
 
-    monkeypatch.setattr(rk4, "_integrate_chunk", inspect_chunk)
+    monkeypatch.setattr(rk4, "_integrate_chunk_dynamics", inspect_chunk)
     _check_gyro_clock("rk4")
     assert seen
 

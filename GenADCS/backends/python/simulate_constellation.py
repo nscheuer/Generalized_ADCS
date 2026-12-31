@@ -60,7 +60,9 @@ from .propagation._control_loop import (
     model_bus_inertia,
     prepare_control_loop,
     record_control_row,
+    record_control_row_py,
     step_ctrl,
+    step_ctrl_py,
 )
 from .hardware.ADCS_subsystem.actuators.reaction_wheel import max_torque_limits
 from .hardware.ADCS_subsystem.controllers.runtime import ControllerRuntime
@@ -74,6 +76,7 @@ from .hardware.ADCS_subsystem.sensors.sensor_sampling import (
     prepare_sensor_errors,
     prepare_sensors,
     sample_sensors,
+    sample_sensors_py,
     sensor_ticks,
 )
 from .hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
@@ -81,6 +84,7 @@ from .hardware.ADCS_subsystem.estimator.orbit_estimator.runtime import (
     missing_goal_orbit,
     orbit_record_width,
     orbit_tick,
+    orbit_tick_py,
     prepare_orbit_runtime,
 )
 from .helpers.input_output.resultsformat import ResultsFormat
@@ -96,8 +100,10 @@ from .propagation.coupled_propagators.coupled_rk4_propagator import (
     CoupledRK4Propagator,
     _integrate_chunk,
     _stage_runtime,
+    integrate_rk4_chunk_py,
     new_feedforward,
     estimator_tick,
+    estimator_tick_py,
     _prepare,
     _project_wheel_momentum,
     pack_state,
@@ -168,7 +174,7 @@ def _integrate_constellation_chunk(
 
     def run(i: int) -> None:
         head, tail = members[i]
-        head[0][:] = integrate(*head, start, count, *tail)
+        head[0][:] = integrate_rk4_chunk_py(head, tail, start, count)
 
     if pool is None:
         for i in range(len(members)):
@@ -526,10 +532,10 @@ def _initial_tick(
 ) -> None:
     """Sample, estimate and control at t = 0, as the single-satellite propagators do."""
     last_ff_t, last_ff_q, last_ff_w, last_ref_t = feedforward
-    sample_sensors(y, epoch_jd, rt, s_cfg, clean[0], reading[0], sat_seed, 0, s_err)
+    sample_sensors_py(y, epoch_jd, rt, s_cfg, clean[0], reading[0], sat_seed, 0, s_err)
     sample_wheel_speeds(orbit_rt.wheels, y, sat_seed, 0, 0.0)
-    orbit = orbit_tick(orbit_rt, y, epoch_jd, 0.0, reading[0], s_cfg, estimates[0])
-    est_kind = estimator_tick(
+    orbit = orbit_tick_py(orbit_rt, y, epoch_jd, 0.0, reading[0], s_cfg, estimates[0])
+    est_kind = estimator_tick_py(
         est_idx,
         mode,
         False,
@@ -558,7 +564,7 @@ def _initial_tick(
             ff_q,
             ff_w,
             ref_t,
-        ) = step_ctrl(
+        ) = step_ctrl_py(
             y,
             0.0,
             epoch_jd,
@@ -721,7 +727,7 @@ def _init_member(
         )
 
     if obc_every > 0 or adcs_sm_every > 0 or ctrl_log_flags:
-        record_control_row(
+        record_control_row_py(
             0,
             y,
             epoch_jd,

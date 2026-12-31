@@ -752,32 +752,6 @@ def _step_magspin_law(
     return ControllerOutput(nan_3, q_goal, w_goal, nan_3)
 
 
-@njit(cache=True, nogil=True)
-def _step_attitude_law(
-    ctrl_idx, q, omega, q_goal, w_goal, wheel_momenta, readings, sensor_config,
-    ctrl_rt, wheel_commands, dipole_commands,
-) -> ControllerOutput:
-    return attitude_step(
-        q, omega, q_goal, w_goal, wheel_momenta,
-        ctrl_rt.total_inertia, ctrl_rt.bus_inertia, ctrl_rt.wheel_axes,
-        ctrl_rt.wheel_max_torque, ctrl_rt.a_pinv,
-        ctrl_rt.null_basis[:, : int(ctrl_rt.null_dim[0])],
-        ctrl_rt.null_proj,
-        int(ctrl_rt.params[ctrl_idx, 0]),
-        int(ctrl_rt.params[ctrl_idx, 1]),
-        int(ctrl_rt.params[ctrl_idx, 2]),
-        int(ctrl_rt.params[ctrl_idx, 3]),
-        ctrl_rt.kp[ctrl_idx],
-        ctrl_rt.kd[ctrl_idx],
-        ctrl_rt.params[ctrl_idx, 4],
-        ctrl_rt.desat_targets[ctrl_idx],
-        ctrl_rt.params[ctrl_idx, 6],
-        readings, sensor_config,
-        ctrl_rt.mtq_axes, ctrl_rt.mtq_pinv, ctrl_rt.mtq_max_dipole,
-        wheel_commands, dipole_commands,
-    )
-
-
 _NAN_3 = np.full(3, np.nan, dtype=np.float64)
 _NAN_4 = np.full(4, np.nan, dtype=np.float64)
 _NO_CTRL_OUTPUT = ControllerOutput(_NAN_3, _NAN_4, _NAN_3, _NAN_3)
