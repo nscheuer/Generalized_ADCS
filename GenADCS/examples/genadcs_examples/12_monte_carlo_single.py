@@ -19,7 +19,6 @@ import argparse
 from pathlib import Path
 
 import matplotlib
-
 import numpy as np
 
 from GenADCS import (
@@ -54,7 +53,9 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.goals import VectorGoal
 from GenADCS.backends.shared.plotting import AbsolutePointingErrorPlot, plot
 
 
-def _random_small_angle_quaternion(rng: np.random.Generator, max_angle_deg: float = 35.0) -> np.ndarray:
+def _random_small_angle_quaternion(
+    rng: np.random.Generator, max_angle_deg: float = 35.0
+) -> np.ndarray:
     axis = rng.standard_normal(3)
     axis /= np.linalg.norm(axis)
     angle = np.deg2rad(rng.uniform(-max_angle_deg, max_angle_deg))
@@ -150,8 +151,7 @@ def main(backend: str = "Rust", show: bool = False, save: Path | None = None):
 
     finals = np.array([_final_error_deg(run) for run in mc.satellite("sat_000")])
     print(f"{mc.backend}: {len(mc)} MC runs, failures={len(mc.failures or [])}")
-    print(f"median final pointing error: {np.median(finals):.3f} deg "
-          f"(max {finals.max():.3f} deg)")
+    print(f"median final pointing error: {np.median(finals):.3f} deg (max {finals.max():.3f} deg)")
 
     fig, _ = plot(
         mc,

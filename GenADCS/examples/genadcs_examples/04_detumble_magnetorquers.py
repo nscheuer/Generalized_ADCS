@@ -19,10 +19,10 @@ import argparse
 from pathlib import Path
 
 import matplotlib
-
 import numpy as np
 
 from GenADCS import (
+    IGRF14,
     ADCSSubsystem,
     AttitudeState,
     CoupledRK4Propagator,
@@ -30,7 +30,6 @@ from GenADCS import (
     DynamicsConfig,
     Earth,
     Environment,
-    IGRF14,
     Magnetorquer,
     OnboardInputs,
     OrbitalState,

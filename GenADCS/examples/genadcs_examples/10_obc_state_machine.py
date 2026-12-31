@@ -20,19 +20,18 @@ import argparse
 from pathlib import Path
 
 import matplotlib
-
 import numpy as np
 
 from GenADCS import (
+    DE421,
+    IGRF14,
     ADCSSubsystem,
     AttitudeState,
     CoupledRK4Propagator,
     CoupledSolver,
-    DE421,
     DynamicsConfig,
     Earth,
     Environment,
-    IGRF14,
     Magnetorquer,
     OnboardInputs,
     OrbitalState,
@@ -45,18 +44,18 @@ from GenADCS import (
     simulate,
 )
 from GenADCS.backends.python.hardware import (
+    FDIR,
     ADCSMode,
     ADCSStateMachine,
     After,
     AngularRateMonitor,
     AttitudeController,
     BDot,
-    FDIR,
     InEclipse,
     InFOV,
     L2Allocator,
-    MRPFeedbackLinearized,
     Mode,
+    MRPFeedbackLinearized,
     OBCStateMachine,
     OBCSubsystem,
     Passthrough,

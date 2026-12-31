@@ -19,21 +19,20 @@ import argparse
 from pathlib import Path
 
 import matplotlib
-
 import numpy as np
 
 from GenADCS import (
+    DE421,
+    IGRF14,
+    NRLMSISE00,
     ADCSSubsystem,
     AttitudeState,
     CoupledRK4Propagator,
     CoupledSolver,
-    DE421,
     DynamicsConfig,
     Earth,
     Environment,
-    IGRF14,
     Magnetorquer,
-    NRLMSISE00,
     OnboardInputs,
     OrbitalState,
     ReactionWheel,
@@ -56,16 +55,16 @@ from GenADCS.backends.python.dynamics import (
     ZonalForceModel,
 )
 from GenADCS.backends.python.hardware import (
+    FDIR,
     ADCSMode,
     ADCSStateMachine,
     After,
     AngularRateMonitor,
     AttitudeController,
     BDot,
-    FDIR,
     L2Allocator,
-    MRPFeedbackLinearized,
     Mode,
+    MRPFeedbackLinearized,
     OBCStateMachine,
     OBCSubsystem,
     Passthrough,
@@ -103,16 +102,26 @@ def main(backend: str = "Rust", show: bool = False, save: Path | None = None):
         matplotlib.use("Agg")
 
     panels = [
-        SatellitePanel(position=(0.15, 0.0, 0.0), orientation=(0.0, np.pi / 2, 0.0), dimensions=(0.3, 0.4)),
-        SatellitePanel(position=(-0.15, 0.0, 0.0), orientation=(0.0, -np.pi / 2, 0.0), dimensions=(0.3, 0.4)),
-        SatellitePanel(position=(0.0, 0.15, 0.0), orientation=(-np.pi / 2, 0.0, 0.0), dimensions=(0.4, 0.3)),
-        SatellitePanel(position=(0.0, -0.15, 0.0), orientation=(np.pi / 2, 0.0, 0.0), dimensions=(0.4, 0.3)),
-        SatellitePanel(position=(0.0, 0.0, 0.2), orientation=(0.0, 0.0, 0.0), dimensions=(0.3, 0.3)),
-        SatellitePanel(position=(0.0, 0.0, -0.2), orientation=(np.pi, 0.0, 0.0), dimensions=(0.3, 0.3)),
+        SatellitePanel(
+            position=(0.15, 0.0, 0.0), orientation=(0.0, np.pi / 2, 0.0), dimensions=(0.3, 0.4)
+        ),
+        SatellitePanel(
+            position=(-0.15, 0.0, 0.0), orientation=(0.0, -np.pi / 2, 0.0), dimensions=(0.3, 0.4)
+        ),
+        SatellitePanel(
+            position=(0.0, 0.15, 0.0), orientation=(-np.pi / 2, 0.0, 0.0), dimensions=(0.4, 0.3)
+        ),
+        SatellitePanel(
+            position=(0.0, -0.15, 0.0), orientation=(np.pi / 2, 0.0, 0.0), dimensions=(0.4, 0.3)
+        ),
+        SatellitePanel(
+            position=(0.0, 0.0, 0.2), orientation=(0.0, 0.0, 0.0), dimensions=(0.3, 0.3)
+        ),
+        SatellitePanel(
+            position=(0.0, 0.0, -0.2), orientation=(np.pi, 0.0, 0.0), dimensions=(0.3, 0.3)
+        ),
     ]
-    geometry = SatelliteGeometry(
-        mass=12.0, inertia=np.diag((0.15, 0.12, 0.08)), panels=panels
-    )
+    geometry = SatelliteGeometry(mass=12.0, inertia=np.diag((0.15, 0.12, 0.08)), panels=panels)
     wheels = [
         ReactionWheel(
             position=(0.0, 0.0, 0.0),

@@ -21,19 +21,18 @@ import argparse
 from pathlib import Path
 
 import matplotlib
-
 import numpy as np
 
 from GenADCS import (
+    DE421,
+    IGRF14,
     ADCSSubsystem,
     AttitudeState,
     CoupledRK4Propagator,
     CoupledSolver,
-    DE421,
     DynamicsConfig,
     Earth,
     Environment,
-    IGRF14,
     Magnetorquer,
     OnboardInputs,
     OrbitalState,
@@ -70,12 +69,24 @@ IDENTITY = np.array([1.0, 0.0, 0.0, 0.0])
 def make_3u_panels() -> list[SatellitePanel]:
     """The six outer faces of a 10 x 10 x 30 cm 3U CubeSat (long axis +Z)."""
     return [
-        SatellitePanel(position=(0.05, 0.0, 0.0), orientation=(0.0, np.pi / 2, 0.0), dimensions=(0.3, 0.1)),
-        SatellitePanel(position=(-0.05, 0.0, 0.0), orientation=(0.0, -np.pi / 2, 0.0), dimensions=(0.3, 0.1)),
-        SatellitePanel(position=(0.0, 0.05, 0.0), orientation=(-np.pi / 2, 0.0, 0.0), dimensions=(0.1, 0.3)),
-        SatellitePanel(position=(0.0, -0.05, 0.0), orientation=(np.pi / 2, 0.0, 0.0), dimensions=(0.1, 0.3)),
-        SatellitePanel(position=(0.0, 0.0, 0.15), orientation=(0.0, 0.0, 0.0), dimensions=(0.1, 0.1)),
-        SatellitePanel(position=(0.0, 0.0, -0.15), orientation=(np.pi, 0.0, 0.0), dimensions=(0.1, 0.1)),
+        SatellitePanel(
+            position=(0.05, 0.0, 0.0), orientation=(0.0, np.pi / 2, 0.0), dimensions=(0.3, 0.1)
+        ),
+        SatellitePanel(
+            position=(-0.05, 0.0, 0.0), orientation=(0.0, -np.pi / 2, 0.0), dimensions=(0.3, 0.1)
+        ),
+        SatellitePanel(
+            position=(0.0, 0.05, 0.0), orientation=(-np.pi / 2, 0.0, 0.0), dimensions=(0.1, 0.3)
+        ),
+        SatellitePanel(
+            position=(0.0, -0.05, 0.0), orientation=(np.pi / 2, 0.0, 0.0), dimensions=(0.1, 0.3)
+        ),
+        SatellitePanel(
+            position=(0.0, 0.0, 0.15), orientation=(0.0, 0.0, 0.0), dimensions=(0.1, 0.1)
+        ),
+        SatellitePanel(
+            position=(0.0, 0.0, -0.15), orientation=(np.pi, 0.0, 0.0), dimensions=(0.1, 0.1)
+        ),
     ]
 
 

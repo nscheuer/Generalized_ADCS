@@ -18,7 +18,6 @@ import argparse
 from pathlib import Path
 
 import matplotlib
-
 import numpy as np
 
 from GenADCS import (
@@ -45,12 +44,24 @@ from GenADCS.backends.shared.plotting import (
 def make_3u_panels() -> list[SatellitePanel]:
     """The six outer faces of a 10 x 10 x 30 cm 3U CubeSat (long axis +Z)."""
     return [
-        SatellitePanel(position=(0.05, 0.0, 0.0), orientation=(0.0, np.pi / 2, 0.0), dimensions=(0.3, 0.1)),
-        SatellitePanel(position=(-0.05, 0.0, 0.0), orientation=(0.0, -np.pi / 2, 0.0), dimensions=(0.3, 0.1)),
-        SatellitePanel(position=(0.0, 0.05, 0.0), orientation=(-np.pi / 2, 0.0, 0.0), dimensions=(0.1, 0.3)),
-        SatellitePanel(position=(0.0, -0.05, 0.0), orientation=(np.pi / 2, 0.0, 0.0), dimensions=(0.1, 0.3)),
-        SatellitePanel(position=(0.0, 0.0, 0.15), orientation=(0.0, 0.0, 0.0), dimensions=(0.1, 0.1)),
-        SatellitePanel(position=(0.0, 0.0, -0.15), orientation=(np.pi, 0.0, 0.0), dimensions=(0.1, 0.1)),
+        SatellitePanel(
+            position=(0.05, 0.0, 0.0), orientation=(0.0, np.pi / 2, 0.0), dimensions=(0.3, 0.1)
+        ),
+        SatellitePanel(
+            position=(-0.05, 0.0, 0.0), orientation=(0.0, -np.pi / 2, 0.0), dimensions=(0.3, 0.1)
+        ),
+        SatellitePanel(
+            position=(0.0, 0.05, 0.0), orientation=(-np.pi / 2, 0.0, 0.0), dimensions=(0.1, 0.3)
+        ),
+        SatellitePanel(
+            position=(0.0, -0.05, 0.0), orientation=(np.pi / 2, 0.0, 0.0), dimensions=(0.1, 0.3)
+        ),
+        SatellitePanel(
+            position=(0.0, 0.0, 0.15), orientation=(0.0, 0.0, 0.0), dimensions=(0.1, 0.1)
+        ),
+        SatellitePanel(
+            position=(0.0, 0.0, -0.15), orientation=(np.pi, 0.0, 0.0), dimensions=(0.1, 0.1)
+        ),
     ]
 
 
@@ -75,15 +86,24 @@ def main(backend: str = "Rust", show: bool = False, save: Path | None = None):
     )
     solver = CoupledSolver(CoupledRK4Propagator(dt=1.0), tf=120.0, progress=False)
     result = simulate(
-        satellite, environment, DynamicsConfig(forces=[], torques=[]), initial, solver, backend=backend
+        satellite,
+        environment,
+        DynamicsConfig(forces=[], torques=[]),
+        initial,
+        solver,
+        backend=backend,
     )
 
     run = result.satellites["sat_000"]
     rates = np.linalg.norm(run.satellite_rate, axis=1)
-    print(f"{result.backend}: 3U mass {geometry.mass} kg, {len(geometry.panels)} panels, "
-          f"{len(run.times_s)} samples")
-    print(f"torque-free body rate: {rates[0]:.4f} -> {rates[-1]:.4f} rad/s "
-          f"(change {rates[-1] - rates[0]:+.2e})")
+    print(
+        f"{result.backend}: 3U mass {geometry.mass} kg, {len(geometry.panels)} panels, "
+        f"{len(run.times_s)} samples"
+    )
+    print(
+        f"torque-free body rate: {rates[0]:.4f} -> {rates[-1]:.4f} rad/s "
+        f"(change {rates[-1] - rates[0]:+.2e})"
+    )
     print("final attitude quaternion:", np.round(run.satellite_attitude[-1], 6))
 
     fig, _ = plot(

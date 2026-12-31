@@ -21,10 +21,10 @@ import argparse
 from pathlib import Path
 
 import matplotlib
-
 import numpy as np
 
 from GenADCS import (
+    IGRF14,
     ADCSSubsystem,
     AttitudeState,
     CoupledRK4Propagator,
@@ -32,7 +32,6 @@ from GenADCS import (
     DynamicsConfig,
     Earth,
     Environment,
-    IGRF14,
     Magnetorquer,
     OnboardInputs,
     OrbitalState,
@@ -75,9 +74,7 @@ def main(backend: str = "C", show: bool = False, save: Path | None = None):
     if not show:
         matplotlib.use("Agg")
 
-    pyramid = np.array(
-        [[1.0, 0.0, 1.0], [-1.0, 0.0, 1.0], [0.0, 1.0, 1.0], [0.0, -1.0, 1.0]]
-    )
+    pyramid = np.array([[1.0, 0.0, 1.0], [-1.0, 0.0, 1.0], [0.0, 1.0, 1.0], [0.0, -1.0, 1.0]])
     pyramid /= np.linalg.norm(pyramid, axis=1)[:, None]
     wheels = [
         ReactionWheel(

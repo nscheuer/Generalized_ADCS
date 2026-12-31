@@ -19,10 +19,10 @@ import argparse
 from pathlib import Path
 
 import matplotlib
-
 import numpy as np
 
 from GenADCS import (
+    IGRF14,
     ADCSSubsystem,
     AttitudeState,
     CoupledRK4Propagator,
@@ -30,7 +30,6 @@ from GenADCS import (
     DynamicsConfig,
     Earth,
     Environment,
-    IGRF14,
     Magnetorquer,
     OnboardInputs,
     OrbitalState,
@@ -122,9 +121,7 @@ def main(backend: str = "Rust", show: bool = False, save: Path | None = None):
         solver,
         backend=backend,
         seed=42,
-        onboard_inputs=OnboardInputs(
-            attitude="estimated", angular_rate="estimated", orbit="ideal"
-        ),
+        onboard_inputs=OnboardInputs(attitude="estimated", angular_rate="estimated", orbit="ideal"),
         resultsformat=ResultsFormat(
             N=2,
             satellite_rate=True,
@@ -138,8 +135,10 @@ def main(backend: str = "Rust", show: bool = False, save: Path | None = None):
     run = result.satellites["sat_000"]
     rates = np.linalg.norm(run.satellite_rate, axis=1)
     print(f"{result.backend}: MEKF (magnetometer + gyroscope), estimated onboard inputs")
-    print(f"attitude knowledge error: {_knowledge_error_deg(run, 0):.3f} -> "
-          f"{_knowledge_error_deg(run, -1):.3f} deg")
+    print(
+        f"attitude knowledge error: {_knowledge_error_deg(run, 0):.3f} -> "
+        f"{_knowledge_error_deg(run, -1):.3f} deg"
+    )
     print(f"body rate: {rates[0]:.4f} -> {rates[-1]:.4f} rad/s")
 
     fig, _ = plot(

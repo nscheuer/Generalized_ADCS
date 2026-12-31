@@ -19,19 +19,18 @@ import argparse
 from pathlib import Path
 
 import matplotlib
-
 import numpy as np
 
 from GenADCS import (
+    DE421,
+    IGRF14,
     ADCSSubsystem,
     AttitudeState,
     CoupledRK4Propagator,
     CoupledSolver,
-    DE421,
     DynamicsConfig,
     Earth,
     Environment,
-    IGRF14,
     OnboardInputs,
     OrbitalState,
     ReactionWheel,
@@ -150,7 +149,9 @@ def main(backend: str = "C", show: bool = False, save: Path | None = None):
         ),
     )
 
-    print(f"{result.backend}: {len(result.satellites)} satellites, {len(result.satellites['sat_000'].times_s)} samples each")
+    print(
+        f"{result.backend}: {len(result.satellites)} satellites, {len(result.satellites['sat_000'].times_s)} samples each"
+    )
     for sat_id, plane in (
         ("sat_000", "equatorial"),
         ("sat_001", "45 deg"),
@@ -161,9 +162,15 @@ def main(backend: str = "C", show: bool = False, save: Path | None = None):
 
     fig, _ = plot(
         result,
-        AbsolutePointingErrorPlot(option="magnitude", satellite="sat_000", title="sat_000 pointing error"),
-        AbsolutePointingErrorPlot(option="magnitude", satellite="sat_001", title="sat_001 pointing error"),
-        AbsolutePointingErrorPlot(option="magnitude", satellite="sat_002", title="sat_002 pointing error"),
+        AbsolutePointingErrorPlot(
+            option="magnitude", satellite="sat_000", title="sat_000 pointing error"
+        ),
+        AbsolutePointingErrorPlot(
+            option="magnitude", satellite="sat_001", title="sat_001 pointing error"
+        ),
+        AbsolutePointingErrorPlot(
+            option="magnitude", satellite="sat_002", title="sat_002 pointing error"
+        ),
         BodyAngularRatePlot(satellite="sat_000", title="sat_000 body rate"),
         layout=(2, 2),
         title="13 - Homogeneous 3-satellite constellation",

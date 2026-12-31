@@ -66,7 +66,9 @@ def test_example_runs(script: Path) -> None:
     )
     assert not TRACEBACK.search(output), f"{script.name} printed a traceback:\n{output}"
     skipped = [line for line in output.splitlines() if SKIPPED_UPDATE.search(line)]
-    assert not skipped, f"{script.name}: {len(skipped)} skipped estimator updates, first: {skipped[0]}"
+    assert not skipped, (
+        f"{script.name}: {len(skipped)} skipped estimator updates, first: {skipped[0]}"
+    )
 
 
 def test_06_final_pointing_error() -> None:

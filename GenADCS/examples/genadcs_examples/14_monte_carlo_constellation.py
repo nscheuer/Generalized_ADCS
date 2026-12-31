@@ -21,19 +21,18 @@ import argparse
 from pathlib import Path
 
 import matplotlib
-
 import numpy as np
 
 from GenADCS import (
+    DE421,
+    IGRF14,
     ADCSSubsystem,
     AttitudeState,
     CoupledRK4Propagator,
     CoupledSolver,
-    DE421,
     DynamicsConfig,
     Earth,
     Environment,
-    IGRF14,
     Magnetorquer,
     MCConfig,
     OnboardInputs,
@@ -251,8 +250,9 @@ def main(backend: str = "Rust", show: bool = False, save: Path | None = None):
     }
     print(f"{mc.backend}: {len(mc)} runs, failures={len(mc.failures or [])}")
     for sat_id, rates in final_rates.items():
-        print(f"  {sat_id}: final |w| mean={np.mean(rates):.5f} rad/s, "
-              f"max={np.max(rates):.5f} rad/s")
+        print(
+            f"  {sat_id}: final |w| mean={np.mean(rates):.5f} rad/s, max={np.max(rates):.5f} rad/s"
+        )
 
     fig, _ = plot(
         mc,
