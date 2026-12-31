@@ -26,14 +26,14 @@ A few tasks do not sit at the same path in every backend.
 | Task | Python | C++ | Rust |
 |---|---|---|---|
 | Forces, torques, environment inputs per step | `python/propagation/coupled_propagators/_coupled_dynamics.py` | `cpp/propagation/coupled_propagators/_coupled_dynamics.cpp`, set up by `_coupled_dynamics.py` | `rust/propagation/coupled_propagators/_coupled_dynamics.rs`, set up by `_coupled_dynamics.py` and `_coupled_dynamics_py.rs` |
-| Sample sensors | `python/hardware/ADCS_subsystem/sensors/sensor_sampling.py` | `cpp/propagation/coupled_propagators/sensor_sampling.cpp` | `rust/propagation/coupled_propagators/sensor_sampling.rs` and `simulation_sampling.rs` |
+| Sample sensors | `python/hardware/ADCS_subsystem/sensors/sensor_sampling.py` | `cpp/propagation/coupled_propagators/sensor_sampling.cpp` | `rust/propagation/coupled_propagators/sensor_sampling_py.rs` and `simulation_sampling.rs` |
 | Run the estimator on a sensor tick | `python/propagation/coupled_propagators/_estimator_tick.py` | `cpp/propagation/attitude_propagators/simulation_sampling.cpp` | `rust/propagation/coupled_propagators/simulation_sampling.rs` |
 | Modes, masks and the control step | `python/propagation/_control_loop.py` | `cpp/propagation/control_loop.cpp` | `rust/propagation/coupled_propagators/control_loop.rs` |
 | Convert Python objects for the control loop | not needed | `cpp/propagation/uncoupled_py.cpp` | `rust/propagation/coupled_propagators/control_loop_py.rs` |
 | Split (separate orbit and attitude) solver | `python/propagation/uncoupled.py` | `cpp/propagation/uncoupled.cpp` | `rust/propagation/separate_solver.rs` |
 
-The [source map](../start_here.md) follows one coupled run through the same
-files.
+The [simulation loop page](../learning_genadcs/simulation_loop.md) follows
+one run through the tick order and names the Python functions for each step.
 
 ## Bindings
 
@@ -80,9 +80,9 @@ Keep existing codes unchanged. Compare against the generated names
 (`SENSOR_GNSS`, `GOAL_NADIR`, `EST_MEKF`), never against the integer.
 `GenADCS/tests/backends/shared/test_runtime_spec.py` fails when a generated
 file is out of date and when a backend source compares a variable named
-`kind`, `code` or `policy` with an integer literal. The scan does not see
-every form. For example it misses a literal on the left of `in`
-(`7 in code`) and a table that returns the literal for a class name.
+`kind`, `code` or `policy` with an integer literal, including a literal on
+the left of `in` (`7 in code`). The scan does not see every form. For
+example it misses a table that returns the literal for a class name.
 
 ## Tests
 

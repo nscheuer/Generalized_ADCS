@@ -88,7 +88,7 @@ overrides.
     `rust/hardware/ADCS_subsystem/state_machine.rs`. The compiler then lists
     every `match` without a `_` arm. Three functions match on the Python
     class name instead and the compiler cannot check them:
-    `estimate_state_from_py` and `filter_options` in `sensor_sampling.rs`,
+    `estimate_state_from_py` and `filter_options` in `sensor_sampling_py.rs`,
     and `extract_mode_estimator` in `control_loop_py.rs`.
 
 ## Results, tests and docs

@@ -54,9 +54,11 @@ the compiled samplers would not call its overrides.
    directory's `__init__.py`, in `python/__init__.py` and in the
    `_SensorConfig` union in `python/hardware/ADCS_subsystem/adcs_subsystem.py`.
 6. **Sampler.** In `sensors/sensor_sampling.py`, pack the record in
-   `prepare_sensors` and add a branch to `sample_sensors`. Its last `else` is
-   the accelerometer. Check `attitude_references` and the expected-reading
-   helpers if a filter uses the sensor.
+   `prepare_sensors` and add a branch to `sample_sensors`. Every kind has its
+   own branch, and the last `else` raises `unknown sensor kind`.
+   `prepare_sensors` raises `TypeError` for a record type it does not know.
+   Check `attitude_references` and the expected-reading helpers if a filter
+   uses the sensor.
 
 ## C++
 
@@ -75,9 +77,10 @@ the compiled samplers would not call its overrides.
    class before its base. `uncoupled_py.cpp` also has a type-name chain and a
    width chain. `cpp/simulate.py` needs no edit: it calls `build_sensor`.
 9. **Sampler.** Add the branch in
-   `cpp/propagation/coupled_propagators/sensor_sampling.cpp` (its last `else`
-   is the fine Sun or Earth sensor) and the field name in
-   `cpp/propagation/attitude_propagators/simulation_sampling.cpp`.
+   `cpp/propagation/coupled_propagators/sensor_sampling.cpp` and the field
+   name in `cpp/propagation/attitude_propagators/simulation_sampling.cpp`. In
+   both the last `else` holds a `static_assert` that names the sensors
+   allowed to reach it, so a new class without a branch does not compile.
 
 ## Rust
 
@@ -85,11 +88,14 @@ the compiled samplers would not call its overrides.
     export them in `sensors/mod.rs`, add the class in its `register`, add a
     tag to `noise_stream.rs` and export the class in the `__init__.py` files.
 11. **Sampler.** Under `rust/propagation/coupled_propagators/`, read the
-    record in `sensor_spec` (`sensor_sampling.rs`). Both `sensor_sampling.rs`
-    and `simulation_sampling.rs` size per-kind arrays with a literal count
-    (`[usize; 8]`, `[Vec<f64>; 8]`): raise it. Add the branch to the `match`
-    in `store_measurement` (`sensor_sampling.rs`) and to the one in the
-    sampler in `simulation_sampling.rs`. In both the last arm, `_`, is GNSS.
+    record in `sensor_spec` (`sensor_sampling_py.rs`). The per-kind arrays in
+    `sensor_sampling_py.rs` and `simulation_sampling.rs` have
+    `SENSOR_KIND_COUNT` entries. It is the length of the generated
+    `SENSOR_WIDTH` table, so there is no count to edit. Add the arm to the
+    `match` in `store_measurement` and in `sensor_available`
+    (`sensor_sampling_py.rs`), and to the ones in the sampler and in
+    `scaled_bias` in `simulation_sampling.rs`. Every kind has its own arm,
+    and the last arm, `_`, is an error.
 
 ## Estimators, results and plots
 
@@ -134,14 +140,14 @@ stream tags are for direct calls on one sensor.
 | Forgotten step | What happens | Loud or silent |
 |---|---|---|
 | Regenerate after editing the specification | Generated files are stale | Loud: `test_compiled_tables_match_the_specification` |
-| Compare a kind with an integer | Works until codes change | Loud for `kind == 3` and similar (`test_backends_compare_codes_by_name`). Silent for a literal on the left of `in`, and for a name table such as `sensor_code` |
+| Compare a kind with an integer | Works until codes change | Loud for `kind == 3`, `1 in code` and similar (`test_backends_compare_codes_by_name`). Silent for a name table such as `sensor_code` |
 | `SPECS` entry | Setup rejects the class | Loud: `NotImplementedError` |
 | `build_sensor` branch | A Python sensor passed to C++ is built with the star tracker arguments | Loud only if a field is missing or the constructor rejects them |
-| Python `sample_sensors` branch | The sensor is sampled as an accelerometer | Silent |
-| C++ `sensor_sampling.cpp` branch | The sensor is sampled as a fine direction sensor, or fails to compile | Silent if it compiles |
+| Python `prepare_sensors` packing for a new record type | Setup stops | Loud: `TypeError` (`unknown sensor record`) |
+| Python `sample_sensors` branch | The run stops at the first sample | Loud: `ValueError` (`unknown sensor kind`) |
+| C++ `sensor_sampling.cpp` branch or `simulation_sampling.cpp` field name | The extension does not build | Loud: `static_assert` (`unknown sensor kind`) |
 | C++ `isinstance` chain | The run stops during setup | Loud: `TypeError` |
-| Rust literal array size | Index out of bounds during setup | Loud: panic |
-| Rust `match` arm | The sensor is sampled as GNSS | Silent |
+| Rust `match` arm | The run stops at the first sample | Loud: `unknown sensor kind`, as an error from the sampler in `simulation_sampling.rs` and as a panic (`unreachable!`) from the other arms |
 | Filter update | The filter skips the reading | Silent: each filter passes over kinds it does not handle |
 | `_BIAS_WIDTHS` | `estimate_bias=True` adds no bias state | Silent |
 | `_NOISE_SIZES` | The covariance is checked as 3x3 | Loud only for another size |

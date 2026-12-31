@@ -106,8 +106,7 @@ cannot run a Python override. See the
 | A gap or repeat in the codes | The generator stops | Loud: `ValueError` |
 | Export in `__all__` | Setup rejects the class | Loud: `NotImplementedError` (`Unsupported OBC trigger`) |
 | Compile branch | Setup stops | Loud: `unsupported condition trigger` on all three |
-| Python or C++ evaluate branch | Nothing is pushed for the opcode. The rest of the expression reads the wrong operands | Silent |
-| Rust evaluate arm | The condition is always unknown | Silent |
+| Evaluate branch | The run stops when the condition is evaluated. A condition that has a branch still gives unknown when its input is missing | Loud: `unknown OBC condition opcode`, as a `ValueError` in Python and C++ and as a panic (`unreachable!`) in Rust |
 | Missing-input branch | An unknown result is attributed to the wrong input, or to none | Silent |
 | Name-keyed converter (C++ `uncoupled_py.cpp`, Rust `control_loop_py.rs`) | Setup stops when a simulation uses the trigger | Loud: `unsupported Trigger` / `unsupported trigger type` |
 | `unavailable_signal` and the C++ input `switch` | The error for a missing input says `condition input` instead of naming it | Silent |

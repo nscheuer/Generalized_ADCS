@@ -55,7 +55,7 @@ kernels would not call its `evaluate`.
    `cpp/CMakeLists.txt` that lists `lunisolar.cpp`. The user-facing class is
    a Python class in `<name>.py` that calls the bound function.
 5. **Runtime.** Add the flag to `Runtime` in `_coupled_dynamics.hpp`, read it
-   in `runtime_python.hpp`, and add the term in `_coupled_dynamics.cpp`. In
+   in `runtime_python_py.hpp`, and add the term in `_coupled_dynamics.cpp`. In
    the setup adapter `cpp/propagation/coupled_propagators/_coupled_dynamics.py`,
    add the name to `_SUPPORTED_FORCE_NAMES` or `_SUPPORTED_TORQUE_NAMES`, to
    the single-instance tuple, and set the flag.
@@ -82,7 +82,7 @@ kernels would not call its `evaluate`.
 9. **Accelerometer.** The samplers subtract gravity from the acceleration to
    get specific force. A new gravitational force must be subtracted as the
    lunisolar term is, in `sensor_sampling.py`, `sensor_sampling.cpp`, and the
-   Rust `sensor_sampling.rs` and `simulation_sampling.rs`.
+   Rust `sensor_sampling_py.rs` and `simulation_sampling.rs`.
 10. **Results.** Add the per-term field to `ResultsFormat` and
     `field_specs.py`, to `ENVIRONMENT_FORCE_FIELDS` or
     `ENVIRONMENT_TORQUE_FIELDS` in `shared/simulationresult/record.py`, and

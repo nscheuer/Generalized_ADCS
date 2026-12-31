@@ -82,7 +82,7 @@ such as a controller's internal signal.
    Write the value under that mask in `control_loop.rs`. The fixed control
    columns share one scratch row with a literal length. Return the array in
    `attach_control_logs_to_pydict` in `control_loop_py.rs`. The estimator
-   columns are sliced by `estimate_columns` in `sensor_sampling.rs`.
+   columns are sliced by `estimate_columns` in `sensor_sampling_py.rs`.
 
 ## Plots, viewer and saved files
 
