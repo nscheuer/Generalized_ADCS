@@ -116,6 +116,12 @@ from .simulate import (
 from .solver import CoupledSolver, Solver
 from .state import State
 
+# Tests patch ``sample_sensors`` on this module to prove fleet validation runs
+# before any member starts. ``_initial_tick`` therefore calls the module
+# global (the Python dispatcher); later ticks run inside the Numba chunk and
+# call ``sample_sensors_py`` directly.
+sample_sensors = sample_sensors_py
+
 __all__ = ["simulate_constellation"]
 
 
@@ -529,7 +535,7 @@ def _initial_tick(
 ) -> None:
     """Sample, estimate and control at t = 0, as the single-satellite propagators do."""
     last_ff_t, last_ff_q, last_ff_w, last_ref_t = feedforward
-    sample_sensors_py(y, epoch_jd, rt, s_cfg, clean[0], reading[0], sat_seed, 0, s_err)
+    sample_sensors(y, epoch_jd, rt, s_cfg, clean[0], reading[0], sat_seed, 0, s_err)
     sample_wheel_speeds(orbit_rt.wheels, y, sat_seed, 0, 0.0)
     orbit = orbit_tick_py(orbit_rt, y, epoch_jd, 0.0, reading[0], s_cfg, estimates[0])
     est_kind = estimator_tick_py(

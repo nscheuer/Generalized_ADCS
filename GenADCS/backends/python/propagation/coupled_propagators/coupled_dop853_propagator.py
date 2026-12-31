@@ -1280,13 +1280,18 @@ def _integrate_adaptive_dynamics(
                     break
             accepted += 1
             h = _next_step_size(h, step, error, max_step, min_step, cut_short, boundary_limited)
+            # Refresh ``f`` for the draw just switched in, even when a sample
+            # tick lands on the same boundary: the caller refreshes it again
+            # only if a control tick changes the held commands. Without this
+            # the next trial starts from the previous draw's derivative and
+            # the step shrinks below ``min_step``.
+            if hit_hold and t < tf:
+                f = _derivative(y, initial_jd + t / SECONDS_PER_DAY, stages)
             if hit_sample:
                 hit_tick = True
                 tick_sample_idx = sample_idx
                 sample_idx += 1
                 break
-            if hit_hold and t < tf:
-                f = _derivative(y, initial_jd + t / SECONDS_PER_DAY, stages)
         else:
             h = _next_step_size(h, step, error, max_step, min_step, cut_short, boundary_limited)
     return (
@@ -1427,6 +1432,12 @@ def _integrate_adaptive_py(
             )
             t = new_t
             n_new = times.size - 1
+            # The dynamics span stops at the tick, but its last output row is
+            # the tick only when a row lands on ``t``. A tick between output
+            # rows leaves every returned row held from before the tick.
+            last_is_tick = (
+                hit_tick and n_new > 0 and abs(float(times[-1]) - t) <= GRID_RTOL * abs(t)
+            )
             sm_c: np.ndarray | None = None
             cl_c: np.ndarray | None = None
             cw_c: np.ndarray | None = None
@@ -1438,8 +1449,9 @@ def _integrate_adaptive_py(
                     sm_c, cl_c, cw_c, cd_c = allocate_control_logs(
                         n_new, p.wheel_commands.size, p.dipole_commands.size, has_sm, ctrl_log_flags
                     )
-                    # Record interior rows (before the endpoint tick) with the held values.
-                    n_pre = n_new - 1 if hit_tick else n_new
+                    # Record rows before the tick with the held values; only a
+                    # row landing on the tick itself gets the new commands.
+                    n_pre = n_new - 1 if last_is_tick else n_new
                     for k in range(n_pre):
                         st_k = states[k + 1]
                         t_k = float(times[k + 1])
@@ -1620,7 +1632,7 @@ def _integrate_adaptive_py(
                 if t < tf and (on_obc or on_adcs_sm or (on_ctrl and ctrl_rt.enabled)):
                     f = _derivative(y, jd_now, stages)
                 if (
-                    n_new > 0
+                    last_is_tick
                     and need_ctrl_log
                     and sm_c is not None
                     and cl_c is not None
