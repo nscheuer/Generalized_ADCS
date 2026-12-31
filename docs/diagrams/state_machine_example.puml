@@ -1,0 +1,59 @@
+@startuml
+' State-transition diagram for the checkout, detumble, Sun pointing, and downlink example.
+' Source: GenADCS/examples/learning_genadcs/state_machines.py
+
+[*] --> checkout
+
+state "checkout" as checkout
+checkout : adcs: "detumble" (BDot)
+checkout : actuators: {"*": False}
+
+state "detumble" as detumble
+detumble : adcs: "detumble" (BDot)
+detumble : rw: off, mtq: on
+
+state "nominal" as nominal {
+  [*] --> sun_point
+  state "sun_point" as sun_point
+  sun_point : adcs: "sun_point"
+  sun_point : goal: SunGoal
+  sun_point : actuators: {"*": True}
+
+  state "downlink" as downlink
+  downlink : adcs: "downlink"
+  downlink : goal: Svalbard (78.2°N, 15.4°E)
+}
+
+state "safe_mode" as safe_mode
+safe_mode : adcs: "safe" (BDot)
+safe_mode : rw: off, mtq: on
+
+checkout --> detumble : <b>Timer</b>\nAfter(300 s)
+
+detumble --> nominal : <b>TC</b>\nENTER_NOMINAL\n(t = 2,400 s)
+detumble --> nominal : <b>Condition</b>\nRateBelow(0.015)\n& ~InEclipse()
+
+sun_point --> downlink : <b>Condition</b>\nin_view &\n~InEclipse()
+downlink --> sun_point : <b>Condition</b>\n~in_view |\nInEclipse()
+
+nominal --> detumble : <b>Condition</b> (nominal.*)\nWheelAbove(0.5)
+
+checkout -[dashed]-> safe_mode : <b>TC</b> / <b>FDIR</b> (*)
+detumble -[dashed]-> safe_mode : <b>TC</b> / <b>FDIR</b> (*)
+nominal -[dashed]-> safe_mode : <b>TC</b> / <b>FDIR</b> (*)
+
+note right of safe_mode
+  <b>Wildcard (*) transitions</b>
+  (apply from every mode, incl. safe_mode)
+  • <b>TC</b>: Telecommand("ENTER_SAFE")
+  • <b>FDIR</b>: AngularRateMonitor(max_rate=0.5)
+end note
+
+legend bottom
+  <b>Trigger types:</b>
+  • <b>Timer</b> — elapsed time in the source mode (After, Completion)
+  • <b>TC</b> — telecommand received from the OBC timeline
+  • <b>Condition</b> — orbital, attitude, or hardware predicate (in_view = InFOV(78.2, 15.4, 60°))
+  • <b>FDIR</b> — fault monitor trip overrides normal transitions on that OBC tick
+endlegend
+@enduml

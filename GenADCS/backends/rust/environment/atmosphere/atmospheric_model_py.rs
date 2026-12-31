@@ -3,7 +3,7 @@
 #[pyfunction]
 fn atmospheric_density(
     _py: Python<'_>,
-    position_inertial_m: &PyAny,
+    position_inertial_m: &Bound<'_, PyAny>,
     epoch_jd: f64,
 ) -> PyResult<f64> {
     let _ = (position_inertial_m, epoch_jd);
@@ -20,10 +20,10 @@ fn atmospheric_density(
 #[pyo3(signature = (position_inertial_m, epoch_jd, angular_velocity_inertial_rad_s=None))]
 fn co_rotating_atmosphere_velocity(
     py: Python<'_>,
-    position_inertial_m: &PyAny,
+    position_inertial_m: &Bound<'_, PyAny>,
     epoch_jd: f64,
     angular_velocity_inertial_rad_s: Option<[f64; 3]>,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let values: Vec<f64> = py
         .import("numpy")?
         .call_method1("asarray", (position_inertial_m,))?
@@ -50,7 +50,11 @@ impl AtmosphericModel {
     /// Raise an error: the base model has no density. Use a concrete model such as NRLMSISE00 or
     /// SMADAtmosphere.
     #[staticmethod]
-    fn density(py: Python<'_>, position_inertial_m: &PyAny, epoch_jd: f64) -> PyResult<f64> {
+    fn density(
+        py: Python<'_>,
+        position_inertial_m: &Bound<'_, PyAny>,
+        epoch_jd: f64,
+    ) -> PyResult<f64> {
         atmospheric_density(py, position_inertial_m, epoch_jd)
     }
 
@@ -62,10 +66,10 @@ impl AtmosphericModel {
     #[pyo3(signature = (position_inertial_m, epoch_jd, angular_velocity_inertial_rad_s=None))]
     fn velocity(
         py: Python<'_>,
-        position_inertial_m: &PyAny,
+        position_inertial_m: &Bound<'_, PyAny>,
         epoch_jd: f64,
         angular_velocity_inertial_rad_s: Option<[f64; 3]>,
-    ) -> PyResult<PyObject> {
+    ) -> PyResult<Py<PyAny>> {
         co_rotating_atmosphere_velocity(
             py,
             position_inertial_m,

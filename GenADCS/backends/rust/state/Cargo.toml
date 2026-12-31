@@ -9,12 +9,12 @@ crate-type = ["cdylib", "rlib"]
 path = "lib.rs"
 
 [dependencies]
-pyo3 = { version = "0.20" }
+pyo3 = { version = "0.30" }
 math_native = { package = "genadcs-rust-math", path = "../helpers/math" }
 frames_native = { package = "genadcs-rust-frames", path = "../helpers/math/frames" }
 
 [dev-dependencies]
-pyo3 = { version = "0.20", features = ["auto-initialize"] }
+pyo3 = { version = "0.30", features = ["auto-initialize"] }
 ephemeris_native = { package = "genadcs-rust-ephemeris", path = "../environment/ephemeris", default-features = false }
 
 [features]

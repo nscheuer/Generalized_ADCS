@@ -5,12 +5,12 @@
 #[pyclass(name = "Magnetorquer")]
 pub struct Magnetorquer {
     #[pyo3(get, set)]
-    position: PyObject,
+    position: Py<PyAny>,
     #[pyo3(get, set)]
-    orientation: PyObject,
+    orientation: Py<PyAny>,
     max_dipole: f64,
     #[pyo3(get, set)]
-    misalignment: PyObject,
+    misalignment: Py<PyAny>,
     noise: f64,
     bias: f64,
     #[pyo3(get, set)]
@@ -25,10 +25,10 @@ impl Magnetorquer {
     #[pyo3(signature = (position, orientation, max_dipole, misalignment=None, noise=0.0, bias=0.0, enabled=true, name=None))]
     fn new(
         py: Python<'_>,
-        position: PyObject,
-        orientation: PyObject,
+        position: Py<PyAny>,
+        orientation: Py<PyAny>,
         max_dipole: f64,
-        misalignment: Option<PyObject>,
+        misalignment: Option<Py<PyAny>>,
         noise: f64,
         bias: f64,
         enabled: bool,
@@ -49,7 +49,10 @@ impl Magnetorquer {
             position,
             orientation,
             max_dipole,
-            misalignment: misalignment.unwrap_or_else(|| (0.0, 0.0, 0.0).into_py(py)),
+            misalignment: match misalignment {
+                Some(m) => m,
+                None => (0.0, 0.0, 0.0).into_py_any(py)?,
+            },
             noise,
             bias,
             enabled,
@@ -102,7 +105,7 @@ impl Magnetorquer {
 /// zero or non-finite vector.
 #[pyfunction]
 #[pyo3(name = "magnetorquer_axis")]
-fn magnetorquer_axis_py(py: Python<'_>, orientation: PyObject) -> PyResult<[f64; 3]> {
+fn magnetorquer_axis_py(py: Python<'_>, orientation: Py<PyAny>) -> PyResult<[f64; 3]> {
     let message = "magnetorquer orientation must be a nonzero finite vector";
     let values: Vec<f64> = py
         .import("numpy")?

@@ -6,7 +6,7 @@ Choose one Python environment
 
 The root ``pyproject.toml`` defines what users install. Standard Python
 test jobs install the project and its test dependencies with pip. For local
-work use a clean CPython 3.12 environment so the native build and the
+work use a clean CPython 3.15 environment so the native build and the
 documentation tools can run together.
 
 * To use the same pip inputs as the coverage and Sphinx jobs, install the
@@ -26,7 +26,7 @@ documentation tools can run together.
 
   .. code-block:: bash
 
-     uv sync --locked --python 3.12 --extra dev --extra docs --extra test-oracles
+     uv sync --locked --python 3.15 --extra dev --extra docs --extra test-oracles
 
 Both workflows still need the native toolchains for a source build. See
 :doc:`../local_build` for the build commands. After editing Python package

@@ -1,7 +1,7 @@
 # Install on Linux
 
 These steps follow the [Local Build guide](source/local_build.rst): install the
-Python package, then build the C++ and Rust backends. Python 3.10 or newer is
+Python package, then build the C++ and Rust backends. Python 3.15 is
 required. The first native build can take several minutes.
 
 ## Prerequisites
@@ -46,7 +46,7 @@ The editable install above installs the Python backend. Run the quickstart to
 check it:
 
 ```bash
-python GenADCS/examples/quickstart.py
+python GenADCS/examples/other/quickstart.py
 ```
 
 ## Build and view the documentation

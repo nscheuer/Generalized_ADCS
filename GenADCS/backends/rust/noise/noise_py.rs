@@ -2,18 +2,19 @@ use super::noise::Noise as NativeNoise;
 use pyo3::{
     exceptions::{PyNotImplementedError, PyValueError},
     prelude::*,
+    IntoPyObjectExt,
 };
 
-fn values(py: Python<'_>, x: &PyAny) -> PyResult<Vec<f64>> {
+fn values(py: Python<'_>, x: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
     py.import("numpy")?
         .call_method1("asarray", (x, "float64"))?
         .call_method0("ravel")?
         .extract()
 }
-fn result(py: Python<'_>, x: Vec<f64>) -> PyResult<PyObject> {
+fn result(py: Python<'_>, x: Vec<f64>) -> PyResult<Py<PyAny>> {
     Ok(py.import("numpy")?.call_method1("asarray", (x,))?.into())
 }
-fn covariance_values(py: Python<'_>, x: &PyAny) -> PyResult<Vec<Vec<f64>>> {
+fn covariance_values(py: Python<'_>, x: &Bound<'_, PyAny>) -> PyResult<Vec<Vec<f64>>> {
     py.import("numpy")?
         .call_method1("asarray", (x, "float64"))?
         .call_method0("tolist")?
@@ -42,11 +43,11 @@ pub(crate) fn no_standalone_sampling(name: &str) -> PyErr {
 
 /// Read a seed in `[0, 2**64)`, rejecting booleans, floats and `None` as
 /// Python and C++ do.
-pub(crate) fn parse_seed(value: &PyAny) -> PyResult<u64> {
+pub(crate) fn parse_seed(value: &Bound<'_, PyAny>) -> PyResult<u64> {
     const MESSAGE: &str = "seed must be an integer in [0, 2**64)";
     if value.is_instance_of::<pyo3::types::PyBool>()
         || !(value.is_instance_of::<pyo3::types::PyInt>()
-            || value.is_instance(value.py().import("numpy")?.getattr("integer")?)?)
+            || value.is_instance(&value.py().import("numpy")?.getattr("integer")?)?)
     {
         return Err(PyValueError::new_err(MESSAGE));
     }
@@ -60,9 +61,9 @@ impl Noise {
     #[pyo3(signature=(covariance=None, mean=None, bounds=None))]
     fn new(
         py: Python<'_>,
-        covariance: Option<&PyAny>,
-        mean: Option<&PyAny>,
-        bounds: Option<&PyAny>,
+        covariance: Option<&Bound<'_, PyAny>>,
+        mean: Option<&Bound<'_, PyAny>>,
+        bounds: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let c = covariance.map(|x| covariance_values(py, x)).transpose()?;
         let m = mean.map(|x| values(py, x)).transpose()?;
@@ -74,8 +75,8 @@ impl Noise {
                     ));
                 }
                 Some((
-                    values(py, pair.get_item(0)?)?,
-                    values(py, pair.get_item(1)?)?,
+                    values(py, &pair.get_item(0)?)?,
+                    values(py, &pair.get_item(1)?)?,
                 ))
             }
             None => None,
@@ -92,26 +93,28 @@ impl Noise {
         self.inner.seed
     }
     #[setter]
-    fn set_seed(&mut self, seed: &PyAny) -> PyResult<()> {
+    fn set_seed(&mut self, seed: &Bound<'_, PyAny>) -> PyResult<()> {
         self.inner.set_seed(parse_seed(seed)?);
         Ok(())
     }
     #[getter]
-    fn mean(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn mean(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         match &self.inner.mean {
             Some(m) => result(py, m.clone()),
             None => Ok(py.None()),
         }
     }
     #[getter]
-    fn bounds(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn bounds(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         match &self.inner.bounds {
-            Some((lo, hi)) => Ok((result(py, lo.clone())?, result(py, hi.clone())?).into_py(py)),
+            Some((lo, hi)) => {
+                Ok((result(py, lo.clone())?, result(py, hi.clone())?).into_py_any(py)?)
+            }
             None => Ok(py.None()),
         }
     }
     #[getter]
-    fn covariance(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn covariance(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         match &self.inner.covariance {
             Some(c) => Ok(py
                 .import("numpy")?
@@ -121,7 +124,7 @@ impl Noise {
         }
     }
     #[getter]
-    fn cholesky_factor(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn cholesky_factor(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         match &self.inner.cholesky_factor {
             Some(c) => Ok(py
                 .import("numpy")?
@@ -137,10 +140,10 @@ impl Noise {
     fn apply(
         &mut self,
         py: Python<'_>,
-        value: &PyAny,
+        value: &Bound<'_, PyAny>,
         dt: f64,
-        rng: Option<&PyAny>,
-    ) -> PyResult<PyObject> {
+        rng: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
         let v = values(py, value)?;
         self.inner.check_value(&v).map_err(|error| {
             if self.inner.cholesky_factor.is_none() {

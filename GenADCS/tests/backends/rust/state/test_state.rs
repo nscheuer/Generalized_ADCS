@@ -1,8 +1,9 @@
 use super::*;
+use pyo3::IntoPyObjectExt;
 
 #[test]
 fn record_roundtrip_and_wheel_count() {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         let attitude = Py::new(
             py,
             crate::AttitudeState {
@@ -11,11 +12,11 @@ fn record_roundtrip_and_wheel_count() {
             },
         )
         .unwrap();
-        let p = vec![7e6, 0.0, 0.0].into_py(py);
-        let v = vec![0.0, 7500.0, 0.0].into_py(py);
+        let p = vec![7e6, 0.0, 0.0].into_py_any(py).unwrap();
+        let v = vec![0.0, 7500.0, 0.0].into_py_any(py).unwrap();
         let orbit = Py::new(
             py,
-            OrbitalState::from_cartesian(py, p.as_ref(py), v.as_ref(py), 2451545.0, None).unwrap(),
+            OrbitalState::from_cartesian(py, p.bind(py), v.bind(py), 2451545.0, None).unwrap(),
         )
         .unwrap();
         let internal = Py::new(
@@ -30,7 +31,7 @@ fn record_roundtrip_and_wheel_count() {
         assert!(state.to_record(py, Some(1)).is_err());
         assert!(state.to_record(py, Some(-1)).is_err());
         let record = state.to_record(py, None).unwrap();
-        let rebuilt = State::from_record(py, record.as_ref(py), 2451545.0, None).unwrap();
+        let rebuilt = State::from_record(py, record.bind(py), 2451545.0, None).unwrap();
         assert_eq!(rebuilt.internal.borrow(py).wheel_momentum, vec![0.1, -0.2]);
         assert_eq!(
             rebuilt.attitude.borrow(py).orientation,
@@ -41,7 +42,7 @@ fn record_roundtrip_and_wheel_count() {
 
 #[test]
 fn keplerian_state_to_record_and_roundtrip() {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         let attitude = Py::new(
             py,
             crate::AttitudeState {
@@ -58,7 +59,7 @@ fn keplerian_state_to_record_and_roundtrip() {
         let orbit = Py::new(py, orbit_val).unwrap();
         let state = State::new(py, attitude, orbit, None).unwrap();
         let record = state.to_record(py, None).unwrap();
-        let rebuilt = State::from_record(py, record.as_ref(py), 2451545.0, None).unwrap();
+        let rebuilt = State::from_record(py, record.bind(py), 2451545.0, None).unwrap();
         let rebuilt_pos: Vec<f64> = rebuilt
             .orbit
             .borrow(py)

@@ -8,7 +8,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.quaternion import
 )
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, eq=False)
 class AttitudeState:
     r"""Spacecraft attitude state consisting of orientation quaternion and angular rates.
 
@@ -21,6 +21,17 @@ class AttitudeState:
 
     orientation: Quaternion | np.ndarray
     rates: np.ndarray
+
+    def __eq__(self, other: object) -> bool:
+        # The generated dataclass __eq__ compares array fields with == and
+        # returns an array, not a bool, on Python 3.13+.
+        if not isinstance(other, AttitudeState):
+            return NotImplemented
+        return np.array_equal(
+            _components(self.orientation), _components(other.orientation)
+        ) and np.array_equal(np.asarray(self.rates), np.asarray(other.rates))
+
+    __hash__ = None  # type: ignore[assignment]
 
     def __setattr__(self, name: str, value: Any) -> None:
         # Check on construction and on assignment, as the C++ and Rust states do.

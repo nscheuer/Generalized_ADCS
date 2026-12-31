@@ -9,16 +9,16 @@ use super::rk4_attitude_propagator::attitude_rk4;
 #[pyo3(signature=(y,jd,dt,runtime))]
 pub(crate) fn rk4_attitude_step(
     py: Python<'_>,
-    y: &PyAny,
+    y: &Bound<'_, PyAny>,
     jd: f64,
     dt: f64,
-    runtime: &PyAny,
-) -> PyResult<PyObject> {
+    runtime: &Bound<'_, PyAny>,
+) -> PyResult<Py<PyAny>> {
     let y = dynamics_py::numbers(py, y)?;
     let runtime = Runtime::from_py(py, runtime)?;
     // A single step holds the draw of step 0, like integrate over one step.
     runtime.body_disturbances.refresh(0);
     let result =
         attitude_rk4(&y, jd, dt, &runtime).map_err(pyo3::exceptions::PyValueError::new_err)?;
-    Ok(result.to_pyarray(py).into_py(py))
+    Ok(result.to_pyarray(py).into_any().unbind())
 }

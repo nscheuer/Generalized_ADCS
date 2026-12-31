@@ -18,7 +18,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-EXAMPLE = "GenADCS.examples.hardware.ADCS_subsystem.actuators.example_thruster_orbit_raise"
+EXAMPLE = "GenADCS.examples.other.hardware.ADCS_subsystem.actuators.example_thruster_orbit_raise"
 MU = 3.986004418e14  # m^3/s^2
 RADIUS = 6_878_137.0  # m
 THRUST, MASS, BURN_S, BURN_END_S = 0.5, 12.0, 300.0, 420.0

@@ -47,8 +47,6 @@ development.
 Start here
 ----------
 
-Trace a run in :doc:`start_here` or look up :doc:`CONVENTIONS`.
-
 .. grid:: 1 2 2 4
    :gutter: 3
 
@@ -92,7 +90,7 @@ in the checkout.
       Rust backend by changing one argument to ``simulate()``.
 
       :doc:`Learning GenADCS <learning_genadcs/index>` ·
-      :download:`Example <../../GenADCS/examples/benchmarks/single_import_backend_switch.py>`
+      :download:`Example <../../GenADCS/examples/other/benchmarks/single_import_backend_switch.py>`
 
    .. grid-item-card:: Model sensors and actuators
 
@@ -104,7 +102,7 @@ in the checkout.
       fine Sun sensors and fine Earth sensors with ``estimate_bias=True``.
 
       :doc:`Hardware API <backends/hardware/index>` ·
-      :download:`Example <../../GenADCS/examples/plotting/sensors/flagship_leo_all_sensors.py>` ·
+      :download:`Example <../../GenADCS/examples/other/plotting/sensors/flagship_leo_all_sensors.py>` ·
       :doc:`Lesson <learning_adcs/attitude_sensors>`
 
    .. grid-item-card:: Simulate the space environment
@@ -116,7 +114,7 @@ in the checkout.
 
       :doc:`Environment API <backends/environment/index>` ·
       :doc:`Dynamics API <backends/dynamics/index>` ·
-      :download:`Example <../../GenADCS/examples/plotting/ephemeris/srp_torque.py>` ·
+      :download:`Example <../../GenADCS/examples/other/plotting/ephemeris/srp_torque.py>` ·
       :doc:`Lesson <learning_adcs/disturbance_torques>`
 
    .. grid-item-card:: Design attitude controllers
@@ -126,7 +124,7 @@ in the checkout.
       L2 or L∞ allocation and Hogan–Schaub momentum desaturation.
 
       :doc:`Controllers API <backends/hardware/controllers/index>` ·
-      :download:`Example <../../GenADCS/examples/hardware/ADCS_subsystem/controllers/example_4rw_linf_desat.py>` ·
+      :download:`Example <../../GenADCS/examples/other/hardware/ADCS_subsystem/controllers/example_4rw_linf_desat.py>` ·
       :doc:`Lesson <learning_adcs/attitude_control>`
 
    .. grid-item-card:: Estimate attitude
@@ -136,7 +134,7 @@ in the checkout.
       dipole, external torque or inertia.
 
       :doc:`Estimator API <backends/hardware/estimator>` ·
-      :download:`Example <../../GenADCS/examples/hardware/ADCS_subsystem/estimator/example_augmented_mekf_sensor_bias.py>` ·
+      :download:`Example <../../GenADCS/examples/other/hardware/ADCS_subsystem/estimator/example_augmented_mekf_sensor_bias.py>` ·
       :doc:`Lesson <learning_adcs/attitude_estimation>`
 
    .. grid-item-card:: Run a mission
@@ -146,7 +144,7 @@ in the checkout.
       pointing.
 
       :doc:`State machine API <backends/hardware/state_machine>` ·
-      :download:`Example <../../GenADCS/examples/hardware/OBC_subsystem/example_obc_state_machine.py>` ·
+      :download:`Example <../../GenADCS/examples/other/hardware/OBC_subsystem/example_obc_state_machine.py>` ·
       :doc:`Lesson <learning_adcs/first_mission>`
 
    .. grid-item-card:: Visualize the results
@@ -157,7 +155,7 @@ in the checkout.
 
       :doc:`Plotting API <backends/shared/plotting>` ·
       :doc:`Viewer API <backends/shared/viewer>` ·
-      :download:`Example <../../GenADCS/examples/hardware/OBC_subsystem/example_obc_godot.py>` ·
+      :download:`Example <../../GenADCS/examples/other/hardware/OBC_subsystem/example_obc_godot.py>` ·
       :doc:`Plotting <learning_genadcs/plotting_results>` ·
       :doc:`Viewer <learning_genadcs/viewer>`
 
@@ -209,9 +207,8 @@ and models.
 
    installation/index
    local_build
-   start_here
-   CONVENTIONS
    learning_genadcs/index
+   genadcs_examples/index
    learning_adcs/index
 
 .. toctree::

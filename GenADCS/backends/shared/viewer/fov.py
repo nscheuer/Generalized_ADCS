@@ -14,7 +14,7 @@ from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions impor
 __all__ = ["SensorFOV", "sensor_fov"]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class SensorFOV:
     """Field of view of a directional sensor in body coordinates."""
 
@@ -24,6 +24,21 @@ class SensorFOV:
     assumed: bool = False
     bidirectional: bool = False
     exclusion: bool = False
+
+    def __eq__(self, other: object) -> bool:
+        # See AttitudeState: array fields need np.array_equal for a bool result.
+        if not isinstance(other, SensorFOV):
+            return NotImplemented
+        return (
+            np.array_equal(np.asarray(self.boresight_body), np.asarray(other.boresight_body))
+            and self.fov_half_rad == other.fov_half_rad
+            and self.fov_half_y_rad == other.fov_half_y_rad
+            and self.assumed == other.assumed
+            and self.bidirectional == other.bidirectional
+            and self.exclusion == other.exclusion
+        )
+
+    __hash__ = None  # type: ignore[assignment]
 
 
 def _sensor_to_body_dcm(sensor: Any) -> np.ndarray:

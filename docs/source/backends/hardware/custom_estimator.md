@@ -48,7 +48,7 @@ the z angle and rate under independent, unbiased gyro noise. It cannot infer
 an unknown initial orientation or separate constant spin from gyro bias.
 
 ```console
-$ python GenADCS/examples/hardware/ADCS_subsystem/estimator/example_custom_estimator.py
+$ python GenADCS/examples/other/hardware/ADCS_subsystem/estimator/example_custom_estimator.py
 Python updates = 81 from 0.0 to 8.0 s
 Estimated z rate = 0.09970 rad/s
 Simulated z rate = 0.10000 rad/s
@@ -170,7 +170,7 @@ rate and covariance histories for exact equality.
 To repeat the comparison from the repository root in a POSIX shell, run
 
 ```sh
-script=GenADCS/examples/hardware/ADCS_subsystem/estimator/benchmark_custom_estimator.py
+script=GenADCS/examples/other/hardware/ADCS_subsystem/estimator/benchmark_custom_estimator.py
 python "$script"
 NUMBA_DISABLE_JIT=1 python "$script" --n 2 --pairs 3
 ```

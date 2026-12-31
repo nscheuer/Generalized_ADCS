@@ -35,7 +35,7 @@ commands between ticks. The complete example records the tick times in a
 Python list. Run it from the repository root.
 
 ```console
-$ python GenADCS/examples/hardware/ADCS_subsystem/controllers/example_custom_controller.py
+$ python GenADCS/examples/other/hardware/ADCS_subsystem/controllers/example_custom_controller.py
 Python calls = 81 from 0.0 to 8.0 s
 Initial wheel command = -0.0050 N m
 Body z rate = 0.1000 -> 0.0016 rad/s
@@ -227,7 +227,7 @@ First-call compilation is excluded. To measure on your machine, run these
 commands from the repository root in a POSIX shell.
 
 ```sh
-script=GenADCS/examples/hardware/ADCS_subsystem/controllers/benchmark_custom_controller.py
+script=GenADCS/examples/other/hardware/ADCS_subsystem/controllers/benchmark_custom_controller.py
 python "$script"
 python "$script" --estimate
 NUMBA_DISABLE_JIT=1 python "$script" --n 2 --pairs 3

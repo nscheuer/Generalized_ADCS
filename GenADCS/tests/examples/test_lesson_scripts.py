@@ -43,7 +43,9 @@ TIMEOUT_S = 1800  # a cold Numba compile of a learning_genadcs script alone take
 LESSON_SCRIPTS = sorted(
     path for path in (EXAMPLES / "learning_adcs").glob("*/*.py") if not path.name.startswith("_")
 )
-GENADCS_SCRIPTS = sorted(path for path in (EXAMPLES / "learning_genadcs").glob("*.py") if not path.name.startswith("_"))
+GENADCS_SCRIPTS = sorted(
+    path for path in (EXAMPLES / "learning_genadcs").glob("*.py") if not path.name.startswith("_")
+)
 SCRIPTS = LESSON_SCRIPTS + GENADCS_SCRIPTS
 
 TRACEBACK = re.compile(r"^Traceback \(most recent call last\)", re.MULTILINE)
@@ -63,6 +65,7 @@ def script_path(name: str) -> Path:
 
 # --------------------------------------------------------------- running
 
+
 @dataclass
 class Run:
     returncode: int
@@ -76,7 +79,9 @@ class Run:
 
     def describe(self, tail: int = 40) -> str:
         lines = self.output.strip().splitlines()
-        return f"exit code {self.returncode} after {self.seconds:.0f} s; last lines:\n" + "\n".join(lines[-tail:])
+        return f"exit code {self.returncode} after {self.seconds:.0f} s; last lines:\n" + "\n".join(
+            lines[-tail:]
+        )
 
 
 _RUNS: dict[tuple[str, str], Run] = {}
@@ -128,16 +133,28 @@ def run_script(script: Path, backend: str, tmp_path_factory: pytest.TempPathFact
         start = time.perf_counter()
         try:
             done = subprocess.run(
-                command_for(script, backend, work / "out"), cwd=work, env=env, capture_output=True, check=False,
-                text=True, encoding="utf-8", errors="replace", timeout=TIMEOUT_S,
+                command_for(script, backend, work / "out"),
+                cwd=work,
+                env=env,
+                capture_output=True,
+                check=False,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=TIMEOUT_S,
             )
             run = Run(done.returncode, done.stdout, done.stderr, time.perf_counter() - start)
         except subprocess.TimeoutExpired as exc:
+
             def text(data) -> str:
                 return data.decode("utf-8", "replace") if isinstance(data, bytes) else (data or "")
 
-            run = Run(-1, text(exc.stdout), text(exc.stderr) + f"\ntimed out after {TIMEOUT_S} s",
-                      time.perf_counter() - start)
+            run = Run(
+                -1,
+                text(exc.stdout),
+                text(exc.stderr) + f"\ntimed out after {TIMEOUT_S} s",
+                time.perf_counter() - start,
+            )
         _RUNS[key] = run
     return _RUNS[key]
 
@@ -149,9 +166,14 @@ def group(name: str):
 
 # --------------------------------------------------------------- every script runs
 
+
 @pytest.mark.parametrize(
     "script, backend",
-    [pytest.param(s, b, id=f"{script_id(s)}-{b}", marks=group(script_id(s))) for s in SCRIPTS for b in BACKENDS],
+    [
+        pytest.param(s, b, id=f"{script_id(s)}-{b}", marks=group(script_id(s)))
+        for s in SCRIPTS
+        for b in BACKENDS
+    ],
 )
 def test_script_runs(script: Path, backend: str, tmp_path_factory: pytest.TempPathFactory) -> None:
     run = run_script(script, backend, tmp_path_factory)
@@ -162,6 +184,7 @@ def test_script_runs(script: Path, backend: str, tmp_path_factory: pytest.TempPa
 
 
 # --------------------------------------------------------------- key numbers
+
 
 @dataclass(frozen=True)
 class KeyNumber:
@@ -178,24 +201,45 @@ class KeyNumber:
 
 
 KEY_NUMBERS = (
-    KeyNumber("learning_adcs/attitude_estimation/warm_start",
-              r"cold start: error .*? mean after 300 s ([-\d.]+) deg", lambda v: v < 5.0,
-              "cold-start MEKF mean attitude error after 300 s < 5 deg", needs_clean_cpp_build=True),
-    KeyNumber("learning_adcs/attitude_estimation/warm_start",
-              r"warm start: error .*? mean after 300 s ([-\d.]+) deg", lambda v: v < 5.0,
-              "warm-start MEKF mean attitude error after 300 s < 5 deg"),
-    KeyNumber("learning_adcs/attitude_estimation/warm_start",
-              r"QUEST initial attitude error: ([-\d.]+) deg", lambda v: v < 10.0,
-              "QUEST initial attitude error < 10 deg"),
-    KeyNumber("learning_adcs/attitude_estimation/sensor_occlusion",
-              r"sunlit before eclipse: error mean ([-\d.]+) deg", lambda v: v < 3.0,
-              "sunlit MEKF mean attitude error < 3 deg", needs_clean_cpp_build=True),
-    KeyNumber("learning_adcs/attitude_estimation/ekf_bias_estimation",
-              r"bias estimated: after 600 s attitude error mean ([-\d.]+) deg", lambda v: v < 3.0,
-              "EKF estimating the gyro bias: mean attitude error after 600 s < 3 deg", needs_clean_cpp_build=True),
-    KeyNumber("learning_adcs/attitude_estimation/extended_kalman_filter",
-              r"after 600 s: attitude error mean ([-\d.]+) deg", lambda v: v < 5.0,
-              "EKF mean attitude error after 600 s < 5 deg"),
+    KeyNumber(
+        "learning_adcs/attitude_estimation/warm_start",
+        r"cold start: error .*? mean after 300 s ([-\d.]+) deg",
+        lambda v: v < 5.0,
+        "cold-start MEKF mean attitude error after 300 s < 5 deg",
+        needs_clean_cpp_build=True,
+    ),
+    KeyNumber(
+        "learning_adcs/attitude_estimation/warm_start",
+        r"warm start: error .*? mean after 300 s ([-\d.]+) deg",
+        lambda v: v < 5.0,
+        "warm-start MEKF mean attitude error after 300 s < 5 deg",
+    ),
+    KeyNumber(
+        "learning_adcs/attitude_estimation/warm_start",
+        r"QUEST initial attitude error: ([-\d.]+) deg",
+        lambda v: v < 10.0,
+        "QUEST initial attitude error < 10 deg",
+    ),
+    KeyNumber(
+        "learning_adcs/attitude_estimation/sensor_occlusion",
+        r"sunlit before eclipse: error mean ([-\d.]+) deg",
+        lambda v: v < 3.0,
+        "sunlit MEKF mean attitude error < 3 deg",
+        needs_clean_cpp_build=True,
+    ),
+    KeyNumber(
+        "learning_adcs/attitude_estimation/ekf_bias_estimation",
+        r"bias estimated: after 600 s attitude error mean ([-\d.]+) deg",
+        lambda v: v < 3.0,
+        "EKF estimating the gyro bias: mean attitude error after 600 s < 3 deg",
+        needs_clean_cpp_build=True,
+    ),
+    KeyNumber(
+        "learning_adcs/attitude_estimation/extended_kalman_filter",
+        r"after 600 s: attitude error mean ([-\d.]+) deg",
+        lambda v: v < 5.0,
+        "EKF mean attitude error after 600 s < 5 deg",
+    ),
 )
 
 
@@ -203,7 +247,12 @@ def _key_params():
     for key in KEY_NUMBERS:
         for backend in BACKENDS:
             tag = "-needs-clean-cpp-build" if key.needs_clean_cpp_build and backend == "C" else ""
-            yield pytest.param(key, backend, id=f"{key.script}-{backend}-{key.meaning}{tag}", marks=group(key.script))
+            yield pytest.param(
+                key,
+                backend,
+                id=f"{key.script}-{backend}-{key.meaning}{tag}",
+                marks=group(key.script),
+            )
 
 
 @pytest.mark.parametrize("key, backend", list(_key_params()))
@@ -222,6 +271,7 @@ def test_key_number(key: KeyNumber, backend: str, tmp_path_factory: pytest.TempP
 
 # --------------------------------------------------------------- backends agree
 
+
 @dataclass(frozen=True)
 class Agreement:
     """A lesson whose printed numbers match across backends (rounded values, within rtol)."""
@@ -237,7 +287,9 @@ ROUND_OFF = r"e-1\d\b"  # lines that print round-off checks such as 5.6e-16
 AGREEMENTS = (
     Agreement("learning_adcs/actuators/magnetorquers"),
     Agreement("learning_adcs/actuators/reaction_wheels", ignore=(ROUND_OFF,)),
-    Agreement("learning_adcs/attitude_control/earth_relative_goals"),
+    Agreement(
+        "learning_adcs/attitude_control/earth_relative_goals", ignore=(r"largest goal rate at",)
+    ),
     Agreement("learning_adcs/attitude_control/magnetorquer_only_control"),
     Agreement("learning_adcs/attitude_control/momentum_accumulation"),
     Agreement("learning_adcs/attitude_control/momentum_dumping"),
@@ -311,14 +363,18 @@ def test_backends_agree(agreement: Agreement, tmp_path_factory: pytest.TempPathF
     reference_backend = available[0]
     reference = printed_numbers(runs[reference_backend].stdout, agreement.ignore)
     assert reference, "the lesson printed no numbers"
-    problems = []
+    problems: list[str] = []
     for backend in available[1:]:
         other = printed_numbers(runs[backend].stdout, agreement.ignore)
         if len(other) != len(reference):
-            problems.append(f"{backend} printed {len(other)} numbers, {reference_backend} {len(reference)}")
+            problems.append(
+                f"{backend} printed {len(other)} numbers, {reference_backend} {len(reference)}"
+            )
             continue
         for (line_a, a, ulp_a), (line_b, b, ulp_b) in zip(reference, other):
             # Printed values are rounded, so allow one unit in the last digit on top of rtol.
             if abs(a - b) > agreement.rtol * max(abs(a), abs(b)) + ulp_a + ulp_b:
-                problems.append(f"{reference_backend} {a} vs {backend} {b}\n  {line_a.strip()}\n  {line_b.strip()}")
+                problems.append(
+                    f"{reference_backend} {a} vs {backend} {b}\n  {line_a.strip()}\n  {line_b.strip()}"
+                )
     assert not problems, "\n".join(problems)

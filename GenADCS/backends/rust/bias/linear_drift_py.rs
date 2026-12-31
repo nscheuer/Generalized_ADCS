@@ -16,14 +16,12 @@ pub struct LinearDrift {
 impl LinearDrift {
     #[new]
     #[pyo3(signature = (rate, initial_value=0.0))]
-    fn new(rate: f64, initial_value: f64) -> PyResult<(Self, PyBias)> {
+    fn new(rate: f64, initial_value: f64) -> PyResult<PyClassInitializer<Self>> {
         let inner = NativeLinearDrift::new(rate, initial_value).map_err(PyValueError::new_err)?;
-        Ok((
-            Self { inner },
-            PyBias {
-                inner: inner.to_bias(1),
-            },
-        ))
+        Ok(PyClassInitializer::from(PyBias {
+            inner: inner.to_bias(1),
+        })
+        .add_subclass(Self { inner }))
     }
     #[getter]
     fn rate(&self) -> f64 {

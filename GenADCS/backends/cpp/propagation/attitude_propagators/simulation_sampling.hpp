@@ -256,7 +256,7 @@ private:
   // each update points here, so a copied sampler keeps its own counts.
   std::vector<double> skipped_;
   bool any_skipped() const;
-  void report_first_skip(double time) const;
+  void report_first_skip(double time);
   void count_missing_expected_readings(const Eigen::Vector3d &pos,
                                        const Eigen::Vector3d &sun);
   struct GNSSDevice {

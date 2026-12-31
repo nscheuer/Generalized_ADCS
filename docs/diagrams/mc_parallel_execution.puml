@@ -1,0 +1,162 @@
+@startuml
+' Parallel execution of N Monte Carlo trials across M cores.
+' Source: GenADCS/backends/shared/montecarlo.py (simulate_mc, _exec_mc_worker)
+
+left to right direction
+
+!if ($THEME == "dark")
+  !$BLUE_PKG_BG = "#0b1f2e"
+  !$BLUE_BG = "#102c40"
+  !$BLUE_BORDER = "#38bdf8"
+  !$BLUE_FG = "#bae6fd"
+
+  !$GREEN_PKG_BG = "#0c2415"
+  !$GREEN_BG = "#143822"
+  !$GREEN_BORDER = "#3fb950"
+  !$GREEN_FG = "#aff5b4"
+
+  !$PURPLE_PKG_BG = "#1e1133"
+  !$PURPLE_BG = "#2b1947"
+  !$PURPLE_BORDER = "#a78bfa"
+  !$PURPLE_FG = "#ddd6fe"
+
+  !$INDIGO_PKG_BG = "#101833"
+  !$INDIGO_BG = "#182347"
+  !$INDIGO_BORDER = "#6685ff"
+  !$INDIGO_FG = "#bccbff"
+
+  !$ROSE_BG = "#3f141e"
+  !$ROSE_BORDER = "#fb7185"
+  !$ROSE_FG = "#fecdd3"
+
+  !$AMBER_PKG_BG = "#271907"
+  !$AMBER_BG = "#3a250b"
+  !$AMBER_BORDER = "#f59e0b"
+  !$AMBER_FG = "#fde68a"
+
+  !$TEAL_PKG_BG = "#0b2220"
+  !$TEAL_BG = "#12322f"
+  !$TEAL_BORDER = "#38b2a3"
+  !$TEAL_FG = "#a3e8df"
+!else
+  !$BLUE_PKG_BG = "#f0f9ff"
+  !$BLUE_BG = "#e0f2fe"
+  !$BLUE_BORDER = "#0284c7"
+  !$BLUE_FG = "#0c4a6e"
+
+  !$GREEN_PKG_BG = "#effaf1"
+  !$GREEN_BG = "#d8f3dc"
+  !$GREEN_BORDER = "#2d9a4a"
+  !$GREEN_FG = "#14532d"
+
+  !$PURPLE_PKG_BG = "#faf5ff"
+  !$PURPLE_BG = "#f3e8ff"
+  !$PURPLE_BORDER = "#8b5cf6"
+  !$PURPLE_FG = "#4c1d95"
+
+  !$INDIGO_PKG_BG = "#f4f7ff"
+  !$INDIGO_BG = "#e8eeff"
+  !$INDIGO_BORDER = "#4c6ef5"
+  !$INDIGO_FG = "#233876"
+
+  !$ROSE_BG = "#ffe4e6"
+  !$ROSE_BORDER = "#e11d48"
+  !$ROSE_FG = "#881337"
+
+  !$AMBER_PKG_BG = "#fff9f0"
+  !$AMBER_BG = "#fff1db"
+  !$AMBER_BORDER = "#d97706"
+  !$AMBER_FG = "#78350f"
+
+  !$TEAL_PKG_BG = "#f2faf8"
+  !$TEAL_BG = "#e6f4f1"
+  !$TEAL_BORDER = "#2a9d8f"
+  !$TEAL_FG = "#144d46"
+!endif
+
+hide stereotype
+
+skinparam rectangle {
+  RoundCorner 10
+  BorderThickness 1.4
+  BackgroundColor<<blue>> $BLUE_BG
+  BorderColor<<blue>> $BLUE_BORDER
+  FontColor<<blue>> $BLUE_FG
+  BackgroundColor<<green>> $GREEN_BG
+  BorderColor<<green>> $GREEN_BORDER
+  FontColor<<green>> $GREEN_FG
+  BackgroundColor<<purple>> $PURPLE_BG
+  BorderColor<<purple>> $PURPLE_BORDER
+  FontColor<<purple>> $PURPLE_FG
+  BackgroundColor<<indigo>> $INDIGO_BG
+  BorderColor<<indigo>> $INDIGO_BORDER
+  FontColor<<indigo>> $INDIGO_FG
+  BackgroundColor<<rose>> $ROSE_BG
+  BorderColor<<rose>> $ROSE_BORDER
+  FontColor<<rose>> $ROSE_FG
+  BackgroundColor<<amber>> $AMBER_BG
+  BorderColor<<amber>> $AMBER_BORDER
+  FontColor<<amber>> $AMBER_FG
+  BackgroundColor<<teal>> $TEAL_BG
+  BorderColor<<teal>> $TEAL_BORDER
+  FontColor<<teal>> $TEAL_FG
+}
+
+skinparam package {
+  RoundCorner 10
+  BorderThickness 1.4
+  BackgroundColor<<purple_pkg>> $PURPLE_PKG_BG
+  BorderColor<<purple_pkg>> $PURPLE_BORDER
+  FontColor<<purple_pkg>> $PURPLE_FG
+  BackgroundColor<<indigo_pkg>> $INDIGO_PKG_BG
+  BorderColor<<indigo_pkg>> $INDIGO_BORDER
+  FontColor<<indigo_pkg>> $INDIGO_FG
+  BackgroundColor<<green_pkg>> $GREEN_PKG_BG
+  BorderColor<<green_pkg>> $GREEN_BORDER
+  FontColor<<green_pkg>> $GREEN_FG
+  BackgroundColor<<amber_pkg>> $AMBER_PKG_BG
+  BorderColor<<amber_pkg>> $AMBER_BORDER
+  FontColor<<amber_pkg>> $AMBER_FG
+  BackgroundColor<<teal_pkg>> $TEAL_PKG_BG
+  BorderColor<<teal_pkg>> $TEAL_BORDER
+  FontColor<<teal_pkg>> $TEAL_FG
+}
+
+rectangle "<b>simulate_mc(...)</b>\n<size:11>n_runs = N · max_workers = M</size>\n<size:11>seed = 64-bit integer</size>" as entry <<blue>>
+
+package "1. Main Thread: Upfront Materialization" as step1 <<purple_pkg>> {
+  rectangle "<b>Deterministic Case Builder</b>\n<size:11>Draws all N (satellite, dynamics,</size>\n<size:11>state, solver, noise_seed) tuples</size>\n<size:11>independent of M & finish order</size>" as builder <<purple>>
+}
+
+package "2. Worker Pool Across M Cores  (one_member_thread() = 1)" as step2 <<indigo_pkg>> {
+  package "Python Backend  (bypasses GIL)" as py_pkg <<green_pkg>> {
+    rectangle "<b>Trial 0: Numba Warmup</b>\n<size:11>Compiles @njit kernels once</size>" as warmup <<green>>
+    rectangle "<b>ProcessPoolExecutor (M workers)</b>\n<size:11>Trials 1 .. N-1 run in parallel</size>\n<size:11>processes inheriting JIT cache</size>" as proc_pool <<green>>
+  }
+
+  package "C++ & Rust Backends  (release GIL)" as native_pkg <<amber_pkg>> {
+    rectangle "<b>ThreadPoolExecutor (M threads)</b>\n<size:11>Trials 0 .. N-1 execute in native</size>\n<size:11>threads with zero task pickling</size>" as thread_pool <<amber>>
+  }
+}
+
+package "3. Ordered Collection & Fault Isolation" as step3 <<teal_pkg>> {
+  rectangle "<b>Ordered Successful Runs</b>\n<size:11>runs['run_000' .. 'run_{N-1}']</size>\n<size:11>aligned seeds & parameters</size>" as ok_runs <<teal>>
+  rectangle "<b>Fault-Isolated Failures</b>\n<size:11>index, run, seed, error,</size>\n<size:11>traceback, drawn parameters</size>" as fail_box <<rose>>
+  rectangle "<b>MonteCarloResult</b>\n<size:11>Reproducible ensemble output</size>" as mc_res <<blue>>
+}
+
+entry -[$BLUE_BORDER]-> builder
+builder -[$GREEN_BORDER]-> warmup : <color:$GREEN_FG>Python</color>
+warmup -[$GREEN_BORDER]-> proc_pool : <color:$GREEN_FG>trials 1..N-1</color>
+builder -[$AMBER_BORDER]-> thread_pool : <color:$AMBER_FG>C / Rust</color>
+
+proc_pool -[$TEAL_BORDER]-> ok_runs
+thread_pool -[$TEAL_BORDER]-> ok_runs
+
+builder -[$ROSE_BORDER]-> fail_box : <color:$ROSE_FG>bad draw</color>
+proc_pool -[$ROSE_BORDER]-> fail_box : <color:$ROSE_FG>exception</color>
+thread_pool -[$ROSE_BORDER]-> fail_box : <color:$ROSE_FG>exception</color>
+
+ok_runs -[$BLUE_BORDER]-> mc_res
+fail_box -[$ROSE_BORDER]-> mc_res
+@enduml

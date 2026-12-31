@@ -4,6 +4,8 @@ use crate::simulation_sampling::{SensorSpec, SimulationSampler};
 use crate::{BodyDisturbances, Runtime};
 use adcs_subsystem::estimator::orbit_estimator::orbit_ekf::orbit_ekf;
 use adcs_subsystem::estimator::orbit_estimator::orbit_gnss::orbit_gnss;
+use numpy::PyArrayMethods;
+use pyo3::types::PyDictMethods;
 
 fn runtime() -> Runtime {
     let eye = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -261,12 +263,18 @@ fn completed_sensor_histories_transfer_their_buffers_to_numpy() {
     let reading = s.recorded_reading[6].as_ptr();
     let fix = s.recorded_reading[6][0];
 
-    pyo3::prepare_freethreaded_python();
-    pyo3::Python::with_gil(|py| {
-        let output = crate::sensor_sampling::sampler_to_pydict(py, s).unwrap();
+    pyo3::Python::initialize();
+    pyo3::Python::attach(|py| {
+        let output = crate::sensor_sampling_py::sampler_to_pydict(py, s).unwrap();
         for (name, ptr) in [("gnss_clean", clean), ("gnss_reading", reading)] {
-            let field = output.as_ref(py).get_item(name).unwrap();
-            let array = field.downcast::<numpy::PyArray2<f64>>().unwrap();
+            let field = output
+                .bind(py)
+                .cast::<pyo3::types::PyDict>()
+                .unwrap()
+                .get_item(name)
+                .unwrap()
+                .unwrap();
+            let array = field.cast::<numpy::PyArray2<f64>>().unwrap();
             assert_eq!(array.data().cast_const(), ptr);
             let rows = array.readonly();
             let view = rows.as_array();

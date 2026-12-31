@@ -105,7 +105,7 @@ def test_public_example(
 
     monkeypatch.setattr(sys, "path", list(sys.path))
     monkeypatch.setattr(plt, "show", lambda *args, **kwargs: None)
-    example = import_module(f"GenADCS.examples.{name}")
+    example = import_module(f"GenADCS.examples.other.{name}")
     if hasattr(example, "backend"):
         monkeypatch.setattr(example, "backend", _BACKENDS[backend])
     if hasattr(example, "BACKEND"):
@@ -170,7 +170,7 @@ def test_public_example(
 def test_python_controller_example(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "path", list(sys.path))
     example = import_module(
-        f"GenADCS.examples.{_ADCS}.controllers.example_custom_controller"
+        f"GenADCS.examples.other.{_ADCS}.controllers.example_custom_controller"
     )
     times, commands = [], []
     damp_spin = example.damp_spin

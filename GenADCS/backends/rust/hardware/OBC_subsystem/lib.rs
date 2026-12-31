@@ -36,7 +36,7 @@ mod test_obc_conditions;
 #[path = "../../../../tests/backends/rust/hardware/OBC_subsystem/test_obc_timed_transitions.rs"]
 mod test_obc_timed_transitions;
 
-#[pymodule]
-fn _obc_subsystem(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
+#[pymodule(gil_used = true)]
+fn _obc_subsystem(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     obc_py::register(m)
 }

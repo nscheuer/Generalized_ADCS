@@ -1,6 +1,7 @@
 ' Dark theme, matching the Furo dark palette in docs/source/conf.py.
 ' render.py inserts this file after @startuml; diagram sources hold no colors.
 !pragma layout smetana
+!$THEME = "dark"
 skinparam backgroundColor transparent
 skinparam shadowing false
 skinparam roundCorner 8

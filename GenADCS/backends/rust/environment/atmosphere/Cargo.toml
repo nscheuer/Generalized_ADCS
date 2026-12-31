@@ -13,12 +13,12 @@ default = []
 python-extension = ["pyo3/extension-module"]
 
 [dependencies]
-pyo3 = { version = "0.20" }
+pyo3 = { version = "0.30" }
 nrlmsise00 = { version = "0.2", default-features = false }
 magnetic_native = { package = "genadcs-rust-magnetic-field", path = "../magnetic_field_model", default-features = false }
 
 [dev-dependencies]
-pyo3 = { version = "0.20", features = ["auto-initialize"] }
+pyo3 = { version = "0.30", features = ["auto-initialize"] }
 
 [lints]
 workspace = true

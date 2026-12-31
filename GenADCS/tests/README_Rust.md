@@ -7,10 +7,10 @@ builds: `cargo test` does not install the extension modules used by pytest.
 ```bash
 source venv/bin/activate
 export PYO3_PYTHON="$PWD/venv/bin/python"
-export PYTHONPATH="$PWD/venv/lib/python3.12/site-packages:$PWD"
+export PYTHONPATH="$PWD/venv/lib/python3.15/site-packages:$PWD"
 ```
 
-Adjust `python3.12` in `PYTHONPATH` to match the virtual environment's Python
+Adjust `python3.15` in `PYTHONPATH` to match the virtual environment's Python
 version if needed.
 
 Do not export `RUSTFLAGS` for these steps; neither Linux nor macOS needs it.

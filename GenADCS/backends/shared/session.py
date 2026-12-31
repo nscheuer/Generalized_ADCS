@@ -14,7 +14,7 @@ import numpy as np
 from .backend_names import normalize_backend
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class Telemetry:
     """Truth just before the OBC tick. SI units, inertial orbit, scalar-first attitude."""
 
@@ -25,6 +25,21 @@ class Telemetry:
     position: np.ndarray
     velocity: np.ndarray
     wheel_momenta: np.ndarray
+
+    def __eq__(self, other: object) -> bool:
+        # See AttitudeState: array fields need np.array_equal for a bool result.
+        if not isinstance(other, Telemetry):
+            return NotImplemented
+        return (
+            self.time_s == other.time_s
+            and self.obc_mode == other.obc_mode
+            and all(
+                np.array_equal(np.asarray(getattr(self, name)), np.asarray(getattr(other, name)))
+                for name in ("attitude", "rate", "position", "velocity", "wheel_momenta")
+            )
+        )
+
+    __hash__ = None  # type: ignore[assignment]
 
 
 # One worker owns one solver invocation. The compiled loop returns here only
