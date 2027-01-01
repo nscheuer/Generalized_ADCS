@@ -66,9 +66,15 @@ though its small-angle noise has three.
 
 Run `python tools/generate_runtime_spec.py` and commit its outputs with the
 specification. Check them with `python tools/generate_runtime_spec.py --check`.
-The generator reads the WGS 84 equatorial radius from
-`GenADCS/backends/shared/earth_constants.py`. State offsets refer to the
+The Earth constants, including the WGS 84 equatorial radius, are in the
+`earth` table of the specification. `GenADCS/backends/shared/earth_constants.py`
+re-exports the generated values. State offsets refer to the
 integrator state. They do not describe estimator covariance columns.
+
+The specification also holds the controller, goal and estimator kinds and the
+atmosphere model codes. See the
+[code layout](docs/source/contributing/code_layout.md) and the checklists
+linked from it for every file a new built-in type touches.
 
 ### External reference checks
 
