@@ -117,9 +117,15 @@ void SensorSampler::sample(const Vector &y, double time, std::uint64_t tick,
                                                            omni::environment::kSunRadiusM)) > 0;
   }
   if (counts[MAGNETOMETER]) {
-    field = array(r.igrf    ? r.igrf->field_inertial_tesla(y.segment<3>(POSITION), jd)
-                  : r.chaos ? r.chaos->field_inertial_tesla(y.segment<3>(POSITION), jd)
-                            : r.wmm->field_inertial_tesla(y.segment<3>(POSITION), jd));
+    if (r.igrf) {
+      field = array(r.igrf->field_inertial_tesla(y.segment<3>(POSITION), jd));
+    } else if (r.chaos) {
+      field = array(r.chaos->field_inertial_tesla(y.segment<3>(POSITION), jd));
+    } else if (r.wmm) {
+      field = array(r.wmm->field_inertial_tesla(y.segment<3>(POSITION), jd));
+    } else {
+      throw std::invalid_argument("unknown magnetic field kind");
+    }
   }
   if (counts[ACCELEROMETER]) {
     Vector dy;
@@ -194,6 +200,8 @@ void SensorSampler::sample(const Vector &y, double time, std::uint64_t tick,
                   std::array<double, 1>{s.noisy_biased_measurement(sun_dir, q)});
             }
           } else {
+            static_assert(std::is_same_v<T, FineSunSensor> || std::is_same_v<T, FineEarthSensor>,
+                          "unknown sensor kind: add its sampling branch");
             const auto &direction =
                 std::is_same_v<T, FineEarthSensor> ? earth : sun;
             if (s.availability(direction, q,
