@@ -14,6 +14,7 @@ import GenADCS as g
 from GenADCS.backends.python.hardware import ADCSMode, ADCSStateMachine
 from GenADCS.backends.python.hardware.ADCS_subsystem import estimator as est
 from GenADCS.backends.python.hardware.ADCS_subsystem import goals
+from GenADCS.backends.python.hardware.ADCS_subsystem.estimator import runtime
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import FineEarthSensor
 from GenADCS.backends.python.propagation import ReferenceAttitudePropagator
 from GenADCS.backends.python.propagation.coupled_propagators import (
@@ -277,6 +278,39 @@ def test_compiled_goal(environment: g.Environment, goal: goals.Goal) -> None:
         np.testing.assert_allclose(
             np.linalg.norm(out.goal_attitude, axis=1), 1.0, rtol=0, atol=1e-10
         )
+
+
+def test_compiled_split_solver_with_state_machine(environment: g.Environment) -> None:
+    """Step 0 of the split solver still calls the compiled ``estimator_tick``."""
+    gyro = g.Gyroscope(np.zeros(3), Q, Q, 10.0, np.eye(3) * 1e-16, np.zeros(3))
+    adcs = g.ADCSSubsystem(
+        sensors=[gyro],
+        estimator=est.AttitudeMEKF(Q, W, np.eye(6) * 1e-6, 1e-10),
+        state_machine=ADCSStateMachine(initial="a", modes=[ADCSMode("a"), ADCSMode("b")]),
+    )
+    solver = g.Solver(
+        orbital=g.OrbitalSolver(g.KeplerianOrbitalPropagator(DT)),
+        attitude=g.AttitudeSolver(g.RK4AttitudePropagator(DT)),
+        tf=2 * DT,
+        progress=False,
+    )
+    out = _run(environment, adcs, solver, estimated_rate=True)
+    np.testing.assert_allclose(out.fields["estimated_rate"], np.tile(W, (3, 1)), atol=1e-6)
+
+
+def test_programming_error_in_an_estimator_is_not_a_failed_estimate(
+    environment: g.Environment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*args: object, **kwargs: object) -> None:
+        raise TypeError("broken estimator step")
+
+    monkeypatch.setattr(runtime, "mekf_step_py", broken)
+    gyro = g.Gyroscope(np.zeros(3), Q, Q, 10.0, np.eye(3) * 1e-16, np.zeros(3))
+    adcs = g.ADCSSubsystem(
+        sensors=[gyro], estimator=est.AttitudeMEKF(Q, W, np.eye(6) * 1e-6, 1e-10)
+    )
+    with pytest.raises(TypeError, match="broken estimator step"):
+        _run(environment, adcs, estimated_rate=True)
 
 
 def test_compiled_live_and_ordinary_obc_share_the_solver(environment: g.Environment) -> None:
