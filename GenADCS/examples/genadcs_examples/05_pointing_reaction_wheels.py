@@ -101,7 +101,7 @@ def main(backend: str = "C", show: bool = False, save: Path | None = None):
         adcs=adcs,
     )
     environment = Environment(planetary_body=Earth(), ephemeris=DE421())
-    q0 = np.array([np.cos(np.pi / 6.0), np.sin(np.pi / 6.0), 0.0, 0.0])  # 30 deg off
+    q0 = np.array([np.cos(np.pi / 12.0), np.sin(np.pi / 12.0), 0.0, 0.0])  # 30 deg off
     initial = State(
         attitude=AttitudeState(orientation=q0, rates=(0.04, -0.03, 0.02)),
         orbit=OrbitalState.from_cartesian(
