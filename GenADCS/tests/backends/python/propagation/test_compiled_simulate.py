@@ -5,6 +5,7 @@ solver, estimator and pointing combinations adds little compilation coverage.
 """
 
 import inspect
+from typing import Any
 
 import numpy as np
 import pytest
@@ -86,7 +87,8 @@ def test_compiled_solver(environment, kind):
     orbit = None
     if kind == "rk4":
         solver = g.CoupledSolver(g.CoupledRK4Propagator(DT), tf=2 * DT, progress=False)
-        loop = coupled_rk4_propagator._integrate_chunk
+        rk4: Any = coupled_rk4_propagator
+        loop = rk4._integrate_plant_chunk
     elif kind == "dop853":
         solver = g.CoupledSolver(
             g.CoupledDOP853Propagator(DT), tf=2 * DT, progress=False
@@ -201,6 +203,8 @@ def test_compiled_attitude_estimator(environment, model):
         estimated_covariance=True,
         onboard_inputs=g.OnboardInputs(orbit="ideal") if determination else None,
     )
+    rk4: Any = coupled_rk4_propagator
+    assert rk4._integrate_chunk.nopython_signatures
     assert np.isfinite(out.estimated_covariance).all()
     np.testing.assert_allclose(out.estimated_rate[-1], W, atol=1e-4)
     # A valid attitude solution has finite covariance and unit norm.

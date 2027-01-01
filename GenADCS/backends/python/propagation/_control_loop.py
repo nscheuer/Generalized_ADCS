@@ -287,10 +287,14 @@ def prepare_control_loop(
 
         if _claim_session(member) is not None:
             obc_runtime = obc_runtime._replace(session_times=np.array([0.0, np.inf]))
-    g_kinds, g_params, g_names = goal_table.to_arrays()
+    # prepare_obc has resolved the named bindings and registered its goals.
+    # The kernels use indices only. Keeping the label tuples would make Numba
+    # compile a new signature for every combination of mode and goal counts.
+    g_kinds, g_params, _ = goal_table.to_arrays()
     adcs_sm_runtime = adcs_sm_runtime._replace(
-        goal_kinds=g_kinds, goal_params=g_params, goal_names=g_names
+        goal_kinds=g_kinds, goal_params=g_params, mode_names=(), goal_names=()
     )
+    obc_runtime = obc_runtime._replace(mode_names=())
     require_goal_field_model(g_kinds, runtime.magnetic_kind)
     # Mirror the C++/Rust backends: an eclipse/Sun-angle OBC condition or a
     # Sun goal falls back to the bundled DE421 kernel when the environment

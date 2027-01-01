@@ -289,6 +289,32 @@ def test_uncoupled_reference_attitude_and_zero_tf_progress(
     assert "6/6" in err
 
 
+def test_rk4_control_log_without_sensor_ticks_preserves_dynamics() -> None:
+    """Requesting a control row still needs the full loop with an empty ADCS."""
+    env, state, sat, dyn, rf = _make_setup(with_adcs=False, with_j2=True)
+    solver = CoupledSolver(CoupledRK4Propagator(0.25), tf=2.6, progress=False)
+    plain = simulate(sat, env, dyn, state, solver, resultsformat=rf, seed=42)
+    logged = simulate(
+        sat,
+        env,
+        dyn,
+        state,
+        solver,
+        resultsformat=ResultsFormat(
+            N=2, satellite_position=True, satellite_velocity=True, goal_attitude=True
+        ),
+        seed=42,
+    )
+    _assert_results_equal(
+        plain,
+        logged,
+        ("satellite_attitude", "satellite_rate", "satellite_position", "satellite_velocity"),
+    )
+    goal = logged.satellites["sat_000"].goal_attitude
+    assert goal is not None and goal.shape == (6, 4)
+    assert np.isnan(goal).all()
+
+
 @pytest.mark.parametrize("chunk_steps", [1, 3, 500])
 def test_coupled_rk4_progress_matches_non_progress_exact(chunk_steps: int) -> None:
     env, state, sat, dyn, rf = _make_setup(with_adcs=True, with_j2=True)

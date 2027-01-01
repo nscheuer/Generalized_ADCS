@@ -737,10 +737,6 @@ def _init_member(
             *feedforward,
         )
 
-    # Name lookup is complete. Keep labels out of the compiled signature
-    # so varying mode counts do not create a layout per spacecraft.
-    adcs_sm_rt = adcs_sm_rt._replace(mode_names=(), goal_names=())
-    obc_rt = obc_rt._replace(mode_names=())
     kernel = (
         (y, epoch_jd, dt, full_steps, remainder, rt, out),
         (

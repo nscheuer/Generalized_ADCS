@@ -318,6 +318,39 @@ def test_obc_fdir_triggered_unknown_monitor_raises() -> None:
         prepare_obc(obc)
 
 
+def test_loop_resolves_named_bindings_before_dropping_labels() -> None:
+    """Mode and goal counts must not change the types passed to Numba."""
+    from GenADCS.backends.python.propagation._control_loop import prepare_control_loop
+    from GenADCS.backends.python.propagation.coupled_propagators._coupled_dynamics import (
+        prepare_runtime,
+    )
+
+    env = Environment()
+    for names in (("idle",), ("idle", "track", "safe")):
+        adcs = ADCSStateMachine("idle", [ADCSMode(name) for name in names])
+        modes = [
+            Mode(name, bindings={"adcs": target})
+            for name, target in zip(names, reversed(names), strict=True)
+        ]
+        obc = OBCStateMachine("idle", modes)
+        sat = Satellite(
+            SatelliteGeometry(5.0, np.eye(3)),
+            adcs=ADCSSubsystem(state_machine=adcs),
+            obc=OBCSubsystem(state_machine=obc),
+        )
+        runtime = prepare_runtime(sat, env, DynamicsConfig())
+        _, adcs_rt, obc_rt, *_ = prepare_control_loop(
+            sat, runtime, np.empty(0), np.eye(3), environment=env
+        )
+        np.testing.assert_array_equal(obc_rt.state_adcs_mode, np.arange(len(names))[::-1])
+        assert adcs_rt.mode_names == adcs_rt.goal_names == obc_rt.mode_names == ()
+        # The standalone tables used for labels still expose the original names.
+        table = GoalTable()
+        named = prepare_adcs_sm(adcs, table)
+        assert named.mode_names == names
+        assert prepare_obc(sat.obc, named, table).mode_names == names
+
+
 def test_simulate_applies_initial_obc_binding_at_t0() -> None:
     adcs = ADCSSubsystem(
         N=1,

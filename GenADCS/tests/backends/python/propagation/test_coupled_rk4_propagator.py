@@ -148,14 +148,22 @@ def test_circular_orbit_and_spin_at_every_saved_sample() -> None:
     )
 
 
-def test_held_disturbances_reach_rk_stages_across_chunks() -> None:
+def test_held_disturbances_reach_rk_stages_across_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
     from GenADCS.backends.python.dynamics import (
         BodyFixedForceModel,
         ConstantTorqueModel,
     )
     from GenADCS.backends.python.helpers.random.philox import standard_normals
     from GenADCS.backends.python.noise import GaussianWhiteNoise
+    from GenADCS.backends.python.propagation.coupled_propagators import (
+        coupled_rk4_propagator as rk4,
+    )
 
+    def unexpected(*args: Any) -> None:
+        pytest.fail("Dynamics-only propagation must not compile control or estimator kernels")
+
+    monkeypatch.setattr(rk4, "_integrate_chunk", unexpected)
+    monkeypatch.setattr(rk4, "switch_estimator", unexpected)
     state = State(
         AttitudeState(np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3)),
         OrbitalState.from_cartesian([7e6, 0.0, 0.0], [0.0, 7500.0, 0.0], 2451545.0),
