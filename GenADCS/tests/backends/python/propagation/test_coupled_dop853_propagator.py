@@ -11,7 +11,7 @@ from GenADCS.backends.python.hardware import ADCSSubsystem, Satellite, Satellite
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors import Gyroscope
 from GenADCS.backends.python.propagation import CoupledDOP853Propagator
 from GenADCS.backends.python.propagation.coupled_propagators.coupled_dop853_propagator import (
-    _integrate_adaptive_chunk,
+    _integrate_adaptive_dynamics,  # pyright: ignore[reportPrivateUsage] -- chunk kernel under test.
 )
 from GenADCS.backends.python.state import AttitudeState, OrbitalState, State
 
@@ -30,14 +30,19 @@ def test_dop853_embedded_error_and_endpoint_derivative() -> None:
     atol = np.full(13, 1e-12)
     y = np.array([1.0, 0, 0, 0, 0, 0, 0.1, 7e6, 0, 0, 0, 7500, 0])
 
-    def rhs(_time, state):
+    def rhs(_time: float, state: np.ndarray) -> np.ndarray:
         # Constant spin about z and two-body translation. The quaternion
         # representing the rotation at each stage must have unit norm.
         q = state[:4] / np.linalg.norm(state[:4])
         pos = state[7:10]
         return np.r_[
-            0.05 * q[3], 0.0, 0.0, -0.05 * q[0], np.zeros(3),
-            state[10:13], -mu * pos / np.linalg.norm(pos) ** 3,
+            0.05 * q[3],
+            0.0,
+            0.0,
+            -0.05 * q[0],
+            np.zeros(3),
+            state[10:13],
+            -mu * pos / np.linalg.norm(pos) ** 3,
         ]
 
     reference = DOP853(rhs, 0.0, y, h, first_step=h, rtol=rtol, atol=atol)
@@ -68,9 +73,7 @@ def test_dop853_embedded_error_and_endpoint_derivative() -> None:
     assert not np.shares_memory(rejected_f, stages)
     assert not np.shares_memory(rejected_f, candidate)
     rejected_slope = rejected_f.copy()
-    next_f, error = _dop853_attempt(
-        y, f, 2451545.0, h, runtime, rtol, atol, stages, candidate
-    )
+    next_f, error = _dop853_attempt(y, f, 2451545.0, h, runtime, rtol, atol, stages, candidate)
     np.testing.assert_array_equal(rejected_f, rejected_slope)
     np.testing.assert_array_equal(stages[0], slope)
     np.testing.assert_array_equal(stages[12], next_f)
@@ -112,7 +115,9 @@ def test_dop853_initial_wheel_event_precedes_scratch_swaps(monkeypatch) -> None:
 
     monkeypatch.setattr(dop, "_prepare", with_command)
     wheel = ReactionWheel((0, 0, 0), (0, 0, 1), 1e-3, 1.0, 1.0)
-    satellite = Satellite(SatelliteGeometry(10.0, np.eye(3)), ADCSSubsystem(reaction_wheels=[wheel]))
+    satellite = Satellite(
+        SatelliteGeometry(10.0, np.eye(3)), ADCSSubsystem(reaction_wheels=[wheel])
+    )
     h0 = 1.0 - 1e-10
     state = State(
         AttitudeState([1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0]),
@@ -147,17 +152,13 @@ def test_coupled_dop853_step_and_integrate_short_horizon() -> None:
         atol=1e-10,
     )
 
-    times, states = propagator.integrate(
-        state, satellite, environment, DynamicsConfig(), tf=1.0
-    )
+    times, states = propagator.integrate(state, satellite, environment, DynamicsConfig(), tf=1.0)
     assert times[0] == 0.0
     assert times[-1] == pytest.approx(1.0)
-    np.testing.assert_allclose(
-        states[-1, :4], [np.cos(0.05), 0.0, 0.0, -np.sin(0.05)], atol=1e-10
-    )
+    np.testing.assert_allclose(states[-1, :4], [np.cos(0.05), 0.0, 0.0, -np.sin(0.05)], atol=1e-10)
     assert states[-1, 8] > 0.0
-    if hasattr(_integrate_adaptive_chunk, "nopython_signatures"):
-        assert _integrate_adaptive_chunk.nopython_signatures
+    if hasattr(_integrate_adaptive_dynamics, "nopython_signatures"):
+        assert _integrate_adaptive_dynamics.nopython_signatures
 
 
 @pytest.mark.parametrize("progress", [False, True], ids=["single", "chunked"])
@@ -198,7 +199,9 @@ def test_coupled_dop853_stops_and_sensor_ticks_stay_on_the_dt_grid(progress) -> 
     np.testing.assert_allclose(states[:, 0], np.cos(0.005 * times), atol=1e-7)
 
 
-def test_coupled_dop853_chunks_carry_the_stop_index(monkeypatch) -> None:
+def test_coupled_dop853_chunks_carry_the_stop_index(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # progress=True integrates in chunks of accepted steps. Past 2^20 stops,
     # t / dt can round to the float below the stop index k, more than 1e-10
     # under it; at dt = 0.1 s, k = 1,312,869 (131,286.9 s) is such a stop.
@@ -221,19 +224,23 @@ def test_coupled_dop853_chunks_carry_the_stop_index(monkeypatch) -> None:
     dt, k = 0.1, 1_312_869
     names = list(
         inspect.signature(
-            getattr(_integrate_adaptive_chunk, "py_func", _integrate_adaptive_chunk)
+            getattr(
+                _integrate_adaptive_dynamics,
+                "py_func",
+                _integrate_adaptive_dynamics,
+            )
         ).parameters
     )
     t_arg, steps_arg = names.index("t"), names.index("max_accepted_steps")
 
-    def start_first_chunk_on_stop_before_k(*args):
+    def start_first_chunk_on_stop_before_k(*args: Any) -> Any:
         if args[steps_arg] > 0 and args[t_arg] == 0.0:
             args = (*args[:t_arg], (k - 1) * dt, *args[t_arg + 1 :])
-        return _integrate_adaptive_chunk(*args)
+        return _integrate_adaptive_dynamics(*args)
 
     monkeypatch.setattr(
         "GenADCS.backends.python.propagation.coupled_propagators"
-        ".coupled_dop853_propagator._integrate_adaptive_chunk",
+        ".coupled_dop853_propagator._integrate_adaptive_dynamics",
         start_first_chunk_on_stop_before_k,
     )
     times, states = CoupledDOP853Propagator(dt).integrate(
@@ -319,7 +326,7 @@ def test_coupled_dop853_progress_compiles_the_kernel_once() -> None:
             state, satellite, environment, DynamicsConfig(), 1.0, progress=progress
         )
 
-    for signature in getattr(_integrate_adaptive_chunk, "signatures", ()):
+    for signature in getattr(_integrate_adaptive_dynamics, "signatures", ()):
         assert not any(isinstance(arg, types.Omitted) for arg in signature)
 
 
@@ -329,7 +336,7 @@ def test_coupled_dop853_progress_compiles_the_kernel_once() -> None:
     ids=["dt0.1", "dt0.1-half", "dt0.1-third", "dt0.3", "dt0.2", "dt0.1-every7"],
 )
 def test_coupled_dop853_lands_on_stops_when_max_step_divides_dt(
-    dt, divisor, record_every
+    dt: float, divisor: int, record_every: int
 ) -> None:
     # max_step = dt / divisor ends steps within round-off of a stop without the
     # step being cut to it. Such a step must count as the stop and land on it

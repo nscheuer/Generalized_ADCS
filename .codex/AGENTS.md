@@ -9,7 +9,12 @@
 
 ## Python backend: keep numerical execution in Numba
 
-Python is the reference implementation. Keep repeated numerical work, especially simulation and propagation loops, fully in Numba-compiled kernels (`@njit`, normally `cache=True`; use `nogil=True` where appropriate). Prepare Python objects, validate inputs, allocate outputs, and convert results outside the kernel; pass kernels plain numeric arrays, scalars, and Numba-compatible typed data. Do not put Python callbacks, object methods, dataclasses, or per-step Python orchestration inside a hot loop. A Python loop around a compiled step is not equivalent to one compiled integration loop and can lose most of the performance benefit. Keep numerical behavior and sampling semantics consistent across backends.
+Python is the reference implementation. Keep repeated numerical work, especially plant integration spans between ticks, fully in Numba-compiled kernels (`@njit`, normally `cache=True`; use `nogil=True` where appropriate). Prepare Python objects, validate inputs, allocate outputs, and convert results outside the kernel; pass kernels plain numeric arrays, scalars, and Numba-compatible typed data. Do not put Python callbacks, object methods, dataclasses, or per-plant-step Python orchestration inside a hot loop. Keep numerical behavior and sampling semantics consistent across backends.
+
+To avoid Numba cold-compile and cache blow-up:
+
+- **Do not dispatch across unrelated models inside `@njit`.** Select the active solver, sensor, estimator, controller, environment, and state-machine kernels in Python (between compiled plant spans / at event ticks) rather than using integer-coded `if kind == ... elif kind == ...` branches inside `@njit`, which force Numba to type-infer and compile every reachable branch even when unused.
+- **Do not put `inline="always"` on multi-helper chains.** Use `inline="always"` only on tiny wrappers where inlining is required for Numba caching (for example `rk4_with_wheel_events`) or trivial 1–5 line helpers; keep heavy helpers as standalone `@njit(cache=True, nogil=True)` functions so callers do not duplicate and re-compile them.
 
 ## C++ backend: the source quartet
 
@@ -45,3 +50,5 @@ That for the C++ backend, there is a *.cpp file and a separate *_py.cpp file, wh
 That for the Rust backend, there is a *.rsfile and a separate *_py.rs file, which houses the pyo3 bindings. In the hot-loop, only the *.rs file is used and no pyo3 are accessed or used?
 
 In the tests, equivalent tests exist for all three backends?
+
+Have you run the style check on your changed files (`python .github/scripts/check_changes.py HEAD^1`, covering Ruff, Pyright, and formatting), including checking for `reportPrivateUsage` when tests import private helpers?

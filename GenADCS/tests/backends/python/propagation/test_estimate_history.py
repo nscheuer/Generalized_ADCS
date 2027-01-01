@@ -32,9 +32,7 @@ def test_estimate_history_allocates_only_when_an_estimator_can_run():
     assert np.isnan(orbit).all()
 
     # A later mode can activate the first attitude estimator.
-    table.register(
-        AttitudeMEKF(np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3), 1e-6 * np.eye(6), 0.0)
-    )
+    table.register(AttitudeMEKF(np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3), 1e-6 * np.eye(6), 0.0))
     cov_start, attitude = allocate_estimates(3, table, config, 0, 0)
     assert cov_start == 7
     assert attitude.shape == (3, 96)
@@ -65,11 +63,7 @@ def _check_gyro_clock(solver_kind: str) -> None:
             progress=False,
         )
     else:
-        step = (
-            g.CoupledDOP853Propagator
-            if solver_kind == "dop853"
-            else g.CoupledRK4Propagator
-        )
+        step = g.CoupledDOP853Propagator if solver_kind == "dop853" else g.CoupledRK4Propagator
         solver = g.CoupledSolver(step(dt=0.25), tf=6.0, progress=False)
 
     fleet = solver_kind == "constellation"
@@ -87,9 +81,7 @@ def _check_gyro_clock(solver_kind: str) -> None:
     for member in result.satellites.values():
         np.testing.assert_array_equal(member.times_s, 0.75 * np.arange(9))
         samples = member.fields["gyroscope_clean"]
-        np.testing.assert_allclose(
-            samples[::2], np.tile([0.0, 0.0, 0.03], (5, 1)), atol=1e-13
-        )
+        np.testing.assert_allclose(samples[::2], np.tile([0.0, 0.0, 0.03], (5, 1)), atol=1e-13)
         assert np.isnan(samples[1::2]).all()
 
 
@@ -122,9 +114,7 @@ def test_sparse_simulation_bounds_sensor_and_estimate_histories(monkeypatch, kin
         owner, name = sim, "simulate_uncoupled"
     else:
         step = g.CoupledDOP853Propagator if kind == "dop853" else g.CoupledRK4Propagator
-        solver = g.CoupledSolver(
-            step(0.25), tf=25.0, progress=True, progress_chunk_steps=3
-        )
+        solver = g.CoupledSolver(step(0.25), tf=25.0, progress=True, progress_chunk_steps=3)
         owner, name = step, "_run"
     integrate = getattr(owner, name)
     shapes = []
@@ -156,30 +146,18 @@ def test_sparse_simulation_bounds_sensor_and_estimate_histories(monkeypatch, kin
 def test_rk4_gyro_skips_inactive_estimators_after_initialization(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Exercise the actual chunk body so spies work even with a cached dispatcher."""
+    """Confirm the Python event-span loop skips estimator ticks when none are active."""
     from GenADCS.backends.python.propagation.coupled_propagators import (
         coupled_rk4_propagator as rk4,
     )
 
-    module: Any = rk4
-    dispatcher = module._integrate_chunk
-    chunk = getattr(dispatcher, "py_func", dispatcher)
-    seen: list[bool] = []
-
     def unexpected(*args: Any, **kwargs: Any) -> None:
-        pytest.fail("An estimator was called inside an estimator-free RK4 chunk")
+        pytest.fail("An estimator was called during an estimator-free RK4 run")
 
-    def inspect_chunk(*args: Any, **kwargs: Any) -> Any:
-        seen.append(True)
-        # Initialization can still call either helper at t=0.
-        with monkeypatch.context() as hooks:
-            hooks.setattr(rk4, "orbit_tick", unexpected)
-            hooks.setattr(rk4, "estimator_tick", unexpected)
-            return chunk(*args, **kwargs)
-
-    monkeypatch.setattr(rk4, "_integrate_chunk", inspect_chunk)
+    # Initialization uses initial_tick directly; the event loop calls these per tick.
+    monkeypatch.setattr(rk4, "orbit_tick_py", unexpected)
+    monkeypatch.setattr(rk4, "estimator_tick_py", unexpected)
     _check_gyro_clock("rk4")
-    assert seen
 
 
 def test_rk4_orbit_only_keeps_gnss_updates_on_sparse_grid() -> None:

@@ -8,6 +8,7 @@ truth bias ``b`` plus the scale-factor term ``f h``.
 from __future__ import annotations
 
 import importlib
+from typing import Any
 
 import numpy as np
 import pytest
@@ -39,6 +40,7 @@ from GenADCS import (
     simulate,
     simulate_constellation,
 )
+from GenADCS.backends.python.hardware import ADCSMode, ADCSStateMachine
 from GenADCS.backends.python.hardware.ADCS_subsystem import ADCSSubsystem
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.attitude_estimator.attitude_mekf import (
     AttitudeMEKF,
@@ -80,23 +82,26 @@ def _solver(kind: str, tf: float):
 
 def _run(
     backend: str,
-    sensors: list[object],
+    sensors: list[Any],
     names: tuple[str, ...] = ("gyroscope",),
     *,
     solver: str = "rk4",
     tf: float = 200.0,
     seed: int = 7,
     environment: Environment | None = None,
-    estimator: object | None = None,
+    estimator: Any = None,
     extra: tuple[str, ...] = (),
     sunlit: bool = False,
+    state_machine: ADCSStateMachine | None = None,
 ) -> tuple[np.ndarray, dict[str, np.ndarray]]:
     """Run one satellite; return sensor-tick times and the requested fields at those ticks."""
     satellite = Satellite(
         geometry=SatelliteGeometry(
             mass=4.0, inertia=np.diag((0.0333, 0.0333, 0.00667)), panels=[]
         ),
-        adcs=ADCSSubsystem(sensors=sensors, estimator=estimator, N=EVERY),
+        adcs=ADCSSubsystem(
+            sensors=sensors, estimator=estimator, N=EVERY, state_machine=state_machine
+        ),
     )
     state = State(
         attitude=AttitudeState(orientation=tuple(IDENTITY), rates=(0.01, -0.02, 0.03)),
@@ -190,6 +195,73 @@ def test_saturation_applies_to_the_scaled_reading(backend: str) -> None:
     _, fields = _run(backend, [_gyro(ScaleFactorError(0.1), limit=0.0105)], tf=2.0)
     assert fields["gyroscope_clean"][0, 0] == pytest.approx(0.01, abs=1e-12)
     assert fields["gyroscope_reading"][0, 0] == 0.0105
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_scale_factor_of_a_saturated_sun_sensor_uses_the_unsaturated_value(backend: str) -> None:
+    fraction, limit = -0.3, 1.0
+
+    def css(saturation: float) -> list[object]:
+        return [
+            CoarseSunSensor(
+                ZERO,
+                IDENTITY,
+                IDENTITY,
+                normal,
+                2.0,
+                saturation,
+                QUIET,
+                ScaleFactorError(fraction),
+                np.pi / 2,
+            )
+            for normal in np.vstack((np.eye(3), -np.eye(3)))
+        ]
+
+    def run(saturation: float) -> dict[str, np.ndarray]:
+        return _run(
+            backend,
+            css(saturation),
+            ("coarse_sun_sensor",),
+            tf=2.0,
+            sunlit=True,
+            environment=Environment(ephemeris=DE421()),
+        )[1]
+
+    ideal = run(100.0)["coarse_sun_sensor_clean"]
+    assert ideal.max() > limit
+    fields = run(limit)
+    np.testing.assert_allclose(
+        fields["coarse_sun_sensor_clean"], np.minimum(ideal, limit), atol=1e-10
+    )
+    np.testing.assert_allclose(
+        fields["coarse_sun_sensor_reading"],
+        np.clip((1.0 + fraction) * ideal, 0.0, limit),
+        atol=1e-10,
+    )
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_bias_keeps_drifting_while_every_sensor_is_off(backend: str, solver: str) -> None:
+    rate, initial, switch_on = 1e-4, 1e-3, 20.0
+    gyro = _gyro(LinearDrift(rate, initial))
+    machine = ADCSStateMachine(
+        initial="off",
+        modes=[
+            ADCSMode("off", sensors={gyro: False}),
+            ADCSMode("on", sensors={gyro: True}),
+        ],
+        timeline=[(switch_on, "on")],
+    )
+    times, fields = _run(backend, [gyro], solver=solver, tf=30.0, state_machine=machine)
+    error = _error(fields)
+    off = times < switch_on
+    assert np.isnan(error[off]).all()
+    np.testing.assert_allclose(
+        error[~off],
+        np.outer(initial + rate * times[~off], np.ones(3)),
+        atol=1e-10,
+    )
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

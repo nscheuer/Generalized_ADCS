@@ -1,32 +1,38 @@
 """Seven-state quaternion EKF. Numerical work stays in Numba kernels."""
 
 import numpy as np
+from numba import njit
+
+from GenADCS.backends.python.helpers.math.derivatives import quaternion_normalization_jacobian
+from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
+    conjugate,
+    multiply,
+    normalize_quaternion,
+)
+from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import quaternion_to_dcm
+from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation import (
+    quaternion_to_rotation_vector,
+    rotation_vector_to_quaternion,
+)
+from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
+    quaternion_error_jacobian,
+    so3_left_jacobian,
+    so3_left_jacobian_inverse,
+)
 from GenADCS.backends.shared._runtime_spec import (
-    SENSOR_WIDTHS,
     SENSOR_AUTONOMOUS_STAR_TRACKER,
     SENSOR_COARSE_SUN_SENSOR,
     SENSOR_FINE_EARTH_SENSOR,
     SENSOR_FINE_SUN_SENSOR,
     SENSOR_GYROSCOPE,
     SENSOR_MAGNETOMETER,
+    SENSOR_WIDTHS,
 )
-from numba import njit
+from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
 
-from GenADCS.backends.python.helpers.math.rotations.quaternion.algebra import (
-    conjugate, multiply, normalize_quaternion,
-)
-from GenADCS.backends.python.helpers.math.rotations.quaternion.conversions import quaternion_to_dcm
-from GenADCS.backends.python.helpers.math.rotations.quaternion.interpolation import (
-    quaternion_to_rotation_vector, rotation_vector_to_quaternion,
-)
-from GenADCS.backends.python.helpers.math.derivatives import quaternion_normalization_jacobian
-from GenADCS.backends.python.helpers.math.rotations.sensor_kernels import (
-    quaternion_error_jacobian,
-    so3_left_jacobian,
-    so3_left_jacobian_inverse,
-)
 from .base import AttitudeFilter
 from .direction_updates import update_one as update_direction
+from .innovation import attitude_nees, innovation_nis, innovation_solve, report_skipped_update
 from .process_model import (
     acceleration_noise,
     held_command_noise,
@@ -35,8 +41,6 @@ from .process_model import (
     substeps,
 )
 from .saturated_updates import linear_observation, mask_discarded, saturated
-from .innovation import attitude_nees, innovation_nis, innovation_solve, report_skipped_update
-from GenADCS.backends.shared.simulationresult import estimator_log as log_fields
 
 
 class AttitudeEKF(AttitudeFilter):
@@ -289,8 +293,20 @@ def step(
         q, w, p = predict_dynamics(q, w, p, acceleration_psd, dt, model, inputs)
     else:
         q, w, p = predict(q, w, p, acceleration_psd, dt)
-    (code, orientation, misalignment, bias, chol, _normal, _fov, _scalars,
-     enabled, offsets, _counts, _starts) = sensor_config
+    (
+        code,
+        orientation,
+        misalignment,
+        bias,
+        chol,
+        _normal,
+        _fov,
+        _scalars,
+        enabled,
+        offsets,
+        _counts,
+        _starts,
+    ) = sensor_config
     for i in range(code.size):
         if enabled[i] and (
             code[i] == SENSOR_MAGNETOMETER
@@ -378,4 +394,130 @@ def step(
             jacobian = _state_error_jacobian(q)
             covariance6 = jacobian @ p @ jacobian.T
             diagnostics[log_fields.NEES] = attitude_nees(covariance6, error)
+    return q, w, p
+
+
+@njit(cache=True, nogil=True)
+def _ekf_gyro_or_tracker(
+    q: np.ndarray,
+    w: np.ndarray,
+    p: np.ndarray,
+    kind: int,
+    value: np.ndarray,
+    orientation_i: np.ndarray,
+    misalignment_i: np.ndarray,
+    bias_i: np.ndarray,
+    chol_i: np.ndarray,
+    scalars_i: np.ndarray,
+    sensor_idx: int,
+    skipped: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    mount_q = normalize_quaternion(multiply(misalignment_i, orientation_i))
+    mount = quaternion_to_dcm(mount_q)
+    r = np.zeros((3, 3))
+    for a in range(3):
+        for b in range(3):
+            for k in range(3):
+                r[a, b] += chol_i[a, k] * chol_i[b, k]
+    h = np.zeros((3, 7))
+    if kind == SENSOR_GYROSCOPE:
+        h[:, 4:] = mount
+        residual = value - bias_i[:3] - mount @ w
+    else:
+        residual = _tracker_residual(q, value, mount_q)
+        h[:, :4] = tracker_jacobian(q, residual, mount_q)
+    if saturated(kind, value, scalars_i):
+        residual, r, keep = linear_observation(value, scalars_i, residual, r, h, p)
+        if not np.any(keep):
+            return q, w, p
+    hp = h @ p
+    innovation = hp @ h.T + r
+    solved, ok = innovation_solve(innovation, hp)
+    if not ok:
+        if skipped is not None:
+            skipped[sensor_idx] += 1.0
+        else:
+            report_skipped_update(sensor_idx)
+        return q, w, p
+    gain = solved.T
+    delta = gain @ residual
+    try:
+        normalize_quaternion(q)
+        q_next, w_next, p_next = _apply_correction(q, w, p, h, r, gain, delta)
+    except Exception:  # noqa: BLE001 - Numba allows only Exception; skip the reading
+        if skipped is not None:
+            skipped[sensor_idx] += 1.0
+        else:
+            report_skipped_update(sensor_idx)
+        return q, w, p
+    return q_next, w_next, p_next
+
+
+def step_py(
+    q: np.ndarray,
+    w: np.ndarray,
+    p: np.ndarray,
+    acceleration_psd: np.ndarray,
+    dt: float,
+    readings: np.ndarray,
+    sensor_config: tuple[np.ndarray, ...],
+    references: np.ndarray | None = None,
+    model: tuple[np.ndarray, ...] | None = None,
+    inputs: tuple[np.ndarray, ...] | None = None,
+    skipped: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Python counterpart of ``step`` (no diagnostics) compiling only active kernels."""
+    if model is not None and model[0][0] == 1:
+        q, w, p = predict_dynamics(q, w, p, acceleration_psd, dt, model, inputs)
+    else:
+        q, w, p = predict(q, w, p, acceleration_psd, dt)
+    (
+        code,
+        orientation,
+        misalignment,
+        bias,
+        chol,
+        _normal,
+        _fov,
+        _scalars,
+        enabled,
+        offsets,
+        _counts,
+        _starts,
+    ) = sensor_config
+    for i in range(code.size):
+        if not enabled[i]:
+            continue
+        kind = int(code[i])
+        if kind in (
+            SENSOR_MAGNETOMETER,
+            SENSOR_COARSE_SUN_SENSOR,
+            SENSOR_FINE_SUN_SENSOR,
+            SENSOR_FINE_EARTH_SENSOR,
+        ):
+            q, w, p = update_direction(
+                q, w, p, readings, sensor_config, references, True, i, 0, None, skipped
+            )
+            continue
+        if kind != SENSOR_GYROSCOPE and kind != SENSOR_AUTONOMOUS_STAR_TRACKER:
+            continue
+        value = readings[int(offsets[i]) : int(offsets[i]) + int(SENSOR_WIDTHS[kind])]
+        if kind == SENSOR_AUTONOMOUS_STAR_TRACKER and value.size == 4 and not np.any(value):
+            continue
+        if not np.all(np.isfinite(value)):
+            continue
+        q, w, p = _ekf_gyro_or_tracker(
+            q,
+            w,
+            p,
+            kind,
+            value,
+            orientation[i],
+            misalignment[i],
+            bias[i],
+            chol[i],
+            _scalars[i],
+            i,
+            skipped,
+        )
     return q, w, p

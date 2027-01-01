@@ -30,7 +30,9 @@ def history_index(tick: int, stride: int, rows: int) -> int:
 
 
 @njit(cache=True, inline="always")
-def prepare_history_row(tick, stride, clean, reading, estimates):
+def prepare_history_row(
+    tick: int, stride: int, clean: np.ndarray, reading: np.ndarray, estimates: np.ndarray
+) -> int:
     """Clear recycled rows before disabled sensors or inactive filters skip writes."""
     row = history_index(tick, stride, clean.shape[0])
     if stride > 1 and row >= clean.shape[0] - 2:

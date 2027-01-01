@@ -11,6 +11,7 @@ from numba import njit
 from numba.extending import register_jitable
 
 from GenADCS.backends.python.config.dynamics_config import DynamicsConfig
+from GenADCS.backends.python.dynamics._body_disturbances import disturbance_draw
 from GenADCS.backends.python.dynamics.drag_model.projected_area import (
     projected_area_drag_force,
     projected_area_drag_torque,
@@ -82,7 +83,6 @@ from GenADCS.backends.python.helpers.math.frames.frames import (
     body_to_inertial,
     quaternion_to_dcm,
 )
-from GenADCS.backends.python.dynamics._body_disturbances import disturbance_draw
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
 from GenADCS.backends.shared import _runtime_spec as layout
 from GenADCS.backends.shared._runtime_spec import (
@@ -348,7 +348,12 @@ def _stage_runtime(runtime: _Runtime):
     return _LocalStageRuntime._make(_local_stage_values(runtime))
 
 
-@njit(cache=True, nogil=True, inline="always")
+# The derivative-chain helpers below are standalone ``@njit`` functions, not
+# ``inline="always"``: inlining them (and ``rk4_with_wheel_events``) into
+# every caller duplicated ``_derivative`` four times per RK4 step, each copy
+# re-typing the environment/force/torque chain, and blew up compile time
+# and RSS.  A compiled call per stage is negligible next to the numpy work.
+@njit(cache=True, nogil=True)
 def _environment_conditions(
     position: np.ndarray, velocity: np.ndarray, epoch_jd: float, p: _Runtime
 ) -> tuple[float, np.ndarray, np.ndarray, np.ndarray, float, np.ndarray]:
@@ -436,7 +441,7 @@ def _environment_conditions(
     return density, relative_velocity, sun, moon, illumination, field
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(cache=True, nogil=True)
 def _force_acceleration(
     position: np.ndarray,
     q: np.ndarray,
@@ -477,7 +482,7 @@ def _force_acceleration(
     return acceleration + force / p.mass
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(cache=True, nogil=True)
 def _body_torque(
     position: np.ndarray,
     q: np.ndarray,
@@ -543,7 +548,7 @@ def _body_torque(
     return torque
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(cache=True, nogil=True)
 def _internal_derivative(
     dy: np.ndarray,
     y: np.ndarray,
@@ -568,7 +573,7 @@ def _internal_derivative(
         )
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(cache=True, nogil=True)
 def _project_wheel_momentum(y: np.ndarray, p: _Runtime) -> None:
     """Keep wheel momentum states within their ADCS-defined limits.
 
@@ -587,7 +592,7 @@ def _project_wheel_momentum(y: np.ndarray, p: _Runtime) -> None:
     y[layout.RATES] += p.inverse_inertia @ clipped
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(cache=True, nogil=True)
 def _wheel_derivative(
     dy: np.ndarray,
     y: np.ndarray,
@@ -656,7 +661,7 @@ def _wheel_derivative(
         )
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(cache=True, nogil=True)
 def _force_and_torque(
     position: np.ndarray,
     rot: np.ndarray,
@@ -804,7 +809,7 @@ def _derivative(
     return dy
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(cache=True, nogil=True)
 def _wheel_step_fraction(start: np.ndarray, trial: np.ndarray, p: _Runtime) -> float:
     """Estimate the earliest crossing, transferring roundoff at a stop to the body."""
     fraction = 1.0
@@ -831,6 +836,10 @@ def _wheel_step_fraction(start: np.ndarray, trial: np.ndarray, p: _Runtime) -> f
     return fraction
 
 
+# Inline only this wrapper: it binds the ``rates`` callback, so a standalone
+# entry cannot be cached (Numba treats the dispatcher as a dynamic global),
+# while inlining into ``_rk4_step`` keeps that entry cacheable.  The heavy
+# helpers it calls stay standalone, so the four stages do not duplicate them.
 @njit(cache=True, nogil=True, inline="always")
 def rk4_with_wheel_events(
     y: np.ndarray,
@@ -903,14 +912,14 @@ def rk4_with_wheel_events(
 class _SelectedModels(NamedTuple):
     """The one instance of each built-in model type that the kernels apply."""
 
-    drag_force: "ProjectedAreaDragForceModel | SentmanDragForceModel | None"
-    drag_torque: "ProjectedAreaDragTorqueModel | SentmanDragTorqueModel | None"
-    srp_force: "ProjectedAreaSRPForceModel | None"
-    srp_torque: "ProjectedAreaSRPTorqueModel | None"
-    gravity_gradient: "StaticGravityGradientModel | None"
-    residual_dipole: "StaticResidualDipoleModel | None"
-    third_body: "LunisolarForceModel | None"
-    zonal: "ZonalForceModel | None"
+    drag_force: ProjectedAreaDragForceModel | SentmanDragForceModel | None
+    drag_torque: ProjectedAreaDragTorqueModel | SentmanDragTorqueModel | None
+    srp_force: ProjectedAreaSRPForceModel | None
+    srp_torque: ProjectedAreaSRPTorqueModel | None
+    gravity_gradient: StaticGravityGradientModel | None
+    residual_dipole: StaticResidualDipoleModel | None
+    third_body: LunisolarForceModel | None
+    zonal: ZonalForceModel | None
 
 
 def _check_model_counts(force_models: list[object], torque_models: list[object]) -> None:

@@ -13,8 +13,9 @@ from typing import Any, NamedTuple
 import numpy as np
 from numba import njit
 
-from ...sensors.sensor_config import SensorConfig
 from GenADCS.backends.shared import _runtime_spec as layout
+
+from ...sensors.sensor_config import SensorConfig
 from ...sensors.wheel_speed import WheelTelemetry, prepare_wheel_telemetry
 from .base import (
     ORBIT_NONE,
@@ -201,6 +202,23 @@ def orbit_tick(
     if rt.sources.selected and rt.use_estimated:
         return np.full(6, np.nan)
     return y[layout.ORBIT].copy()
+
+
+def orbit_tick_py(
+    rt: OrbitRuntime,
+    y: np.ndarray,
+    julian_date: float,
+    dt: float,
+    reading_row: np.ndarray,
+    sensor_config: SensorConfig,
+    estimates_row: np.ndarray,
+) -> np.ndarray:
+    """Python wrapper that skips compiling ``orbit_tick`` when no orbit filter exists."""
+    if rt.kind == ORBIT_NONE:
+        if rt.sources.selected and rt.use_estimated:
+            return np.full(6, np.nan)
+        return y[layout.ORBIT].copy()
+    return orbit_tick(rt, y, julian_date, dt, reading_row, sensor_config, estimates_row)
 
 
 @njit(cache=True, nogil=True, inline="always")

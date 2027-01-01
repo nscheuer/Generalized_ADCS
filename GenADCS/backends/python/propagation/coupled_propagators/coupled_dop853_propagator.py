@@ -7,15 +7,12 @@ Ordinary Differential Equations I: Nonstiff Problems", 2nd rev. ed., Springer,
 """
 
 import math
-from typing import Any, NamedTuple, cast
+from typing import Any, NamedTuple, Self
 
 import numpy as np
-from GenADCS.backends.shared import _runtime_spec as layout
-from GenADCS.backends.shared.simulationresult import control_log as ctrl
 from numba import njit
 from numpy.typing import ArrayLike
 
-from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.wheel_speed import sample_wheel_speeds
 from GenADCS.backends.python.config.dynamics_config import DynamicsConfig
 from GenADCS.backends.python.environment import Environment
 from GenADCS.backends.python.hardware import Satellite
@@ -25,7 +22,7 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.orbit_estimator.r
     goal_state,
     missing_goal_orbit,
     orbit_record_width,
-    orbit_tick,
+    orbit_tick_py,
 )
 from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
     EstimatorLive,
@@ -37,8 +34,9 @@ from GenADCS.backends.python.hardware.ADCS_subsystem.estimator.runtime import (
 from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.sensor_sampling import (
     SensorConfig,
     SensorErrors,
-    sample_sensors,
+    sample_sensors_py,
 )
+from GenADCS.backends.python.hardware.ADCS_subsystem.sensors.wheel_speed import sample_wheel_speeds
 from GenADCS.backends.python.hardware.ADCS_subsystem.state_machine import ADCSSMRuntime
 from GenADCS.backends.python.hardware.OBC_subsystem.runtime import OBCRuntime
 from GenADCS.backends.python.helpers.math.time._time_grid import (
@@ -48,14 +46,16 @@ from GenADCS.backends.python.helpers.math.time._time_grid import (
 )
 from GenADCS.backends.python.propagation._control_loop import (
     allocate_control_logs,
-    record_control_row,
-    step_ctrl,
-    step_obc_and_sm,
+    record_control_row_py,
+    step_ctrl_py,
+    step_obc_and_sm_py,
 )
 from GenADCS.backends.python.propagation._sensor_history import (
     prepare_history_row,
 )
 from GenADCS.backends.python.state import State
+from GenADCS.backends.shared import _runtime_spec as layout
+from GenADCS.backends.shared.simulationresult import control_log as ctrl
 
 from ._coupled_dynamics import (
     SECONDS_PER_DAY,
@@ -78,10 +78,10 @@ from ._coupled_dynamics import (
 )
 from ._dop853_coefficients import E3, E5, A, B, C
 from ._dop853_dense_coefficients import A_EXTRA, C_EXTRA, D
-from ._estimator_tick import estimator_tick
+from ._estimator_tick import estimator_tick_py
 from ._state_layout import pack_state, unpack_state
-from .coupled_rk4_propagator import _stage_runtime
 from .coupled_rk4_propagator import (
+    _stage_runtime,  # pyright: ignore[reportPrivateUsage] -- shared with the RK4 propagator.
     initial_tick,
     new_feedforward,
     prepare_loop,
@@ -120,9 +120,7 @@ def _dop853_attempt(
             if coefficient != 0.0:
                 for component in range(components):
                     candidate[component] += coefficient * stages[previous, component]
-        stages[stage, :] = _derivative(
-            candidate, epoch_jd + C[stage] * h / SECONDS_PER_DAY, p
-        )
+        stages[stage, :] = _derivative(candidate, epoch_jd + C[stage] * h / SECONDS_PER_DAY, p)
 
     candidate[:] = y
     for stage in range(12):
@@ -140,9 +138,7 @@ def _dop853_attempt(
     norm5_squared = 0.0
     norm3_squared = 0.0
     for component in range(components):
-        scale = atol[component] + rtol * max(
-            abs(y[component]), abs(candidate[component])
-        )
+        scale = atol[component] + rtol * max(abs(y[component]), abs(candidate[component]))
         err5 = 0.0
         err3 = 0.0
         for stage in range(13):
@@ -154,9 +150,7 @@ def _dop853_attempt(
         error_norm = 0.0
     else:
         error_norm = (
-            abs(h)
-            * norm5_squared
-            / np.sqrt((norm5_squared + 0.01 * norm3_squared) * components)
+            abs(h) * norm5_squared / np.sqrt((norm5_squared + 0.01 * norm3_squared) * components)
         )
     return next_f, error_norm
 
@@ -273,7 +267,7 @@ class _QuietBar:
     def __init__(self, *args: object, **kwargs: object) -> None:
         pass
 
-    def __enter__(self) -> "_QuietBar":
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *exc: object) -> None:
@@ -282,8 +276,11 @@ class _QuietBar:
     def update(self, n: int = 1) -> None:
         return None
 
+    def close(self) -> None:
+        return None
 
-#: ``_integrate_adaptive_chunk`` arguments, grouped so a call stays below the
+
+#: Adaptive integration arguments, grouped so a call stays below the
 #: 30 arguments that Python passes as ``f(*args)``, which Numba cannot inline.
 #: The runtime and the stage runtime stay separate arguments. Integration:
 #: start date, end time, tolerances, step limits and the base clock step.
@@ -372,7 +369,7 @@ def _first_stops(
     )
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(cache=True, nogil=True)
 def _trial_step(
     t: float,
     h: float,
@@ -409,7 +406,7 @@ def _trial_step(
     return step, event_limited, cut_short, boundary_limited
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(cache=True, nogil=True)
 def _next_step_size(
     h: float,
     step: float,
@@ -435,7 +432,7 @@ def _next_step_size(
     return h
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(cache=True, nogil=True)
 def _accepted_time(
     start_time: float,
     step: float,
@@ -504,7 +501,7 @@ def _grow_records(
     return capacity, (times, states, sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log)
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(cache=True, nogil=True)
 def _tick_schedule(
     t: float,
     dt_base: float,
@@ -549,8 +546,20 @@ def _tick_schedule(
     return sensor_index, on_ctrl, on_obc, on_adcs_sm, tick_time
 
 
+class _ChunkArguments(NamedTuple):
+    """Argument groups for one adaptive integration run."""
+
+    p: _Runtime
+    stages: Any
+    run: _RunGroup
+    sampling: _SamplingGroup
+    estimation: _EstimationGroup
+    control: _ControlGroup
+    work: _WorkGroup
+
+
 @njit(cache=True, nogil=True)
-def _integrate_adaptive_chunk(
+def _integrate_adaptive_dynamics(
     y: np.ndarray,
     f: np.ndarray,
     t: float,
@@ -561,83 +570,33 @@ def _integrate_adaptive_chunk(
     p: _Runtime,
     stages: Any,
     run: _RunGroup,
-    sampling: _SamplingGroup,
-    estimation: _EstimationGroup,
-    control: _ControlGroup,
-    work: _WorkGroup,
-) -> _ChunkResult:
-    """Store accepted states while all adaptive trial steps stay inside Numba.
+    sample_interval: float,
+    sensor_interval: float,
+    seed: int,
+    output_every: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float, float, int, int, bool, int]:
+    """Adaptive DOP853 dynamics-only span that stops at the next scheduled tick.
 
-    ``sample_idx`` is the index of the next stop (0 derives it from ``t``); the
-    updated index is returned so a chunked run carries it to the next chunk.
-    The chunk size counts accepted steps. The run budget counts every attempt,
-    including rejected steps, and carries over across chunk boundaries.
+    Zero ADCS/OBC/sensor/estimator/controller code is reachable from here, so
+    bare runs and active runs alike compile only the plant integrator.
     """
     initial_jd, tf, rtol, atol, max_step, min_step, dt_base = run
-    (
-        sample_interval,
-        sensor_interval,
-        sensor_config,
-        sensor_errors,
-        clean,
-        reading,
-        seed,
-        history_every,
-        output_every,
-    ) = sampling
-    est_rt, est_inherit, est_work, live, cov_start, estimates, estimator_flags, orbit_rt = (
-        estimation
-    )
-    (
-        ctrl_rt,
-        adcs_sm_runtime,
-        obc_runtime,
-        default_ctrl_idx,
-        obc_every,
-        adcs_sm_every,
-        base_wheel_max,
-        base_mtq_max,
-        ctrl_log_flags,
-    ) = control
-    (
-        obc_work,
-        adcs_work,
-        ctrl_work,
-        rw_enabled,
-        mtq_enabled,
-        sm_scalars,
-        last_ff_torque,
-        last_ff_q,
-        last_ff_w,
-        last_ref_torque,
-    ) = work
-    capacity = min(max_accepted_steps + 1, 1024)
-    capacity = max(capacity, 1)
+    capacity = max(min(max_accepted_steps + 1, 1024), 1)
     times = np.empty(capacity, dtype=np.float64)
     states = np.empty((capacity, y.size), dtype=np.float64)
-    has_sm = obc_every > 0 or adcs_sm_every > 0
-    sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log = allocate_control_logs(
-        capacity, p.wheel_commands.size, p.dipole_commands.size, has_sm, ctrl_log_flags
-    )
     times[0] = t
     states[0, :] = y
-    # Keep y available for the initial wheel-limit event, but never reuse
-    # the caller's initial row as scratch. Alternate two private buffers.
     candidate = np.empty_like(y)
     spare = np.empty_like(y)
     derivatives = np.empty((16, y.size), dtype=np.float64)
     coeff = np.empty((7, y.size), dtype=np.float64)
     dense_work = np.empty_like(y)
-    # A chunk starts at an accepted endpoint. Observations there have already
-    # been emitted, including times within the grid roundoff window.
-    output_index = 0
-    if output_every:
-        output_index = split_duration(t, dt_base)[0] // output_every + 1
+    output_index = split_duration(t, dt_base)[0] // output_every + 1 if output_every else 0
     count = 1
     accepted = 0
     (
-        sample_every,
-        sensor_every,
+        _sample_every,
+        _sensor_every,
         sample_idx,
         next_sample,
         hold_interval,
@@ -646,7 +605,8 @@ def _integrate_adaptive_chunk(
     ) = _first_stops(
         t, dt_base, sample_interval, sensor_interval, sample_idx, p.disturbance_factors.shape[0]
     )
-
+    hit_tick = False
+    tick_sample_idx = sample_idx
     while t < tf and accepted < max_accepted_steps:
         if trials_left <= 0:
             raise ValueError("DOP853 exceeded maximum trials")
@@ -666,7 +626,6 @@ def _integrate_adaptive_chunk(
             next_hold,
             event_step,
         )
-
         next_f, error = _dop853_attempt(
             y,
             f,
@@ -681,13 +640,11 @@ def _integrate_adaptive_chunk(
         if not np.isfinite(error):
             raise ValueError("DOP853 produced a nonfinite error estimate")
         if error <= 1.0:
-            hit_sample = (
-                sample_interval > 0.0
-                and abs((t + step) - next_sample) <= GRID_RTOL * abs(t + step)
+            hit_sample = sample_interval > 0.0 and abs((t + step) - next_sample) <= GRID_RTOL * abs(
+                t + step
             )
-            hit_hold = (
-                hold_interval > 0.0
-                and abs((t + step) - next_hold) <= GRID_RTOL * abs(t + step)
+            hit_hold = hold_interval > 0.0 and abs((t + step) - next_hold) <= GRID_RTOL * abs(
+                t + step
             )
             start_time = t
             start = y
@@ -706,22 +663,17 @@ def _integrate_adaptive_chunk(
             candidate, spare = spare, candidate
             f = next_f
             check_integration_state(y, p.radius)
-            # Make room for every crossed observation, including the endpoint.
-            # Only control and physical events can affect the accepted step.
-            end_index = 0
-            if output_every:
-                end_index = split_duration(t, dt_base)[0] // output_every
-                needed = count + max(0, end_index - output_index + 1)
-            else:
-                needed = count + 1
+            end_index = split_duration(t, dt_base)[0] // output_every if output_every else 0
+            needed = count + max(0, end_index - output_index + 1) if output_every else count + 1
             if needed > capacity:
-                records = (times, states, sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log)
-                capacity, records = _grow_records(
-                    needed, count, capacity, records, has_sm, ctrl_log_flags
-                )
-                times, states, sm_trace, ctrl_log, cmd_wheel_log, cmd_dipole_log = records
-            # Interior rows see commands held during the step. A coincident
-            # endpoint row sees the result of the scheduled tick, exactly once.
+                new_cap = max(needed, capacity * 2)
+                new_times = np.empty(new_cap, dtype=np.float64)
+                new_states = np.empty((new_cap, y.size), dtype=np.float64)
+                new_times[:count] = times[:count]
+                new_states[:count, :] = states[:count, :]
+                times = new_times
+                states = new_states
+                capacity = new_cap
             have_dense = False
             while True:
                 save = output_every == 0 or output_index <= end_index
@@ -752,208 +704,32 @@ def _integrate_adaptive_chunk(
                     )
                     check_integration_state(dense_work, p.radius)
                     sample_state = dense_work
-                # Finish interior rows with the old draw, then switch before
-                # the endpoint sensor samples, including on the final tick.
                 if not interior and hit_hold:
                     hold_tick += 1
                     next_hold = (hold_tick + 1) * hold_interval
                     refresh_body_disturbances(p, seed, hold_tick)
-                if not interior and hit_sample:
-                    goal_y = y
-                    sensor_index, on_ctrl, on_obc, on_adcs_sm, tick_time = _tick_schedule(
-                        t,
-                        dt_base,
-                        sample_idx,
-                        sample_every,
-                        sensor_interval,
-                        sensor_every,
-                        history_every,
-                        clean.shape[0],
-                        obc_every,
-                        adcs_sm_every,
-                    )
-                    obc_interval = dt_base * obc_every
-                    jd_now = initial_jd + tick_time / SECONDS_PER_DAY
-                    # As in the C++ and Rust loops: the state machines step first
-                    # (the OBC sees the previous tick's estimate), then the sensors
-                    # are sampled, the estimator of the active mode is switched in
-                    # and updated, and the controller runs on that estimate.
-                    if on_obc or on_adcs_sm:
-                        loaded = est_work[0]
-                        kind = int(est_rt.kinds[loaded]) if loaded >= 0 else 0
-                        (
-                            sm_scalars[1],
-                            sm_scalars[2],
-                            sm_scalars[3],
-                            sm_scalars[4],
-                            sm_scalars[5],
-                        ) = step_obc_and_sm(
-                            y,
-                            tick_time,
-                            jd_now,
-                            obc_interval,
-                            on_obc,
-                            on_adcs_sm,
-                            p,
-                            sensor_config,
-                            adcs_sm_runtime,
-                            obc_runtime,
-                            obc_work,
-                            adcs_work,
-                            kind,
-                            live.q,
-                            live.w,
-                            int(sm_scalars[1]),
-                            int(sm_scalars[2]),
-                            int(sm_scalars[3]),
-                            int(sm_scalars[4]),
-                            int(sm_scalars[5]),
-                            rw_enabled,
-                            mtq_enabled,
-                            base_wheel_max,
-                            base_mtq_max,
-                            ctrl_rt,
-                            est_rt.thruster_changes,
-                            live_trace(est_rt, live, est_work),
-                            est_work,
-                            orbit_rt,
-                        )
-                    if on_ctrl:
-                        row = prepare_history_row(
-                            sensor_index, history_every, clean, reading, estimates
-                        )
-                        sample_sensors(
-                            y,
-                            jd_now,
-                            p,
-                            sensor_config,
-                            clean[row],
-                            reading[row],
-                            seed,
-                            sensor_index,
-                            sensor_errors,
-                        )
-                        assert orbit_rt is not None
-                        sample_wheel_speeds(orbit_rt.wheels, y, seed, sensor_index, sensor_interval)
-                        orbit = orbit_tick(
-                            orbit_rt,
-                            y,
-                            jd_now,
-                            sensor_interval,
-                            reading[row],
-                            sensor_config,
-                            estimates[row],
-                        )
-                        goal_y = goal_state(y, orbit)
-                        mode = int(sm_scalars[2])
-                        if adcs_sm_runtime.enabled:
-                            est_idx = adcs_sm_runtime.mode_default_estimator[mode]
-                            reset_est = bool(adcs_sm_runtime.mode_reset_estimator[mode])
-                        else:
-                            est_idx = est_inherit
-                            reset_est = False
-                        kind = estimator_tick(
-                            est_idx,
-                            mode,
-                            reset_est,
-                            est_work,
-                            est_rt,
-                            live,
-                            y,
-                            jd_now,
-                            sensor_interval,
-                            p,
-                            sensor_config,
-                            reading[row],
-                            estimator_flags,
-                            estimates,
-                            sensor_index,
-                            cov_start,
-                            orbit[0:3],
-                            orbit_record_width(orbit_rt),
-                            history_every,
-                            orbit_state=orbit,
-                            orbit_rt=orbit_rt,
-                        )
-                        if ctrl_rt.enabled:
-                            (
-                                sm_scalars[0],
-                                ff_t,
-                                ff_q,
-                                ff_w,
-                                ref_t,
-                            ) = step_ctrl(
-                                y,
-                                tick_time,
-                                jd_now,
-                                sensor_interval,
-                                True,
-                                p,
-                                sensor_config,
-                                reading[row],
-                                kind,
-                                live.q,
-                                live.w,
-                                ctrl_rt,
-                                adcs_sm_runtime,
-                                ctrl_work,
-                                default_ctrl_idx,
-                                int(sm_scalars[0]),
-                                int(sm_scalars[2]),
-                                int(sm_scalars[3]),
-                                last_ff_torque,
-                                last_ff_q,
-                                last_ff_w,
-                                last_ref_torque,
-                                goal_y,
-                                missing_goal_orbit(orbit_rt),
-                                orbit_rt=orbit_rt,
-                                est_work=est_work,
-                                loaded_kind=loaded_estimator_kind(est_rt, est_work),
-                            )
-                            last_ff_torque[:] = ff_t
-                            last_ff_q[:] = ff_q
-                            last_ff_w[:] = ff_w
-                            last_ref_torque[:] = ref_t
-                    if (
-                        not hit_hold
-                        and t < tf
-                        and (on_obc or on_adcs_sm or (on_ctrl and ctrl_rt.enabled))
-                    ):
-                        f = _derivative(y, jd_now, stages)
-                    sample_idx += 1
-                    next_sample = (sample_idx * sample_every) * dt_base
                 if save:
-                    record_control_row(
-                        count,
-                        sample_state,
-                        initial_jd + sample_time / SECONDS_PER_DAY,
-                        p,
-                        adcs_sm_runtime,
-                        obc_every,
-                        adcs_sm_every,
-                        int(sm_scalars[1]),
-                        int(sm_scalars[2]),
-                        int(sm_scalars[3]),
-                        ctrl_log_flags,
-                        sm_trace,
-                        ctrl_log,
-                        cmd_wheel_log,
-                        cmd_dipole_log,
-                        last_ff_torque,
-                        last_ff_q,
-                        last_ff_w,
-                        last_ref_torque,
-                    )
                     times[count] = sample_time
                     states[count, :] = sample_state
                     count += 1
                 if not interior:
                     break
+            accepted += 1
+            h = _next_step_size(h, step, error, max_step, min_step, cut_short, boundary_limited)
+            # Refresh ``f`` for the draw just switched in, even when a sample
+            # tick lands on the same boundary: the caller refreshes it again
+            # only if a control tick changes the held commands. Without this
+            # the next trial starts from the previous draw's derivative and
+            # the step shrinks below ``min_step``.
             if hit_hold and t < tf:
                 f = _derivative(y, initial_jd + t / SECONDS_PER_DAY, stages)
-            accepted += 1
-        h = _next_step_size(h, step, error, max_step, min_step, cut_short, boundary_limited)
+            if hit_sample:
+                hit_tick = True
+                tick_sample_idx = sample_idx
+                sample_idx += 1
+                break
+        else:
+            h = _next_step_size(h, step, error, max_step, min_step, cut_short, boundary_limited)
     return (
         times[:count],
         states[:count, :],
@@ -961,58 +737,14 @@ def _integrate_adaptive_chunk(
         f,
         t,
         h,
-        sm_trace[:count, :],
-        ctrl_log[:count, :],
-        cmd_wheel_log[:count, :],
-        cmd_dipole_log[:count, :],
         sample_idx,
         trials_left,
+        hit_tick,
+        tick_sample_idx,
     )
 
 
-class _ChunkArguments(NamedTuple):
-    """``_integrate_adaptive_chunk`` argument groups for one run."""
-
-    p: _Runtime
-    stages: Any
-    run: _RunGroup
-    sampling: _SamplingGroup
-    estimation: _EstimationGroup
-    control: _ControlGroup
-    work: _WorkGroup
-
-    def call(
-        self,
-        y: np.ndarray,
-        f: np.ndarray,
-        t: float,
-        h: float,
-        steps: int,
-        sample_idx: int,
-        trials_left: int,
-        work: _WorkGroup | None = None,
-    ) -> tuple[Any, ...]:
-        """Run one chunk of at most ``steps`` accepted steps from ``t``."""
-        integrate = cast(Any, _integrate_adaptive_chunk)
-        return integrate(
-            y,
-            f,
-            t,
-            h,
-            steps,
-            sample_idx,
-            trials_left,
-            self.p,
-            self.stages,
-            self.run,
-            self.sampling,
-            self.estimation,
-            self.control,
-            self.work if work is None else work,
-        )
-
-
-def _integrate_adaptive(
+def _integrate_adaptive_py(
     chunk: _ChunkArguments,
     y: np.ndarray,
     f: np.ndarray,
@@ -1025,23 +757,51 @@ def _integrate_adaptive(
     has_sm: bool,
     init_logs: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
 ) -> tuple[np.ndarray, np.ndarray, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
-    """Integrate to ``tf`` in chunks; returns the recorded times, states and logs.
-
-    The rows of each chunk after its first (the previous endpoint) are joined
-    to the initial rows ``init_logs``. A fixed output grid ends with a row at
-    ``tf``.
-    """
-    ctrl_log_flags = chunk.control[8]
-    t = 0.0
-    trials_left = MAX_DOP853_TRIALS
-    if progress:
-        from tqdm import tqdm
-
-        with tqdm(total=1, desc="Compiling Numba kernels", unit="stage") as bar:
-            chunk.call(y, f, t, h, 0, 0, trials_left, tuple(a.copy() for a in chunk.work))
-            bar.update(1)
-    else:
-        tqdm = _QuietBar
+    """Run DOP853 using ``_integrate_adaptive_dynamics`` between ticks."""
+    p = chunk.p
+    stages = chunk.stages
+    run = chunk.run
+    initial_jd = run[0]
+    (
+        sample_interval,
+        sensor_interval,
+        sensor_config,
+        sensor_errors,
+        clean,
+        reading,
+        seed,
+        history_every,
+        _out_ev,
+    ) = chunk.sampling
+    est_rt, est_inherit, est_work, live, cov_start, estimates, estimator_flags, orbit_rt = (
+        chunk.estimation
+    )
+    (
+        ctrl_rt,
+        adcs_sm_runtime,
+        obc_runtime,
+        default_ctrl_idx,
+        obc_every,
+        adcs_sm_every,
+        base_wheel_max,
+        base_mtq_max,
+        ctrl_log_flags,
+    ) = chunk.control
+    (
+        obc_work,
+        adcs_work,
+        ctrl_work,
+        rw_enabled,
+        mtq_enabled,
+        sm_scalars,
+        last_ff_torque,
+        last_ff_q,
+        last_ff_w,
+        last_ref_torque,
+    ) = chunk.work
+    sample_every = round(sample_interval / dt) if (dt > 0.0 and sample_interval > 0.0) else 0
+    sensor_every = round(sensor_interval / dt) if (dt > 0.0 and sensor_interval > 0.0) else 0
+    need_ctrl_log = bool(has_sm or ctrl_log_flags)
     init_sm_trace, init_ctrl_log, init_cmd_wheel, init_cmd_dipole = init_logs
     time_parts = [np.array([0.0])]
     state_parts = [y.reshape(1, y.size)]
@@ -1049,51 +809,318 @@ def _integrate_adaptive(
     ctrl_parts = [init_ctrl_log] if (ctrl_log_flags & ctrl.FIXED) else []
     wheel_parts = [init_cmd_wheel] if (ctrl_log_flags & ctrl.COMMANDED_WHEEL_TORQUE) else []
     dipole_parts = [init_cmd_dipole] if (ctrl_log_flags & ctrl.COMMANDED_MAGNETIC_DIPOLE) else []
+    t = 0.0
+    trials_left = MAX_DOP853_TRIALS
+    sample_idx = 0
     full_steps, remainder = split_duration(tf, dt)
     main_step_count = full_steps + int(remainder > 0.0)
     completed_main_steps = 0
-    sample_idx = 0
-    with tqdm(
-        total=main_step_count,
-        desc="Running Python (Numba)",
-        unit="step",
-        dynamic_ncols=True,
-        mininterval=0.1,
-        miniters=1,
-    ) as bar:
-        while t < tf:
-            (
-                times,
-                states,
+    if progress:
+        from tqdm import tqdm
+
+        with tqdm(total=1, desc="Compiling Numba kernels", unit="stage") as bar:
+            _integrate_adaptive_dynamics(
                 y,
                 f,
-                new_t,
+                t,
                 h,
-                sm_chunk,
-                ctrl_chunk,
-                wheel_chunk,
-                dipole_chunk,
+                0,
                 sample_idx,
                 trials_left,
-            ) = chunk.call(y, f, t, h, chunk_steps, sample_idx, trials_left)
-            # Do not retain the backing capacity of sparse progress chunks.
-            if times.size > 1:
+                p,
+                stages,
+                run,
+                sample_interval,
+                sensor_interval,
+                seed,
+                output_every,
+            )
+            bar.update(1)
+        bar = tqdm(
+            total=main_step_count,
+            desc="Running Python (Numba)",
+            unit="step",
+            dynamic_ncols=True,
+            mininterval=0.1,
+            miniters=1,
+        )
+    else:
+        bar = _QuietBar(total=main_step_count)
+    try:
+        while t < tf:
+            (times, states, y, f, new_t, h, sample_idx, trials_left, hit_tick, tick_sample_idx) = (
+                _integrate_adaptive_dynamics(
+                    y,
+                    f,
+                    t,
+                    h,
+                    chunk_steps,
+                    sample_idx,
+                    trials_left,
+                    p,
+                    stages,
+                    run,
+                    sample_interval,
+                    sensor_interval,
+                    seed,
+                    output_every,
+                )
+            )
+            t = new_t
+            n_new = times.size - 1
+            # The dynamics span stops at the tick, but its last output row is
+            # the tick only when a row lands on ``t``. A tick between output
+            # rows leaves every returned row held from before the tick.
+            last_is_tick = (
+                hit_tick and n_new > 0 and abs(float(times[-1]) - t) <= GRID_RTOL * abs(t)
+            )
+            sm_c: np.ndarray | None = None
+            cl_c: np.ndarray | None = None
+            cw_c: np.ndarray | None = None
+            cd_c: np.ndarray | None = None
+            if n_new > 0:
                 time_parts.append(times[1:].copy())
                 state_parts.append(states[1:, :].copy())
+                if need_ctrl_log:
+                    sm_c, cl_c, cw_c, cd_c = allocate_control_logs(
+                        n_new, p.wheel_commands.size, p.dipole_commands.size, has_sm, ctrl_log_flags
+                    )
+                    # Record rows before the tick with the held values; only a
+                    # row landing on the tick itself gets the new commands.
+                    n_pre = n_new - 1 if last_is_tick else n_new
+                    for k in range(n_pre):
+                        st_k = states[k + 1]
+                        t_k = float(times[k + 1])
+                        record_control_row_py(
+                            k,
+                            st_k,
+                            initial_jd + t_k / SECONDS_PER_DAY,
+                            p,
+                            adcs_sm_runtime,
+                            obc_every,
+                            adcs_sm_every,
+                            int(sm_scalars[1]),
+                            int(sm_scalars[2]),
+                            int(sm_scalars[3]),
+                            ctrl_log_flags,
+                            sm_c,
+                            cl_c,
+                            cw_c,
+                            cd_c,
+                            last_ff_torque,
+                            last_ff_q,
+                            last_ff_w,
+                            last_ref_torque,
+                        )
+            if hit_tick:
+                sensor_index, on_ctrl, on_obc, on_adcs_sm, tick_time = _tick_schedule(
+                    t,
+                    dt,
+                    tick_sample_idx,
+                    sample_every,
+                    sensor_interval,
+                    sensor_every,
+                    history_every,
+                    clean.shape[0],
+                    obc_every,
+                    adcs_sm_every,
+                )
+                obc_interval = dt * obc_every
+                jd_now = initial_jd + tick_time / SECONDS_PER_DAY
+                if on_obc or on_adcs_sm:
+                    loaded = int(est_work[0])
+                    kind = int(est_rt.kinds[loaded]) if loaded >= 0 else 0
+                    (
+                        sm_scalars[1],
+                        sm_scalars[2],
+                        sm_scalars[3],
+                        sm_scalars[4],
+                        sm_scalars[5],
+                    ) = step_obc_and_sm_py(
+                        y,
+                        tick_time,
+                        jd_now,
+                        obc_interval,
+                        bool(on_obc),
+                        bool(on_adcs_sm),
+                        p,
+                        sensor_config,
+                        adcs_sm_runtime,
+                        obc_runtime,
+                        obc_work,
+                        adcs_work,
+                        kind,
+                        live.q,
+                        live.w,
+                        int(sm_scalars[1]),
+                        int(sm_scalars[2]),
+                        int(sm_scalars[3]),
+                        int(sm_scalars[4]),
+                        int(sm_scalars[5]),
+                        rw_enabled,
+                        mtq_enabled,
+                        base_wheel_max,
+                        base_mtq_max,
+                        ctrl_rt,
+                        est_rt.thruster_changes,
+                        float(live_trace(est_rt, live, est_work))
+                        if (on_obc and np.any(est_rt.kinds))
+                        else -1.0,
+                        est_work,
+                        orbit_rt,
+                    )
+                if on_ctrl:
+                    row = int(
+                        prepare_history_row(sensor_index, history_every, clean, reading, estimates)
+                    )
+                    sample_sensors_py(
+                        y,
+                        jd_now,
+                        p,
+                        sensor_config,
+                        clean[row],
+                        reading[row],
+                        seed,
+                        sensor_index,
+                        sensor_errors,
+                    )
+                    sample_wheel_speeds(orbit_rt.wheels, y, seed, sensor_index, sensor_interval)
+                    orbit = orbit_tick_py(
+                        orbit_rt,
+                        y,
+                        jd_now,
+                        sensor_interval,
+                        reading[row],
+                        sensor_config,
+                        estimates[row],
+                    )
+                    goal_y = goal_state(y, orbit)
+                    mode = int(sm_scalars[2])
+                    if adcs_sm_runtime.enabled:
+                        est_idx = int(adcs_sm_runtime.mode_default_estimator[mode])
+                        reset_est = bool(adcs_sm_runtime.mode_reset_estimator[mode])
+                    else:
+                        est_idx = est_inherit
+                        reset_est = False
+                    kind = estimator_tick_py(
+                        est_idx,
+                        mode,
+                        reset_est,
+                        est_work,
+                        est_rt,
+                        live,
+                        y,
+                        jd_now,
+                        sensor_interval,
+                        p,
+                        sensor_config,
+                        reading[row],
+                        estimator_flags,
+                        estimates,
+                        sensor_index,
+                        cov_start,
+                        orbit[0:3],
+                        int(orbit_record_width(orbit_rt)),
+                        history_every,
+                        orbit_state=orbit,
+                        orbit_rt=orbit_rt,
+                    )
+                    if ctrl_rt.enabled:
+                        (
+                            sm_scalars[0],
+                            ff_t,
+                            ff_q,
+                            ff_w,
+                            ref_t,
+                        ) = step_ctrl_py(
+                            y,
+                            tick_time,
+                            jd_now,
+                            sensor_interval,
+                            True,
+                            p,
+                            sensor_config,
+                            reading[row],
+                            kind,
+                            live.q,
+                            live.w,
+                            ctrl_rt,
+                            adcs_sm_runtime,
+                            ctrl_work,
+                            default_ctrl_idx,
+                            int(sm_scalars[0]),
+                            int(sm_scalars[2]),
+                            int(sm_scalars[3]),
+                            last_ff_torque,
+                            last_ff_q,
+                            last_ff_w,
+                            last_ref_torque,
+                            goal_y,
+                            bool(missing_goal_orbit(orbit_rt)),
+                            orbit_rt=orbit_rt,
+                            est_work=est_work,
+                            loaded_kind=int(loaded_estimator_kind(est_rt, est_work)),
+                        )
+                        last_ff_torque[:] = ff_t
+                        last_ff_q[:] = ff_q
+                        last_ff_w[:] = ff_w
+                        last_ref_torque[:] = ref_t
+                if t < tf and (on_obc or on_adcs_sm or (on_ctrl and ctrl_rt.enabled)):
+                    f = _derivative(y, jd_now, stages)
+                if (
+                    last_is_tick
+                    and need_ctrl_log
+                    and sm_c is not None
+                    and cl_c is not None
+                    and cw_c is not None
+                    and cd_c is not None
+                ):
+                    k = n_new - 1
+                    record_control_row_py(
+                        k,
+                        states[k + 1],
+                        initial_jd + float(times[k + 1]) / SECONDS_PER_DAY,
+                        p,
+                        adcs_sm_runtime,
+                        obc_every,
+                        adcs_sm_every,
+                        int(sm_scalars[1]),
+                        int(sm_scalars[2]),
+                        int(sm_scalars[3]),
+                        ctrl_log_flags,
+                        sm_c,
+                        cl_c,
+                        cw_c,
+                        cd_c,
+                        last_ff_torque,
+                        last_ff_q,
+                        last_ff_w,
+                        last_ref_torque,
+                    )
+            if (
+                n_new > 0
+                and need_ctrl_log
+                and sm_c is not None
+                and cl_c is not None
+                and cw_c is not None
+                and cd_c is not None
+            ):
                 if has_sm:
-                    sm_parts.append(sm_chunk[1:, :].copy())
+                    sm_parts.append(sm_c)
                 if ctrl_log_flags & ctrl.FIXED:
-                    ctrl_parts.append(ctrl_chunk[1:, :].copy())
+                    ctrl_parts.append(cl_c)
                 if ctrl_log_flags & ctrl.COMMANDED_WHEEL_TORQUE:
-                    wheel_parts.append(wheel_chunk[1:, :].copy())
+                    wheel_parts.append(cw_c)
                 if ctrl_log_flags & ctrl.COMMANDED_MAGNETIC_DIPOLE:
-                    dipole_parts.append(dipole_chunk[1:, :].copy())
-            t = new_t
+                    dipole_parts.append(cd_c)
             current_main_steps = min(main_step_count, split_duration(t, dt)[0])
             if t >= tf:
                 current_main_steps = main_step_count
             bar.update(current_main_steps - completed_main_steps)
             completed_main_steps = current_main_steps
+    finally:
+        if progress:
+            bar.close()
     times = np.concatenate(time_parts)
     states = np.concatenate(state_parts)
     sm_trace = np.concatenate(sm_parts) if has_sm else init_sm_trace
@@ -1162,9 +1189,7 @@ class CoupledDOP853Propagator:
         if self._scalar_atol:
             absolute = np.full(layout.BASE_SIZE, float(absolute), dtype=np.float64)
         if absolute.ndim != 1 or absolute.size < layout.BASE_SIZE:
-            raise ValueError(
-                "atol must be a scalar or vector with at least 13 elements"
-            )
+            raise ValueError("atol must be a scalar or vector with at least 13 elements")
         self.atol = np.ascontiguousarray(absolute)
         if not np.isfinite(self.dt) or self.dt <= 0.0:
             raise ValueError("dt must be finite and positive seconds")
@@ -1174,14 +1199,8 @@ class CoupledDOP853Propagator:
             raise ValueError("atol must contain finite positive values")
         if self.max_step <= 0.0 or np.isnan(self.max_step):
             raise ValueError("max_step must be positive")
-        if (
-            not np.isfinite(self.min_step)
-            or self.min_step <= 0.0
-            or self.min_step > self.max_step
-        ):
-            raise ValueError(
-                "min_step must be finite, positive, and no greater than max_step"
-            )
+        if not np.isfinite(self.min_step) or self.min_step <= 0.0 or self.min_step > self.max_step:
+            raise ValueError("min_step must be finite, positive, and no greater than max_step")
 
     def integrate(
         self,
@@ -1237,10 +1256,7 @@ class CoupledDOP853Propagator:
         tf = float(tf)
         if not np.isfinite(tf) or tf < 0.0:
             raise ValueError("tf must be finite and nonnegative seconds")
-        if progress and (
-            isinstance(progress_chunk_steps, bool)
-            or progress_chunk_steps <= 0
-        ):
+        if progress and (isinstance(progress_chunk_steps, bool) or progress_chunk_steps <= 0):
             raise ValueError("progress_chunk_steps must be a positive integer")
         p = _prepare(satellite, environment, dynamics)
         y = pack_state(state, p.wheel_commands.size)
@@ -1303,9 +1319,7 @@ class CoupledDOP853Propagator:
         # Sample and control in the selected mode without advancing either again.
         mode = int(sm_scalars[2])
         est_idx = (
-            adcs_sm_runtime.mode_default_estimator[mode]
-            if adcs_sm_runtime.enabled
-            else est_inherit
+            adcs_sm_runtime.mode_default_estimator[mode] if adcs_sm_runtime.enabled else est_inherit
         )
         switch_estimator(est_idx, mode, True, est_work, est_rt, live)
         if p.disturbance_factors.shape[0]:
@@ -1342,21 +1356,22 @@ class CoupledDOP853Propagator:
         init_logs = allocate_control_logs(
             1, p.wheel_commands.size, p.dipole_commands.size, has_sm, ctrl_log_flags
         )
-        record_control_row(
-            0,
-            y,
-            state.orbit.julian_date,
-            p,
-            adcs_sm_runtime,
-            obc_every,
-            adcs_sm_every,
-            int(sm_scalars[1]),
-            int(sm_scalars[2]),
-            int(sm_scalars[3]),
-            ctrl_log_flags,
-            *init_logs,
-            *feedforward,
-        )
+        if has_sm or ctrl_log_flags:
+            record_control_row_py(
+                0,
+                y,
+                state.orbit.julian_date,
+                p,
+                adcs_sm_runtime,
+                obc_every,
+                adcs_sm_every,
+                int(sm_scalars[1]),
+                int(sm_scalars[2]),
+                int(sm_scalars[3]),
+                ctrl_log_flags,
+                *init_logs,
+                *feedforward,
+            )
 
         if tf == 0.0:
             return run_outputs(
@@ -1374,10 +1389,7 @@ class CoupledDOP853Propagator:
                 init_logs[1:],
             )
 
-        if record_every is not None and (
-            isinstance(record_every, bool)
-            or record_every < 1
-        ):
+        if record_every is not None and (isinstance(record_every, bool) or record_every < 1):
             raise ValueError("record_every must be a positive integer")
         # Only real clocks limit steps. A passive system can cross multiple
         # records without taking a new step or changing its source of noise.
@@ -1442,7 +1454,7 @@ class CoupledDOP853Propagator:
                 *feedforward,
             ),
         )
-        times, states, logs = _integrate_adaptive(
+        times, states, logs = _integrate_adaptive_py(
             chunk,
             y,
             f,
@@ -1469,7 +1481,6 @@ class CoupledDOP853Propagator:
             ctrl_log_flags,
             logs[1:],
         )
-
 
     def step(
         self,
