@@ -18,6 +18,7 @@ Run from the repository root:
 $ python GenADCS/examples/genadcs_examples/06_coordinate_tracking.py
 Rust: 3+1 coordinate tracking (42.36, -71.06), 501 samples
 final pointing error: 1.108 deg
+final wheel momentum: [-0.00046575] N m s
 ```
 
 ## Figure
