@@ -1,0 +1,153 @@
+@startuml
+' Constellation recording interval ResultsFormat(N) and SimulationResult
+' container structure (HDF5 schema_version = 5).
+' Source: GenADCS/backends/shared/simulationresult/resultsformat.py,
+'         GenADCS/backends/shared/simulationresult/simulationresult.py
+
+left to right direction
+
+!if ($THEME == "dark")
+  !$STEP_PKG_BG = "#111827"
+  !$STEP_PKG_BORDER = "#64748b"
+  !$STEP_PKG_FG = "#cbd5e1"
+
+  !$REC_BG = "#143822"
+  !$REC_BORDER = "#3fb950"
+  !$REC_FG = "#aff5b4"
+
+  !$SKIP_BG = "#1e293b"
+  !$SKIP_BORDER = "#64748b"
+  !$SKIP_FG = "#cbd5e1"
+
+  !$GATE_BG = "#3a250b"
+  !$GATE_BORDER = "#f59e0b"
+  !$GATE_FG = "#fde68a"
+
+  !$RES_PKG_BG = "#0b1f2e"
+  !$RES_PKG_BORDER = "#38bdf8"
+  !$RES_PKG_FG = "#bae6fd"
+
+  !$META_BG = "#102c40"
+  !$META_BORDER = "#38bdf8"
+  !$META_FG = "#bae6fd"
+
+  !$SAT0_BG = "#12322f"
+  !$SAT0_BORDER = "#38b2a3"
+  !$SAT0_FG = "#a3e8df"
+
+  !$SAT1_BG = "#2b1947"
+  !$SAT1_BORDER = "#a78bfa"
+  !$SAT1_FG = "#ddd6fe"
+
+  !$SATN_BG = "#182347"
+  !$SATN_BORDER = "#6685ff"
+  !$SATN_FG = "#bccbff"
+!else
+  !$STEP_PKG_BG = "#f8fafc"
+  !$STEP_PKG_BORDER = "#64748b"
+  !$STEP_PKG_FG = "#334155"
+
+  !$REC_BG = "#d8f3dc"
+  !$REC_BORDER = "#2d9a4a"
+  !$REC_FG = "#14532d"
+
+  !$SKIP_BG = "#f1f5f9"
+  !$SKIP_BORDER = "#64748b"
+  !$SKIP_FG = "#334155"
+
+  !$GATE_BG = "#fff1db"
+  !$GATE_BORDER = "#d97706"
+  !$GATE_FG = "#78350f"
+
+  !$RES_PKG_BG = "#f0f9ff"
+  !$RES_PKG_BORDER = "#0284c7"
+  !$RES_PKG_FG = "#0c4a6e"
+
+  !$META_BG = "#e0f2fe"
+  !$META_BORDER = "#0284c7"
+  !$META_FG = "#0c4a6e"
+
+  !$SAT0_BG = "#e6f4f1"
+  !$SAT0_BORDER = "#2a9d8f"
+  !$SAT0_FG = "#144d46"
+
+  !$SAT1_BG = "#f3e8ff"
+  !$SAT1_BORDER = "#8b5cf6"
+  !$SAT1_FG = "#4c1d95"
+
+  !$SATN_BG = "#e8eeff"
+  !$SATN_BORDER = "#4c6ef5"
+  !$SATN_FG = "#233876"
+!endif
+
+hide stereotype
+
+skinparam rectangle {
+  RoundCorner 10
+  BorderThickness 1.4
+  BackgroundColor<<rec>> $REC_BG
+  BorderColor<<rec>> $REC_BORDER
+  FontColor<<rec>> $REC_FG
+  BackgroundColor<<skip>> $SKIP_BG
+  BorderColor<<skip>> $SKIP_BORDER
+  FontColor<<skip>> $SKIP_FG
+  BackgroundColor<<gate>> $GATE_BG
+  BorderColor<<gate>> $GATE_BORDER
+  FontColor<<gate>> $GATE_FG
+  BackgroundColor<<meta>> $META_BG
+  BorderColor<<meta>> $META_BORDER
+  FontColor<<meta>> $META_FG
+  BackgroundColor<<sat0>> $SAT0_BG
+  BorderColor<<sat0>> $SAT0_BORDER
+  FontColor<<sat0>> $SAT0_FG
+  BackgroundColor<<sat1>> $SAT1_BG
+  BorderColor<<sat1>> $SAT1_BORDER
+  FontColor<<sat1>> $SAT1_FG
+  BackgroundColor<<satn>> $SATN_BG
+  BorderColor<<satn>> $SATN_BORDER
+  FontColor<<satn>> $SATN_FG
+}
+
+skinparam package {
+  RoundCorner 10
+  BorderThickness 1.4
+  BackgroundColor<<steps_pkg>> $STEP_PKG_BG
+  BorderColor<<steps_pkg>> $STEP_PKG_BORDER
+  FontColor<<steps_pkg>> $STEP_PKG_FG
+  BackgroundColor<<res_pkg>> $RES_PKG_BG
+  BorderColor<<res_pkg>> $RES_PKG_BORDER
+  FontColor<<res_pkg>> $RES_PKG_FG
+}
+
+package "Integration Steps  (step size dt)" as steps_pkg <<steps_pkg>> {
+  rectangle "<b>Step 0</b>\n<size:11>t = 0</size>" as s0 <<rec>>
+  rectangle "Step 1\n<size:11>t = dt</size>" as s1 <<skip>>
+  rectangle "...\n<size:11>(1 .. N-1)</size>" as s_mid1 <<skip>>
+  rectangle "<b>Step N</b>\n<size:11>t = N·dt</size>" as sN <<rec>>
+  rectangle "...\n<size:11>(N+1 .. 2N-1)</size>" as s_mid2 <<skip>>
+  rectangle "<b>Step 2N</b>\n<size:11>t = 2N·dt</size>" as s2N <<rec>>
+
+  s0 -[$SKIP_BORDER]-> s1
+  s1 -[$SKIP_BORDER]-> s_mid1
+  s_mid1 -[$SKIP_BORDER]-> sN
+  sN -[$SKIP_BORDER]-> s_mid2
+  s_mid2 -[$SKIP_BORDER]-> s2N
+}
+
+rectangle "<b>ResultsFormat(N)</b>\n<size:11>Record every N-th step</size>\n<size:11>across all S satellites</size>" as gate <<gate>>
+
+package "SimulationResult  (HDF5 schema_version = 5)" as res_pkg <<res_pkg>> {
+  rectangle "<b>Shared Run Attributes & Configuration</b>\n<size:11>epoch_jd · N · backend · configuration</size>" as meta <<meta>>
+  rectangle "<b>satellites['sat_000']</b>  (SatelliteResult)\n<size:11>times_s (M,) · satellite_attitude (M, 4) · satellite_rate (M, 3)</size>\n<size:11>satellite_wheel_momenta (M, W_0) · obc_mode (M, 1) · satellite_config</size>" as r0 <<sat0>>
+  rectangle "<b>satellites['sat_001']</b>  (SatelliteResult)\n<size:11>times_s (M,) · satellite_attitude (M, 4) · satellite_rate (M, 3)</size>\n<size:11>satellite_wheel_momenta (M, W_1) · ... · satellite_config</size>" as r1 <<sat1>>
+  rectangle "<b>satellites['sat_{S-1}']</b>  (SatelliteResult)\n<size:11>times_s (M,) · fields (M, C_i) ... · satellite_config</size>" as rN <<satn>>
+}
+
+s0 -[$REC_BORDER]-> gate
+sN -[$REC_BORDER]-> gate
+s2N -[$REC_BORDER]-> gate
+
+gate -[$GATE_BORDER]-> r0 : <color:$GATE_FG>M rows</color>
+gate -[$GATE_BORDER]-> r1 : <color:$GATE_FG>M rows</color>
+gate -[$GATE_BORDER]-> rN : <color:$GATE_FG>M rows</color>
+@enduml

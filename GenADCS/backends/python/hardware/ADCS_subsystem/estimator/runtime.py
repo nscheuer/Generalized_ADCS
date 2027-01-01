@@ -33,6 +33,8 @@ from GenADCS.backends.python.environment.magnetic_field_model.wmm.wmm import (
 from GenADCS.backends.python.helpers.math.time._time_grid import time_reached
 from GenADCS.backends.python.helpers.math.time.conversions import utc_jd_to_tdb_jd
 from GenADCS.backends.shared._runtime_spec import (
+    ATMOSPHERE_NONE,
+    ATMOSPHERE_NRLMSISE00,
     ATMOSPHERE_SMAD,
     MAGNETIC_CHAOS8,
     MAGNETIC_IGRF14,
@@ -284,12 +286,14 @@ def estimator_inputs(
             environment[12] = smad_density(
                 position, jd, p.atmosphere_altitude_km, p.atmosphere_log_density
             )
-        else:
+        elif p.atmosphere_kind == ATMOSPHERE_NRLMSISE00 or p.atmosphere_kind == ATMOSPHERE_NONE:
             # With no atmosphere configured the runtime supplies 150/150/4.
             f107, f107a, ap = space_weather_indices(
                 jd, p.sw_start_jd, p.sw_f107, p.sw_f107a, p.sw_ap, p.sw_pinned, p.sw_fallback
             )
             environment[12] = nrlmsise00_density(position, jd, f107, f107a, ap)
+        else:
+            raise ValueError("drag requires NRLMSISE00 or SMADAtmosphere")
     if flags & SRP:
         sun = 1000.0 * ephemeris_position(
             BODY_SUN, utc_jd_to_tdb_jd(jd), p.ephemeris_segments, p.ephemeris_times, p.ephemeris_data
@@ -318,6 +322,9 @@ def estimator_inputs(
                 p.magnetic_static_h,
                 p.magnetic_include_static,
             )
+        elif p.magnetic_kind != MAGNETIC_NONE:
+            # Without a model the field stays NaN.
+            raise ValueError("unknown magnetic field kind")
     if flags & THRUSTER:
         # The selected filter knows the issued mask and its own predicted
         # torque per thruster. Its hardware may differ from the plant.

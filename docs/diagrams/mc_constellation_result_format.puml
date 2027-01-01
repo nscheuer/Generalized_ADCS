@@ -1,0 +1,147 @@
+@startuml
+' MonteCarloResult layout for a constellation Monte Carlo study (N runs x S satellites).
+' Source: GenADCS/backends/shared/simulationresult/simulationresult.py,
+'         GenADCS/backends/shared/plotting/plot.py
+
+left to right direction
+
+!if ($THEME == "dark")
+  !$BLUE_PKG_BG = "#0b1f2e"
+  !$BLUE_BG = "#102c40"
+  !$BLUE_BORDER = "#38bdf8"
+  !$BLUE_FG = "#bae6fd"
+
+  !$GREEN_BG = "#143822"
+  !$GREEN_BORDER = "#3fb950"
+  !$GREEN_FG = "#aff5b4"
+
+  !$PURPLE_PKG_BG = "#1e1133"
+  !$PURPLE_BG = "#2b1947"
+  !$PURPLE_BORDER = "#a78bfa"
+  !$PURPLE_FG = "#ddd6fe"
+
+  !$INDIGO_PKG_BG = "#101833"
+  !$INDIGO_BG = "#182347"
+  !$INDIGO_BORDER = "#6685ff"
+  !$INDIGO_FG = "#bccbff"
+
+  !$ROSE_BG = "#3f141e"
+  !$ROSE_BORDER = "#fb7185"
+  !$ROSE_FG = "#fecdd3"
+
+  !$AMBER_BG = "#3a250b"
+  !$AMBER_BORDER = "#f59e0b"
+  !$AMBER_FG = "#fde68a"
+
+  !$TEAL_PKG_BG = "#0b2220"
+  !$TEAL_BG = "#12322f"
+  !$TEAL_BORDER = "#38b2a3"
+  !$TEAL_FG = "#a3e8df"
+!else
+  !$BLUE_PKG_BG = "#f0f9ff"
+  !$BLUE_BG = "#e0f2fe"
+  !$BLUE_BORDER = "#0284c7"
+  !$BLUE_FG = "#0c4a6e"
+
+  !$GREEN_BG = "#d8f3dc"
+  !$GREEN_BORDER = "#2d9a4a"
+  !$GREEN_FG = "#14532d"
+
+  !$PURPLE_PKG_BG = "#faf5ff"
+  !$PURPLE_BG = "#f3e8ff"
+  !$PURPLE_BORDER = "#8b5cf6"
+  !$PURPLE_FG = "#4c1d95"
+
+  !$INDIGO_PKG_BG = "#f4f7ff"
+  !$INDIGO_BG = "#e8eeff"
+  !$INDIGO_BORDER = "#4c6ef5"
+  !$INDIGO_FG = "#233876"
+
+  !$ROSE_BG = "#ffe4e6"
+  !$ROSE_BORDER = "#e11d48"
+  !$ROSE_FG = "#881337"
+
+  !$AMBER_BG = "#fff1db"
+  !$AMBER_BORDER = "#d97706"
+  !$AMBER_FG = "#78350f"
+
+  !$TEAL_PKG_BG = "#f2faf8"
+  !$TEAL_BG = "#e6f4f1"
+  !$TEAL_BORDER = "#2a9d8f"
+  !$TEAL_FG = "#144d46"
+!endif
+
+hide stereotype
+
+skinparam rectangle {
+  RoundCorner 10
+  BorderThickness 1.4
+  BackgroundColor<<blue>> $BLUE_BG
+  BorderColor<<blue>> $BLUE_BORDER
+  FontColor<<blue>> $BLUE_FG
+  BackgroundColor<<green>> $GREEN_BG
+  BorderColor<<green>> $GREEN_BORDER
+  FontColor<<green>> $GREEN_FG
+  BackgroundColor<<purple>> $PURPLE_BG
+  BorderColor<<purple>> $PURPLE_BORDER
+  FontColor<<purple>> $PURPLE_FG
+  BackgroundColor<<indigo>> $INDIGO_BG
+  BorderColor<<indigo>> $INDIGO_BORDER
+  FontColor<<indigo>> $INDIGO_FG
+  BackgroundColor<<rose>> $ROSE_BG
+  BorderColor<<rose>> $ROSE_BORDER
+  FontColor<<rose>> $ROSE_FG
+  BackgroundColor<<amber>> $AMBER_BG
+  BorderColor<<amber>> $AMBER_BORDER
+  FontColor<<amber>> $AMBER_FG
+  BackgroundColor<<teal>> $TEAL_BG
+  BorderColor<<teal>> $TEAL_BORDER
+  FontColor<<teal>> $TEAL_FG
+}
+
+skinparam package {
+  RoundCorner 10
+  BorderThickness 1.4
+  BackgroundColor<<blue_pkg>> $BLUE_PKG_BG
+  BorderColor<<blue_pkg>> $BLUE_BORDER
+  FontColor<<blue_pkg>> $BLUE_FG
+  BackgroundColor<<indigo_pkg>> $INDIGO_PKG_BG
+  BorderColor<<indigo_pkg>> $INDIGO_BORDER
+  FontColor<<indigo_pkg>> $INDIGO_FG
+  BackgroundColor<<teal_pkg>> $TEAL_PKG_BG
+  BorderColor<<teal_pkg>> $TEAL_BORDER
+  FontColor<<teal_pkg>> $TEAL_FG
+  BackgroundColor<<purple_pkg>> $PURPLE_PKG_BG
+  BorderColor<<purple_pkg>> $PURPLE_BORDER
+  FontColor<<purple_pkg>> $PURPLE_FG
+}
+
+package "MonteCarloResult  (N trials x S constellation satellites)" as mc_pkg <<blue_pkg>> {
+  rectangle "<b>Constellation Metadata</b>\n<size:11>seeds['run_r'] -> slot r * S  (members use r*S .. r*S + S - 1)</size>\n<size:11>parameters['run_r'] -> {'sat_000': {...}, 'sat_001': {...}, ...}</size>\n<size:11>failures -> None or list[dict]</size>" as meta <<amber>>
+
+  package "runs: dict[str, SimulationResult]" as runs_pkg <<indigo_pkg>> {
+    package "runs['run_000'] : SimulationResult" as run0 <<teal_pkg>> {
+      rectangle "<b>satellites['sat_000']</b>\n<size:11>SatelliteResult</size>" as r0_s0 <<teal>>
+      rectangle "<b>satellites['sat_001']</b>\n<size:11>SatelliteResult</size>" as r0_s1 <<green>>
+      rectangle "<b>satellites['sat_{S-1}']</b>\n<size:11>SatelliteResult</size>" as r0_sn <<teal>>
+    }
+
+    package "runs['run_{N-1}'] : SimulationResult" as runN <<teal_pkg>> {
+      rectangle "<b>satellites['sat_000']</b>\n<size:11>SatelliteResult</size>" as rn_s0 <<teal>>
+      rectangle "<b>satellites['sat_001']</b>\n<size:11>SatelliteResult</size>" as rn_s1 <<green>>
+      rectangle "<b>satellites['sat_{S-1}']</b>\n<size:11>SatelliteResult</size>" as rn_sn <<teal>>
+    }
+  }
+}
+
+package "Indexing & Ensemble Slicing  (e.g. targeting sat_001)" as slice_pkg <<purple_pkg>> {
+  rectangle "<b>Single trial, single satellite</b>\n<size:11>mc['run_000'].satellites['sat_001']</size>\n<size:11>-> one SatelliteResult</size>" as sl_one <<purple>>
+  rectangle "<b>All N trials for one satellite</b>\n<size:11>mc.satellite('sat_001')</size>\n<size:11>-> list[SatelliteResult] (len N)</size>" as sl_all <<green>>
+  rectangle "<b>Ensemble plot for one satellite</b>\n<size:11>plot(mc, Subplot(..., satellite='sat_001'),</size>\n<size:11>     mode='spaghetti' | '1sigma' | '10-90')</size>" as sl_plot <<rose>>
+}
+
+r0_s1 -[$PURPLE_BORDER]-> sl_one
+r0_s1 -[$GREEN_BORDER]-> sl_all
+rn_s1 -[$GREEN_BORDER]-> sl_all
+sl_all -[$ROSE_BORDER]-> sl_plot
+@enduml

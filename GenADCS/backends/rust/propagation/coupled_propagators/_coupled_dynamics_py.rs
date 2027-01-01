@@ -1,5 +1,8 @@
 use super::{derivative_vec, project_wheel_momentum, BodyDisturbances, Runtime};
-use crate::runtime_codes::{ATMOSPHERE_SMAD, MAGNETIC_CHAOS8, MAGNETIC_IGRF14, MAGNETIC_WMM};
+use crate::runtime_codes::{
+    ATMOSPHERE_NONE, ATMOSPHERE_NRLMSISE00, ATMOSPHERE_SMAD, MAGNETIC_CHAOS8, MAGNETIC_IGRF14,
+    MAGNETIC_WMM,
+};
 use numpy::ToPyArray;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -126,7 +129,15 @@ impl Runtime {
                     )
                     .map_err(PyValueError::new_err)?,
                 ),
-                _ => atmosphere_native::NativeAtmosphere::Nrlmsise,
+                // With no atmosphere configured the runtime supplies 150/150/4.
+                ATMOSPHERE_NRLMSISE00 | ATMOSPHERE_NONE => {
+                    atmosphere_native::NativeAtmosphere::Nrlmsise
+                }
+                _ => {
+                    return Err(PyValueError::new_err(
+                        "drag requires NRLMSISE00 or SMADAtmosphere",
+                    ))
+                }
             },
         };
 

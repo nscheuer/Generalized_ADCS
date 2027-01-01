@@ -9,7 +9,7 @@ import pytest
 
 import GenADCS
 
-EXAMPLES = "GenADCS.examples.hardware.ADCS_subsystem.estimator"
+EXAMPLES = "GenADCS.examples.other.hardware.ADCS_subsystem.estimator"
 
 # Each example's result field and final time, as written in the example.
 CASES = {

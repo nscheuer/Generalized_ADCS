@@ -43,7 +43,7 @@ The editable install above installs the Python backend. Run the quickstart to
 check it:
 
 ```bash
-python GenADCS/examples/quickstart.py
+python GenADCS/examples/other/quickstart.py
 ```
 
 ## Build and view the documentation

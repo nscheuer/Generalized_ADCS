@@ -5,10 +5,6 @@ from GenADCS.backends.shared._runtime_spec import (
     ATMOSPHERE_NONE,
     ATMOSPHERE_NRLMSISE00,
     ATMOSPHERE_SMAD,
-    MAGNETIC_CHAOS8,
-    MAGNETIC_IGRF14,
-    MAGNETIC_NONE,
-    MAGNETIC_WMM,
 )
 from GenADCS.backends.shared.space_weather import estimator_needs_drag, space_weather_runtime
 import numpy as np
@@ -113,7 +109,7 @@ def _check_model_geometry(panel_models, gravity_gradient, third_body, panels, in
 
 
 def _prepare(satellite, environment, dynamics, *, is_model=False):
-    from GenADCS.backends.shared.magnetic_setup import check_magnetic_model
+    from GenADCS.backends.shared.magnetic_setup import check_magnetic_model, magnetic_kind
 
     check_magnetic_model(satellite.adcs, environment.magnetic_field, native=True)
     forces = dynamics.forces
@@ -188,15 +184,7 @@ def _prepare(satellite, environment, dynamics, *, is_model=False):
         **space_weather_runtime(
             environment.atmosphere, include_record=has_drag or estimator_needs_drag(satellite.adcs)
         ),
-        magnetic_kind=(
-            MAGNETIC_CHAOS8
-            if type(environment.magnetic_field).__name__ == "CHAOS8"
-            else MAGNETIC_WMM
-            if type(environment.magnetic_field).__name__ == "WMM"
-            else MAGNETIC_IGRF14
-        )
-        if environment.magnetic_field is not None
-        else MAGNETIC_NONE,
+        magnetic_kind=magnetic_kind(environment.magnetic_field),
         magnetic_include_static=bool(getattr(environment.magnetic_field, "include_static", True)),
         wheel_axes=actuators.wheel_axes,
         wheel_inertias=actuators.wheel_inertias,

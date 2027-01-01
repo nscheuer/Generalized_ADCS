@@ -91,7 +91,6 @@ from GenADCS.backends.shared._runtime_spec import (
     ATMOSPHERE_SMAD,
     MAGNETIC_CHAOS8,
     MAGNETIC_IGRF14,
-    MAGNETIC_NONE,
     MAGNETIC_WMM,
 )
 from GenADCS.backends.shared.actuator_records import prepare_actuators
@@ -384,7 +383,7 @@ def _environment_conditions(
                     p.atmosphere_altitude_km,
                     p.atmosphere_log_density,
                 )
-            else:
+            elif p.atmosphere_kind == ATMOSPHERE_NRLMSISE00:
                 f107, f107a, ap = space_weather_indices(
                     epoch_jd,
                     p.sw_start_jd,
@@ -395,6 +394,8 @@ def _environment_conditions(
                     p.sw_fallback,
                 )
                 density = nrlmsise00_density(position, epoch_jd, f107, f107a, ap)
+            else:
+                raise ValueError("drag requires NRLMSISE00 or SMADAtmosphere")
             relative_velocity = velocity - co_rotating_atmosphere_velocity(position, epoch_jd)
         if need_illumination or need_moon:
             tdb_jd = utc_jd_to_tdb_jd(epoch_jd)
@@ -1220,15 +1221,9 @@ def _magnetic_tables(
     magnetic: object,
 ) -> tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, bool]:
     """Compiled field kind with its epochs and Gauss coefficient tables."""
-    magnetic_kind = (
-        MAGNETIC_IGRF14
-        if isinstance(magnetic, IGRF14)
-        else MAGNETIC_CHAOS8
-        if isinstance(magnetic, CHAOS8)
-        else MAGNETIC_WMM
-        if isinstance(magnetic, WMM)
-        else MAGNETIC_NONE
-    )
+    from GenADCS.backends.shared.magnetic_setup import magnetic_kind
+
+    kind = magnetic_kind(magnetic)
     magnetic_times = np.empty(0)
     magnetic_g = np.empty((0, 0, 0))
     magnetic_h = np.empty((0, 0, 0))
@@ -1251,7 +1246,7 @@ def _magnetic_tables(
         magnetic_g = _prepared_array(magnetic, "_g")
         magnetic_h = _prepared_array(magnetic, "_h")
     return (
-        magnetic_kind,
+        kind,
         magnetic_times,
         magnetic_g,
         magnetic_h,

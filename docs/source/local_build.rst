@@ -44,7 +44,7 @@ virtual environment with Python 3.15 (for example
 
       .. code-block:: bash
 
-         python GenADCS/examples/quickstart.py
+         python GenADCS/examples/other/quickstart.py
 
       Build and serve the documentation:
 
@@ -99,7 +99,7 @@ virtual environment with Python 3.15 (for example
       .. code-block:: powershell
 
          .\venv\Scripts\Activate.ps1
-         python GenADCS/examples/quickstart.py
+         python GenADCS/examples/other/quickstart.py
 
       Build and serve the documentation:
 
@@ -143,7 +143,7 @@ virtual environment with Python 3.15 (for example
 
       .. code-block:: bash
 
-         python GenADCS/examples/quickstart.py
+         python GenADCS/examples/other/quickstart.py
 
       Build and serve the documentation:
 

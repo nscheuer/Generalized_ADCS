@@ -1224,7 +1224,7 @@ eval_cond_rpn(int op_start, int op_end, const Eigen::Ref<const Eigen::VectorXd> 
       stack[sp++] = condition(est_valid && work[ESTIMATOR_FAILED_SLOT] == 0.0);
       break;
     default:
-      break;
+      throw std::invalid_argument("unknown OBC condition opcode");
     }
     if (sp > previous && stack[previous] == Decision::Unknown) {
       switch (kind) {

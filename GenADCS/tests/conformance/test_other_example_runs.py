@@ -28,7 +28,7 @@ def load(monkeypatch: pytest.MonkeyPatch) -> Callable[..., Any]:
     """Import an example and limit each of its simulations to ``steps`` steps."""
 
     def _load(name: str, steps: int, entry: str = "simulate") -> Any:
-        example = import_module(f"GenADCS.examples.{name}")
+        example = import_module(f"GenADCS.examples.other.{name}")
         run = getattr(example, entry)
 
         def short_run(
@@ -79,7 +79,7 @@ def _omm(name: str, number: int, anomaly_deg: float) -> dict[str, Any]:
 @pytest.mark.parametrize("backend", _BACKENDS)
 def test_iceye_example(backend: str) -> None:
     # Fixed records replace the download.
-    example = import_module("GenADCS.examples.constellation.iceye")
+    example = import_module("GenADCS.examples.other.constellation.iceye")
     records = [_omm("ICEYE-A", 90001, 0.0), _omm("ICEYE-B", 90002, 180.0)]
     names, result = example.simulate_iceye(records, backend=backend, tf_s=20.0, show=False)
     assert names == ["ICEYE-A", "ICEYE-B"]
@@ -146,7 +146,7 @@ def test_model_satellite_example(backend: str, load: Any) -> None:
 
 def test_custom_estimator_example(capsys: pytest.CaptureFixture[str]) -> None:
     example = import_module(
-        "GenADCS.examples.hardware.ADCS_subsystem.estimator.example_custom_estimator"
+        "GenADCS.examples.other.hardware.ADCS_subsystem.estimator.example_custom_estimator"
     )
     example.main()
     text = capsys.readouterr().out
@@ -212,7 +212,7 @@ def test_comparison_benchmark(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     # These compare the results of their runs themselves and raise if they differ.
-    example = import_module(f"GenADCS.examples.{name}")
+    example = import_module(f"GenADCS.examples.other.{name}")
     monkeypatch.setattr(sys, "argv", ["benchmark", *arguments.split()])
     example.main()
     assert capsys.readouterr().out

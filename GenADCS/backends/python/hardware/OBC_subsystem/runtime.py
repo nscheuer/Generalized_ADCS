@@ -1388,6 +1388,8 @@ def _eval_cond_rpn(
         elif kind == _COND_EST_VALID:
             stack[sp] = _condition(est_valid)
             sp += 1
+        else:
+            raise ValueError("unknown OBC condition opcode")
         if sp > previous and stack[previous] == _UNKNOWN:
             if kind in (
                 _COND_WHEEL_ABOVE,

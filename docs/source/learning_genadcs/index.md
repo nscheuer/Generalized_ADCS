@@ -76,6 +76,8 @@ solvers_and_propagators
 saving_results
 plotting_results
 viewer
+constellations
+monte_carlo_simulations
 ```
 
 Mission-specific examples will be added under `docs/source/learning_genadcs/examples/`.
