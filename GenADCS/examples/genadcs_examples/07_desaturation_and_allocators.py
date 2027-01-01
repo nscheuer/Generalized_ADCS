@@ -4,8 +4,10 @@ What it teaches: redundancy and momentum management. Four wheels on a
 pyramid (three body axes plus a diagonal) are allocated with an
 ``LInfinityAllocator`` and desaturated by ``HoganSchaubManagement``, which
 uses the nullspace of the wheel geometry for redistribution and the
-magnetorquers for a true momentum dump. The spacecraft starts with net
-wheel momentum, so the dump is visible in the wheel-momentum history.
+magnetorquers for a true momentum dump. Redistribution removes the nullspace
+part of the initial wheel momentum within the first minute. The net momentum
+that remains can only leave through the magnetorquers, which takes about half
+of the one-orbit run.
 
 Builds on: 05_pointing_reaction_wheels (MRP feedback + allocator, now with
 four wheels, a different allocator, and desaturation) and
@@ -126,8 +128,8 @@ def main(backend: str = "C", show: bool = False, save: Path | None = None):
     environment = Environment(planetary_body=Earth(), magnetic_field=IGRF14())
 
     # Start with both nullspace and net wheel momentum, plus a 22.5 deg offset.
-    _, _, vh = np.linalg.svd(pyramid.T, full_matrices=True)
-    h0 = 0.20 * vh[-1] + np.array([0.04, -0.03, 0.02, 0.01])
+    nullspace = np.array([0.5, 0.5, -0.5, -0.5])  # no net torque or momentum
+    h0 = 0.20 * nullspace + np.array([0.04, -0.03, 0.02, 0.01])
     q0 = np.array([np.cos(np.pi / 16.0), np.sin(np.pi / 16.0), 0.0, 0.0])
     initial = State(
         attitude=AttitudeState(orientation=q0, rates=(0.02, -0.02, 0.01)),
@@ -138,7 +140,7 @@ def main(backend: str = "C", show: bool = False, save: Path | None = None):
         ),
         internal=WheelMomentumState(wheel_momentum=h0),
     )
-    solver = CoupledSolver(CoupledRK4Propagator(dt=0.25), tf=120.0, progress=False)
+    solver = CoupledSolver(CoupledRK4Propagator(dt=0.25), tf=5700.0, progress=False)
     result = simulate(
         satellite,
         environment,
