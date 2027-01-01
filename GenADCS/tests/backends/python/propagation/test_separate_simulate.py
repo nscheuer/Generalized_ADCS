@@ -30,7 +30,7 @@ from GenADCS.backends.python.propagation import (
     KeplerianOrbitalPropagator,
     RK4AttitudePropagator,
 )
-from GenADCS.backends.python.propagation.uncoupled import _simulate_uncoupled_loop
+from GenADCS.backends.python.propagation.uncoupled import _kepler_rk4_att_chunk
 from GenADCS.backends.python.solver import AttitudeSolver, OrbitalSolver, Solver
 from GenADCS.backends.python.state import (
     AttitudeState,
@@ -76,8 +76,8 @@ def test_simulate_uses_one_compiled_loop_for_separate_propagators() -> None:
         atol=1e-8,
     )
     assert samples.fields["satellite_position"][-1, 1] > 0
-    if hasattr(_simulate_uncoupled_loop, "nopython_signatures"):
-        assert _simulate_uncoupled_loop.nopython_signatures
+    if hasattr(_kepler_rk4_att_chunk, "nopython_signatures"):
+        assert _kepler_rk4_att_chunk.nopython_signatures
 
 
 def test_separate_solver_requires_matching_step_sizes() -> None:

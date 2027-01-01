@@ -146,30 +146,18 @@ def test_sparse_simulation_bounds_sensor_and_estimate_histories(monkeypatch, kin
 def test_rk4_gyro_skips_inactive_estimators_after_initialization(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Exercise the actual chunk body so spies work even with a cached dispatcher."""
+    """Confirm the Python event-span loop skips estimator ticks when none are active."""
     from GenADCS.backends.python.propagation.coupled_propagators import (
         coupled_rk4_propagator as rk4,
     )
 
-    module: Any = rk4
-    dispatcher = module._integrate_chunk_dynamics
-    chunk = getattr(dispatcher, "py_func", dispatcher)
-    seen: list[bool] = []
-
     def unexpected(*args: Any, **kwargs: Any) -> None:
-        pytest.fail("An estimator was called inside an estimator-free RK4 chunk")
+        pytest.fail("An estimator was called during an estimator-free RK4 run")
 
-    def inspect_chunk(*args: Any, **kwargs: Any) -> Any:
-        seen.append(True)
-        # Initialization can still call either helper at t=0.
-        with monkeypatch.context() as hooks:
-            hooks.setattr(rk4, "orbit_tick_py", unexpected)
-            hooks.setattr(rk4, "estimator_tick_py", unexpected)
-            return chunk(*args, **kwargs)
-
-    monkeypatch.setattr(rk4, "_integrate_chunk_dynamics", inspect_chunk)
+    # Initialization uses initial_tick directly; the event loop calls these per tick.
+    monkeypatch.setattr(rk4, "orbit_tick_py", unexpected)
+    monkeypatch.setattr(rk4, "estimator_tick_py", unexpected)
     _check_gyro_clock("rk4")
-    assert seen
 
 
 def test_rk4_orbit_only_keeps_gnss_updates_on_sparse_grid() -> None:
