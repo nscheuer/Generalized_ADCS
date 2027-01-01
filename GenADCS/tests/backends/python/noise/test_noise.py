@@ -1,6 +1,7 @@
 """Tests for the Python backend's noise models and Gaussian kernels."""
 
 from collections.abc import Callable
+from copy import deepcopy
 
 import numpy as np
 import pytest
@@ -46,6 +47,16 @@ def test_covariance_noise_cholesky_and_reproducible_sample() -> None:
         ),
         value + factor @ draw,
     )
+
+
+def test_copied_noise_still_protects_both_matrices() -> None:
+    model = deepcopy(Noise(np.eye(2)))
+    for matrix in (model.covariance, model.cholesky_factor):
+        assert matrix is not None
+        with pytest.raises(ValueError):
+            matrix[0, 0] = 2.0
+        with pytest.raises(ValueError):
+            matrix.setflags(write=True)
 
 
 def test_covariance_noise_rejects_invalid_inputs() -> None:

@@ -23,6 +23,10 @@ fn covariance_noise_builds_cholesky_and_applies_gaussian_draw() {
 fn covariance_validation_matches_python_contract() {
     assert!(Noise::new(None).unwrap().apply(&[1.0], 0.1).is_err());
     assert!(Noise::new(Some(vec![vec![1.0, 0.0], vec![0.0]])).is_err());
+    for invalid in [0.7, f64::NAN, f64::INFINITY] {
+        assert!(Noise::new(Some(vec![vec![1., invalid], vec![0., 1.]])).is_err());
+        assert!(Noise::new(Some(vec![vec![1., 0.], vec![invalid, 1.]])).is_err());
+    }
     assert!(Noise::new(Some(vec![vec![-1.0]])).is_err());
     assert!(Noise::new(Some(vec![vec![1.0, 0.0], vec![0.0, 2.0]]))
         .unwrap()

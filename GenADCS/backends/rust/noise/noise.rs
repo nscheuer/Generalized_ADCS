@@ -55,6 +55,18 @@ impl Noise {
         {
             return Err("covariance must be a finite non-empty square matrix");
         }
+        if cov.iter().enumerate().any(|(i, row)| row[i] <= 0.0) {
+            return Err("covariance must be positive definite");
+        }
+        // Check symmetry in correlation units, independent of other axes.
+        let sigma: Vec<_> = (0..n).map(|i| cov[i][i].sqrt()).collect();
+        for i in 0..n {
+            for j in 0..i {
+                if (cov[i][j] - cov[j][i]).abs() > 1e-12 * (sigma[i] * sigma[j]) {
+                    return Err("covariance must be symmetric");
+                }
+            }
+        }
         let mut l = vec![vec![0.; n]; n];
         for i in 0..n {
             for j in 0..=i {

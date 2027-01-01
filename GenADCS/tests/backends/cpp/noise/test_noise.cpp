@@ -34,6 +34,12 @@ int main() {
   }
   CHECK(rejected);
 
+  // One high-variance axis must not hide a one-sided correlation.
+  Eigen::Matrix3d unequal = Eigen::Vector3d(1e-14, 1e-14, 1.0).asDiagonal();
+  unequal(0, 1) = 0.7e-14;
+  CHECK(rejects([&] { omni::noise::Noise n(unequal); }));
+  CHECK(rejects([&] { omni::noise::Noise n(unequal.transpose()); }));
+
   // Mean offset: a negligible covariance leaves value + mean.
   {
     const Eigen::Vector3d mean(1.0, -2.0, 3.0);

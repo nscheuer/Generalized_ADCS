@@ -32,6 +32,37 @@ class _FixedRng:
         return self._draw
 
 
+@pytest.mark.parametrize("bad", [0.7, np.nan, np.inf])
+@pytest.mark.parametrize("upper", [True, False])
+def test_covariance_checks_both_triangles(noise_api: Any, bad: float, upper: bool) -> None:
+    # A large variance on an unrelated axis must not hide the bad correlation.
+    cov = np.diag([1e-14, 1e-14, 1.0])
+    cov[0, 1] = bad * 1e-14
+    with pytest.raises(ValueError, match="covariance"):
+        noise_api.Noise(cov if upper else cov.T)
+
+
+def test_covariance_and_factor_keep_the_same_snapshot(noise_api: Any) -> None:
+    cov = np.array([[4.0, 2.0], [2.0, 3.0]])
+    noise = noise_api.Noise(cov)
+    cov *= 4
+    np.testing.assert_array_equal(noise.covariance, [[4.0, 2.0], [2.0, 3.0]])
+    for name in ("covariance", "cholesky_factor"):
+        with pytest.raises(ValueError):
+            getattr(noise, name)[0, 0] = 0.0
+        with pytest.raises(AttributeError):
+            setattr(noise, name, cov)
+    draw = noise.apply(np.zeros(2), 0.1, rng=_FixedRng([1.0, 0.0]))
+    np.testing.assert_array_equal(draw, [2.0, 1.0])
+
+
+def test_covariance_allows_roundoff_in_correlated_axes(noise_api: Any) -> None:
+    cov = np.array([[1e-14, 0.7e-14], [0.7e-14, 1e-14]])
+    cov[0, 1] = np.nextafter(cov[0, 1], np.inf)
+    factor = noise_api.Noise(cov).cholesky_factor
+    np.testing.assert_allclose(factor @ factor.T, cov, rtol=1e-14, atol=0)
+
+
 def test_mean_and_bounds_shape_a_known_draw(noise_api: Any) -> None:
     noise = noise_api.Noise(
         [[4.0, 2.0], [2.0, 3.0]],
