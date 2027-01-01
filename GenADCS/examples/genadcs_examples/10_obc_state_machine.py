@@ -7,6 +7,11 @@ sunlight -- via a telecommand or a low-rate condition. FDIR drops the
 spacecraft into safe mode if the body rate exceeds 0.5 rad/s, and a second
 telecommand can enter safe mode directly.
 
+The 600 s run ends before the ground station comes into view and never
+exceeds the FDIR rate limit, so the downlink submode and the FDIR trip are
+configured but not exercised. Safe mode is entered by the telecommand at
+480 s.
+
 Builds on: 09_adcs_state_machine (the ADCS modes it binds to) -- the ADCS
 modes are unchanged; only the OBC layer and its transitions are new.
 
