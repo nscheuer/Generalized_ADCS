@@ -50,3 +50,5 @@ That for the C++ backend, there is a *.cpp file and a separate *_py.cpp file, wh
 That for the Rust backend, there is a *.rsfile and a separate *_py.rs file, which houses the pyo3 bindings. In the hot-loop, only the *.rs file is used and no pyo3 are accessed or used?
 
 In the tests, equivalent tests exist for all three backends?
+
+Have you run the style check on your changed files (`python .github/scripts/check_changes.py HEAD^1`, covering Ruff, Pyright, and formatting), including checking for `reportPrivateUsage` when tests import private helpers?

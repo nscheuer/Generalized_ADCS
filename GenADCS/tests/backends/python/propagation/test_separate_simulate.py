@@ -30,7 +30,9 @@ from GenADCS.backends.python.propagation import (
     KeplerianOrbitalPropagator,
     RK4AttitudePropagator,
 )
-from GenADCS.backends.python.propagation.uncoupled import _kepler_rk4_att_chunk
+from GenADCS.backends.python.propagation.uncoupled import (
+    _kepler_rk4_att_chunk,  # pyright: ignore[reportPrivateUsage] -- chunk kernel under test.
+)
 from GenADCS.backends.python.solver import AttitudeSolver, OrbitalSolver, Solver
 from GenADCS.backends.python.state import (
     AttitudeState,
