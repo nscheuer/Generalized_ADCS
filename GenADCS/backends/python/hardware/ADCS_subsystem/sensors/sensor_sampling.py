@@ -869,7 +869,24 @@ def _sample_css_into(
         fov_half,
     )
     if scaled:
-        b = _scaled_bias(b, scale_row, np.array([a_val]))
+        # The scale factor acts on the unsaturated reading.
+        unsaturated = scalar_sun_measurement(
+            sun_dir,
+            q,
+            ori,
+            mis,
+            normal_row,
+            s[1],
+            b[0],
+            s[2],
+            np.inf,
+            False,
+            False,
+            None,
+            earthshine,
+            fov_half,
+        )
+        b = _scaled_bias(b, scale_row, np.array([unsaturated]))
     v_val = scalar_sun_measurement(
         sun_dir,
         q,
@@ -1017,11 +1034,15 @@ def sample_sensors_py(
         _starts,
     ) = config
     n = code.size
-    if n == 0 or not np.any(enabled):
+    if n == 0:
         return
     u_seed = np.uint64(seed)
     if sensor_errors is not None:
+        # A bias keeps evolving while its sensor is off.
         advance_sensor_errors(sensor_errors, u_seed, tick)
+    if not np.any(enabled):
+        return
+    if sensor_errors is not None:
         scale = sensor_errors[4]
         bias = sensor_errors[5]
         albedo = sensor_errors[8]

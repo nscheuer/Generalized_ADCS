@@ -118,9 +118,10 @@ if TYPE_CHECKING:
 
 # The nopython compiler only supports matching Exception. Keep the interpreted
 # path narrow so a programming error cannot masquerade as a failed estimate.
+_INTERPRETED_FAILURE = (np.linalg.LinAlgError, ArithmeticError, ValueError)
 NUMERICAL_FAILURE = (
-    (np.linalg.LinAlgError, ArithmeticError, ValueError)
-    if getattr(config, "DISABLE_JIT", False)
+    _INTERPRETED_FAILURE
+    if getattr(config, "DISABLE_JIT", False)  # pyright: ignore[reportUnknownArgumentType]
     else Exception
 )
 
@@ -2424,7 +2425,7 @@ def update_estimator_py(
                 diagnostics,
             )
             return True
-    except NUMERICAL_FAILURE:
+    except _INTERPRETED_FAILURE:
         return False
     raise ValueError("unsupported estimator kind")
 
@@ -2532,6 +2533,6 @@ def update_augmented_estimator_py(
             )
         aug_state[:] = aug_new
         _store_step_result(q, w, covariance, q_new, w_new, p_new)
-    except NUMERICAL_FAILURE:
+    except _INTERPRETED_FAILURE:
         return False
     return True

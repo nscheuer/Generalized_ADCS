@@ -269,7 +269,8 @@ def estimator_tick(
         return _unavailable(est_work, changes)
     # From here on the row's own measurement models; the model lists the
     # same sensor kinds, offsets and enable flags as the truth configuration.
-    sensor_config = cast(SensorConfig, est_rt.sensor_models[est_idx])
+    # Numba cannot compile typing.cast, so the type is not narrowed here.
+    sensor_config = est_rt.sensor_models[est_idx]  # pyright: ignore[reportAssignmentType]
     covariance = live_covariance(est_rt, live, est_idx)
     time = index * dt
     missing_orbit = orbit_rt is not None and orbit_rt.sources.selected and np.isnan(orbit_pos[0])
