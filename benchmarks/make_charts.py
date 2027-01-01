@@ -10,7 +10,7 @@ Writes, for each theme ``light``/``dark``:
                            plus final-position error at the comparison duration
 * ``scaling-<theme>.svg``  wall-clock time vs simulated duration (log-log)
 * ``speedup-<theme>.svg``  speed-up over Generalized ADCS 2.x, with the 3.0
-                           backends grouped in a dashed box
+                           backends grouped by a bracket
 and ``table.md`` (Markdown) / ``table.rst`` (reST) with every headline number.
 """
 
@@ -19,15 +19,17 @@ from __future__ import annotations
 import json
 import math
 import sys
+import textwrap
 from pathlib import Path
 
 import matplotlib
 
 matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # noqa: E402
-import numpy as np  # noqa: E402
-from matplotlib.colors import LinearSegmentedColormap  # noqa: E402
-from matplotlib.patches import FancyBboxPatch  # noqa: E402
+import itertools
+
+import matplotlib.pyplot as plt
+import numpy as np
+from matplotlib.ticker import FuncFormatter, LogLocator, NullLocator
 
 HERE = Path(__file__).resolve().parent
 
@@ -51,12 +53,28 @@ LEGEND = {
 OURS = {"genadcs3-rust", "genadcs3-cpp", "genadcs3-python"}
 
 THEMES = {
-    "light": dict(bg="#ffffff", fg="#14202e", soft="#4f5d6e", faint="#8a96a6", grid="#e6eaf0",
-                  ours=["#0052a3", "#0066cc", "#3d8ce0"], prev="#a9c8ec",
-                  others={"basilisk": "#b5bcc6", "orekit": "#d3d8de"}, box="#0066cc"),
-    "dark": dict(bg="#0f1620", fg="#e5ecf4", soft="#a3b1c2", faint="#6f7e91", grid="#253244",
-                 ours=["#80c0ff", "#4d9eff", "#2f7bd6"], prev="#3a5578",
-                 others={"basilisk": "#5d6876", "orekit": "#465160"}, box="#80c0ff"),
+    "light": {
+        "bg": "#ffffff",
+        "fg": "#14202e",
+        "soft": "#414e5e",
+        "faint": "#5f6b7a",
+        "grid": "#e3e8ee",
+        "ours": ["#003d7a", "#0a6fd1", "#5aa5ec"],
+        "prev": "#6b7683",
+        "others": {"basilisk": "#98a2ae", "orekit": "#c2c9d1"},
+        "group": "#0a5cad",
+    },
+    "dark": {
+        "bg": "#0f1620",
+        "fg": "#e5ecf4",
+        "soft": "#b6c2d0",
+        "faint": "#93a1b2",
+        "grid": "#253244",
+        "ours": ["#a9d5ff", "#4d9eff", "#2468b8"],
+        "prev": "#8793a1",
+        "others": {"basilisk": "#64707e", "orekit": "#465160"},
+        "group": "#80c0ff",
+    },
 }
 FONT = ["Inter", "Segoe UI", "Helvetica Neue", "Helvetica", "Arial", "DejaVu Sans", "sans-serif"]
 
@@ -70,32 +88,33 @@ def color(key, t):
 
 
 def setup(t):
-    plt.rcParams.update({
-        "svg.fonttype": "none", "font.family": "sans-serif", "font.sans-serif": FONT,
-        "font.size": 11, "axes.edgecolor": t["grid"], "axes.labelcolor": t["soft"],
-        "xtick.color": t["soft"], "ytick.color": t["faint"], "text.color": t["fg"],
-        "figure.facecolor": t["bg"], "axes.facecolor": t["bg"], "savefig.facecolor": t["bg"],
-    })
-
-
-def gradient_bar(ax, x, h, w, c, t, log=False, bottom=None):
-    """Bar with a vertical gradient from ``c`` (top) to a faded tone (base)."""
-    bar = ax.bar(x, h, w, color="none", edgecolor="none", bottom=bottom)[0]
-    cmap = LinearSegmentedColormap.from_list("g", [matplotlib.colors.to_rgba(c, 0.35),
-                                                   matplotlib.colors.to_rgba(c, 1.0)])
-    y0 = bottom if bottom is not None else (ax.get_ylim()[0] if log else 0.0)
-    img = ax.imshow(np.linspace(0, 1, 256).reshape(-1, 1), cmap=cmap, origin="lower",
-                    extent=(x - w / 2, x + w / 2, y0, h), aspect="auto", zorder=2)
-    img.set_clip_path(bar)
-    return bar
+    plt.rcParams.update(
+        {
+            "svg.fonttype": "none",
+            "font.family": "sans-serif",
+            "font.sans-serif": FONT,
+            "font.size": 12,
+            "axes.edgecolor": t["grid"],
+            "axes.labelcolor": t["soft"],
+            "xtick.color": t["soft"],
+            "ytick.color": t["faint"],
+            "text.color": t["fg"],
+            "figure.facecolor": t["bg"],
+            "axes.facecolor": t["bg"],
+            "savefig.facecolor": t["bg"],
+        }
+    )
 
 
 def headline(runs, scenario):
     # Report only completed runs at the same requested duration. A failed
     # long run must not silently turn a short sample into the headline.
     last = max((r["fraction"] for r in runs), default=None)
-    return {r["key"]: r for r in runs
-            if r.get("final") and r["scenario"] == scenario and r["fraction"] == last}
+    return {
+        r["key"]: r
+        for r in runs
+        if r.get("final") and r["scenario"] == scenario and r["fraction"] == last
+    }
 
 
 def fmt_rate(v):
@@ -106,81 +125,111 @@ def fmt_rate(v):
     return f"{v:.0f}"
 
 
-def fmt_err(v):
-    if v == 0:
-        return "0"
+def fmt_tick(v, _pos=None):
+    """Plain axis labels (1k, 10k, 1M) instead of powers of ten."""
+    for size, suffix in ((1e6, "M"), (1e3, "k")):
+        if v >= size:
+            return f"{v / size:g}{suffix}"
+    return f"{v:g}"
+
+
+def fmt_times(v, _pos=None):
+    return f"{v:,.0f}×" if v >= 10 else f"{v:.2g}×"
+
+
+def fmt_seconds(v, _pos=None):
     if v >= 1:
-        return f"{v:.0f} m" if v >= 10 else f"{v:.1f} m"
-    exp = math.floor(math.log10(v))
-    return f"{v / 10 ** exp:.0f}e{exp} m"
+        return f"{v:.3g} s"
+    return f"{v * 1e3:.3g} ms"
 
 
-def footer(fig, meta, t, extra=""):
-    m = meta
-    host = f"{m['cpu']} · {m['logical_cpus']} threads · {m['os']}" + (" (WSL2)" if m.get("wsl") else "")
-    sc = m["scenario"]
-    text = (
-        f"500 km, {sc['inclination_deg']}° circular orbit, J2 gravity, torque-free 12 kg spacecraft · "
-        f"RK4 orbit, dt = {sc['dt_s']} s · 2.x attitude uses RK45 · timings after warm-up · "
-        f"{host} · {m['date_utc'][:10]} · commit {m.get('git_commit')}"
+def footer(fig, meta, t, extra):
+    """The scenario, the machine, and one chart-specific note."""
+    sc = meta["scenario"]
+    system = meta["os"].split()[0] + (" (WSL2)" if meta.get("wsl") else "")
+    text = [
+        (
+            f"500 km, {sc['inclination_deg']}° circular orbit, J2 gravity, torque-free 12 kg spacecraft, "
+            f"RK4 orbit with dt = {sc['dt_s']} s. 2.x attitude uses RK45. Timed after warm-up."
+        ),
+        (
+            f"{meta['cpu']}, {meta['logical_cpus']} threads, {system}. "
+            f"{meta['date_utc'][:10]}, commit {meta.get('git_commit')}."
+        ),
+        extra,
+    ]
+    width = int(fig.get_figwidth() * 13)
+    lines = [line for part in text for line in textwrap.wrap(part, width)]
+    fig.text(
+        0.012,
+        0.015,
+        "\n".join(lines),
+        fontsize=9.5,
+        color=t["faint"],
+        ha="left",
+        va="bottom",
+        linespacing=1.4,
     )
-    import textwrap
-    width = int(fig.get_figwidth() * 16)
-    lines = textwrap.wrap(text, width) + (textwrap.wrap(extra, width) if extra else [])
-    fig.text(0.01, 0.01, "\n".join(lines), fontsize=8, color=t["faint"], ha="left", va="bottom",
-             linespacing=1.4)
 
 
 def bracket(ax, i0, i1, t):
     """Bracket below the x tick labels grouping the Generalized ADCS 3.0 bars."""
     trans = ax.get_xaxis_transform()
     y = -0.13
-    ax.plot([i0 - 0.35, i0 - 0.35, i1 + 0.35, i1 + 0.35], [y + 0.025, y, y, y + 0.025],
-            transform=trans, color=t["box"], lw=1.2, clip_on=False)
-    ax.text((i0 + i1) / 2, y - 0.02, "Generalized ADCS 3.0", transform=trans, ha="center", va="top",
-            fontsize=9, fontweight="bold", color=t["box"], clip_on=False)
+    ax.plot(
+        [i0 - 0.35, i0 - 0.35, i1 + 0.35, i1 + 0.35],
+        [y + 0.025, y, y, y + 0.025],
+        transform=trans,
+        color=t["group"],
+        lw=1.4,
+        clip_on=False,
+    )
+    ax.text(
+        (i0 + i1) / 2,
+        y - 0.02,
+        "Generalized ADCS 3.0",
+        transform=trans,
+        ha="center",
+        va="top",
+        fontsize=11,
+        fontweight="bold",
+        color=t["group"],
+        clip_on=False,
+    )
 
 
-def bar_panel(ax, data, value, t, title, subtitle, log=True, fmt=fmt_rate, lower_better=False,
-              unsupported=()):
-    keys = [k for k in ORDER if k in data or k in unsupported]
+def bars(ax, keys, vals, t, title, subtitle, fmt, base=0.0, missing="not run"):
+    """One panel of solid, directly labeled bars. ``None`` values print ``missing``."""
     xs = np.arange(len(keys))
-    vals = [value(data[k]) if k in data else None for k in keys]
-    present = [v for v in vals if v]
-    if not present:
-        ax.set_axis_off()
-        ax.text(0.5, 0.5, f"{title}\nNo results", ha="center", va="center")
-        return
-    if log:
-        lo, hi = min(present), max(present)
-        ax.set_yscale("log")
-        ax.set_ylim(lo / 4, hi * 6)
-    else:
-        ax.set_ylim(0, max(present) * 1.25)
-    best = (min if lower_better else max)(present)
     for x, k, v in zip(xs, keys, vals):
         if v is None:
-            ax.text(
-                x,
-                ax.get_ylim()[0] * (1.6 if log else 1),
-                "not run",
+            ax.annotate(
+                missing,
+                (x, base),
+                xytext=(0, 6),
+                textcoords="offset points",
                 ha="center",
                 va="bottom",
-                fontsize=8.5,
+                fontsize=10,
                 color=t["faint"],
                 style="italic",
+                linespacing=1.2,
             )
             continue
-        c = color(k, t)
-        if k in OURS:
-            gradient_bar(ax, x, v, 0.72, c, t, log=log)
-        else:
-            ax.bar(x, v, 0.72, color=c, zorder=2)
-        bold = k in OURS and v == best
-        ax.text(x, v * (1.25 if log else 1.02), fmt(v), ha="center", va="bottom", zorder=3,
-                fontsize=10.5 if bold else 9.5, fontweight="bold" if (k in OURS) else "normal",
-                color=c if k in OURS else t["soft"])
-    ax.set_xticks(xs, [LABEL[k] for k in keys], fontsize=9.5)
+        ax.bar(x, v - base, 0.72, bottom=base, color=color(k, t), zorder=2)
+        ax.annotate(
+            fmt(v),
+            (x, max(v, base)),
+            xytext=(0, 4),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+            zorder=3,
+            fontsize=12,
+            color=t["fg"] if k in OURS else t["soft"],
+            fontweight="bold" if k in OURS else "normal",
+        )
+    ax.set_xticks(xs, [LABEL[k] for k in keys], fontsize=11)
     for lbl, k in zip(ax.get_xticklabels(), keys):
         if k in OURS:
             lbl.set_fontweight("bold")
@@ -189,134 +238,190 @@ def bar_panel(ax, data, value, t, title, subtitle, log=True, fmt=fmt_rate, lower
     if ours_idx:
         bracket(ax, ours_idx[0], ours_idx[-1], t)
     ax.set_xlim(-0.6, len(keys) - 0.4)
-    ax.tick_params(axis="x", length=0)
-    ax.tick_params(axis="y", labelsize=8)
-    for s in ("top", "right", "left"):
-        ax.spines[s].set_visible(False)
+    ax.tick_params(axis="both", length=0)
+    ax.tick_params(axis="y", labelsize=10)
+    for side in ("top", "right", "left"):
+        ax.spines[side].set_visible(False)
     ax.grid(axis="y", color=t["grid"], linewidth=0.8, zorder=0)
-    ax.set_title(title, loc="left", fontsize=13, fontweight="bold", color=t["fg"], pad=22)
-    ax.text(0, 1.035, subtitle, transform=ax.transAxes, fontsize=9.5, color=t["soft"])
+    ax.set_axisbelow(True)
+    ax.set_title(title, loc="left", fontsize=15, fontweight="bold", color=t["fg"], pad=26)
+    ax.text(0, 1.035, subtitle, transform=ax.transAxes, fontsize=11, color=t["soft"])
+
+
+def log_axis(ax, lo, hi, fmt):
+    ax.set_yscale("log")
+    ax.set_ylim(lo, hi)
+    ax.yaxis.set_major_locator(LogLocator(base=10))
+    ax.yaxis.set_minor_locator(NullLocator())
+    ax.yaxis.set_major_formatter(FuncFormatter(fmt))
+
+
+def no_results(ax, text):
+    ax.set_axis_off()
+    ax.text(0.5, 0.5, text, ha="center", va="center", transform=ax.transAxes)
 
 
 def speed_chart(res, t, out):
     runs, meta = res["runs"], res["meta"]
     coupled, orbit = headline(runs, "coupled"), headline(runs, "orbit")
-    fig, axes = plt.subplots(1, 3, figsize=(15, 5.4))
-    bar_panel(
-        axes[0],
-        coupled,
-        lambda r: r["steps_per_s"],
-        t,
-        "Attitude + orbit",
-        "Simulation steps per second · higher is better",
-        unsupported=("orekit",),
-    )
-    bar_panel(
-        axes[1],
-        orbit,
-        lambda r: r["steps_per_s"],
-        t,
-        "Orbit benchmark",
-        "Simulation steps per second · higher is better",
-    )
-    acc = {k: r for k, r in coupled.items() if r.get("errors")}
-    bar_panel(
-        axes[2],
-        acc,
-        lambda r: max(r["errors"]["position_m"], 1e-12),
-        t,
-        "Final position error",
-        "vs. 40-digit reference · near the float64 rounding floor, not a ranking",
-        fmt=fmt_err,
-        lower_better=True,
-        unsupported=("orekit",),
-    )
-    fig.subplots_adjust(left=0.045, right=0.985, top=0.84, bottom=0.27, wspace=0.2)
+    fig, axes = plt.subplots(1, 3, figsize=(14, 5.8), gridspec_kw={"width_ratios": [1, 1, 0.85]})
+
+    # Both speed panels share one axis, so bar heights compare across panels.
+    rates = [r["steps_per_s"] for data in (coupled, orbit) for r in data.values()]
+    panels = ((axes[0], coupled, "Attitude + orbit"), (axes[1], orbit, "Orbit benchmark"))
+    for ax, data, title in panels:
+        if not data:
+            no_results(ax, f"{title}\nNo results")
+            continue
+        lo = 10 ** math.floor(math.log10(min(rates) / 2))  # keep the slowest bar visible
+        log_axis(ax, lo, max(rates) * 3, fmt_tick)
+        keys = [k for k in ORDER if k in data or (k == "orekit" and k in orbit)]
+        bars(
+            ax,
+            keys,
+            [data[k]["steps_per_s"] if k in data else None for k in keys],
+            t,
+            title,
+            "Steps per second, log scale. Higher is better.",
+            fmt_rate,
+            base=lo,
+            missing="orbit\nonly",
+        )
+
+    errors = {k: r["errors"]["position_m"] * 1e6 for k, r in coupled.items() if r.get("errors")}
+    if errors:
+        axes[2].set_ylim(0, max(errors.values()) * 1.3)
+        keys = [k for k in ORDER if k in errors]
+        bars(
+            axes[2],
+            keys,
+            [errors[k] for k in keys],
+            t,
+            "Final position error",
+            "Micrometers. All at the float64 rounding limit.",
+            lambda v: f"{v:.2f}",
+        )
+    else:
+        no_results(axes[2], "Final position error\nNo results")
+    fig.subplots_adjust(left=0.045, right=0.99, top=0.84, bottom=0.285, wspace=0.17)
     footer(
         fig,
         meta,
         t,
-        "The orbit benchmark includes attitude for 3.0 and Basilisk. The Orekit runner only propagates the orbit.",
+        "The orbit benchmark includes attitude for 3.0 and Basilisk. Orekit has no "
+        "attitude dynamics. The position errors are not a ranking.",
     )
     fig.savefig(out)
     plt.close(fig)
 
 
+def spread_labels(ys, gap):
+    """Move log-scale label positions apart until neighbors differ by ``gap`` decades."""
+    order = sorted(range(len(ys)), key=ys.__getitem__)
+    pos = [math.log10(y) for y in ys]
+    for _ in range(200):
+        moved = False
+        for a, b in itertools.pairwise(order):
+            short = gap - (pos[b] - pos[a])
+            if short > 1e-9:
+                pos[a] -= short / 2
+                pos[b] += short / 2
+                moved = True
+        if not moved:
+            break
+    return [10**v for v in pos]
+
+
 def scaling_chart(res, t, out):
     runs, meta = res["runs"], res["meta"]
-    fig, ax = plt.subplots(figsize=(13, 5.6))
-    period = meta["scenario"]["orbit_period_s"]
-    best_key, best_y = None, None
+    fracs, period = meta["scenario"]["fractions"], meta["scenario"]["orbit_period_s"]
+    fig, ax = plt.subplots(figsize=(14, 6))
+    lines = {}
     for k in ORDER:
-        pts = sorted((r["fraction"], r["median_s"]) for r in runs
-                     if r["key"] == k and r["scenario"] == "coupled" and r.get("final"))
-        if not pts:
-            continue
-        x = [p[0] * period / 60 for p in pts]
-        y = [p[1] for p in pts]
-        c = color(k, t)
-        ours = k in OURS
-        ax.plot(
-            x,
-            y,
-            "-o",
-            color=c,
-            lw=3 if ours else 1.8,
-            ms=7 if ours else 5,
-            markeredgecolor=t["bg"],
-            markeredgewidth=1.5,
-            zorder=3 if ours else 2,
-            label=f"{LEGEND[k]}  ·  {y[-1]:.3g} s at {pts[-1][0]:g} orbit",
+        pts = sorted(
+            (r["fraction"], r["median_s"])
+            for r in runs
+            if r["key"] == k and r["scenario"] == "coupled" and r.get("final")
         )
-        if pts[-1][0] == max(meta["scenario"]["fractions"]) and (best_y is None or y[-1] < best_y):
-            best_key, best_y = k, y[-1]
-    if not ax.lines:
-        ax.set_axis_off()
-        ax.text(0.5, 0.5, "No attitude + orbit results", ha="center", va="center")
+        if pts:
+            lines[k] = pts
+    if not lines:
+        no_results(ax, "No attitude + orbit results")
         fig.savefig(out)
         plt.close(fig)
         return
-    if best_key not in (None, "genadcs2"):
-        slow = [r for r in runs if r["key"] == "genadcs2" and r["scenario"] == "coupled"
-                and r.get("final") and r["fraction"] == max(meta["scenario"]["fractions"])]
-        if slow:
-            factor = slow[0]["median_s"] / best_y
-            ax.annotate(
-                f"{LEGEND[best_key]}\n{factor:,.0f}× faster than 2.x",
-                xy=(max(meta["scenario"]["fractions"]) * period / 60, best_y),
-                xytext=(-230, 18),
-                textcoords="offset points",
-                fontsize=10.5,
-                fontweight="bold",
-                color=color(best_key, t),
-                arrowprops={"arrowstyle": "->", "color": color(best_key, t), "lw": 1.5},
-            )
+    for k, pts in lines.items():
+        ours = k in OURS
+        ax.plot(
+            [f * period / 60 for f, _ in pts],
+            [y for _, y in pts],
+            "-o",
+            color=color(k, t),
+            lw=3 if ours else 2,
+            ms=8 if ours else 6,
+            markeredgecolor=t["bg"],
+            markeredgewidth=1.5,
+            zorder=3 if ours else 2,
+        )
+
+    every = [y for pts in lines.values() for _, y in pts]
     ax.set_xscale("log")
-    ax.set_yscale("log")
-    fracs = meta["scenario"]["fractions"]
-    ax.set_xticks([f * period / 60 for f in fracs],
-                  [f"{f * period / 60:.0f} min" for f in fracs])
-    ax.minorticks_off()
-    ax.set_xlabel("Simulated time")
-    ax.set_ylabel("Wall-clock time [s]")
-    ax.grid(color=t["grid"], linestyle="--", linewidth=0.7, zorder=0)
-    for s in ("top", "right"):
-        ax.spines[s].set_visible(False)
-    ax.set_title("Run time vs. simulated duration · attitude + orbit", loc="left", fontsize=14,
-                 fontweight="bold", color=t["fg"], pad=12)
-    leg = ax.legend(frameon=False, fontsize=9, loc="center left", bbox_to_anchor=(1.01, 0.5),
-                    labelcolor=t["soft"])
-    for txt in leg.get_texts():
-        if txt.get_text().startswith("Generalized ADCS 3.0"):
-            txt.set_fontweight("bold")
-            txt.set_color(t["fg"])
-    fig.subplots_adjust(left=0.07, right=0.64, top=0.9, bottom=0.22)
-    footer(
-        fig,
-        meta,
-        t,
-        "Lower is better. Each point uses the median duration. Sample counts vary.",
+    log_axis(ax, min(every) / 2, max(every) * 2, fmt_seconds)
+    ax.set_xticks(
+        [f * period / 60 for f in fracs], [f"{f * period / 60:.0f} min\n{f:g} orbit" for f in fracs]
     )
+    ax.xaxis.set_minor_locator(NullLocator())
+    ax.tick_params(length=0)
+    ax.grid(color=t["grid"], linewidth=0.8, zorder=0)
+    ax.set_axisbelow(True)
+    for side in ("top", "right", "left"):
+        ax.spines[side].set_visible(False)
+    ax.set_title(
+        "Run time against simulated time, attitude + orbit",
+        loc="left",
+        fontsize=15,
+        fontweight="bold",
+        color=t["fg"],
+        pad=26,
+    )
+    ax.text(
+        0,
+        1.03,
+        "Wall-clock time, log scale. Lower is better.",
+        transform=ax.transAxes,
+        fontsize=11,
+        color=t["soft"],
+    )
+
+    # Name each line at its right end instead of in a legend.
+    base = dict(lines.get("genadcs2", []))
+    span = math.log10(ax.get_ylim()[1] / ax.get_ylim()[0])
+    ends = [pts[-1] for pts in lines.values()]
+    spots = spread_labels([y for _, y in ends], gap=span * 0.06)
+    for k, (frac, y), spot in zip(lines, ends, spots):
+        text = f"{LEGEND[k]}: {fmt_seconds(y)}"
+        if frac in base and k != "genadcs2":
+            text += f" ({fmt_times(base[frac] / y)} as fast as 2.x)"
+        ax.annotate(
+            text,
+            (frac * period / 60, y),
+            xytext=(1.02, spot),
+            textcoords=ax.get_yaxis_transform(),
+            va="center",
+            fontsize=11,
+            annotation_clip=False,
+            fontweight="bold" if k in OURS else "normal",
+            color=t["fg"] if k in OURS else t["soft"],
+            arrowprops={
+                "arrowstyle": "-",
+                "color": color(k, t),
+                "lw": 1.2,
+                "shrinkA": 2,
+                "shrinkB": 6,
+            },
+        )
+    fig.subplots_adjust(left=0.065, right=0.60, top=0.86, bottom=0.25)
+    footer(fig, meta, t, "Each point is the median run. Labels give the longest duration.")
     fig.savefig(out)
     plt.close(fig)
 
@@ -324,79 +429,66 @@ def scaling_chart(res, t, out):
 def speedup_chart(res, t, out):
     runs, meta = res["runs"], res["meta"]
     groups = [("coupled", "Attitude + orbit"), ("orbit", "Orbit benchmark")]
-    fig, axes = plt.subplots(1, 2, figsize=(14, 5.2))
-    for ax, (scenario, title) in zip(axes, groups):
+    factors = {}
+    for scenario, _ in groups:
         data = headline(runs, scenario)
-        base = data.get("genadcs2")
-        if not base:
-            ax.set_axis_off()
-            ax.text(0.5, 0.5, f"{title}\nNo 2.x baseline", ha="center", va="center")
+        if "genadcs2" in data:
+            base = data["genadcs2"]["median_s"]
+            factors[scenario] = {k: base / data[k]["median_s"] for k in ORDER if k in data}
+    every = [v for f in factors.values() for v in f.values()]
+    fig, axes = plt.subplots(1, 2, figsize=(14, 5.6))
+    for ax, (scenario, title) in zip(axes, groups):
+        if scenario not in factors:
+            no_results(ax, f"{title}\nNo 2.x baseline")
             continue
-        keys = [k for k in ORDER if k in data]
-        xs = np.arange(len(keys))
-        vals = [base["median_s"] / data[k]["median_s"] for k in keys]
-        ax.set_yscale("log")
-        ax.set_ylim(min(vals) / 3, max(vals) * 20)
-        for x, k, v in zip(xs, keys, vals):
-            c = color(k, t)
-            if k in OURS:
-                gradient_bar(ax, x, v, 0.6, c, t, log=True)
-            else:
-                ax.bar(x, v, 0.6, color=c, zorder=2)
-            ax.text(x, v * 1.2, f"{v:,.0f}×" if v >= 10 else f"{v:.1f}×", ha="center", va="bottom",
-                    fontsize=10, fontweight="bold" if k in OURS else "normal",
-                    color=c if k in OURS else t["soft"])
-        ours_idx = [i for i, k in enumerate(keys) if k in OURS]
-        if ours_idx:
-            lo, hi = ours_idx[0] - 0.45, ours_idx[-1] + 0.45
-            y0 = ax.get_ylim()[0]
-            top = max(vals[i] for i in ours_idx) * 12
-            ax.add_patch(FancyBboxPatch((lo, y0 * 1.05), hi - lo, top - y0 * 1.05, boxstyle="square,pad=0",
-                                        fill=True, facecolor=matplotlib.colors.to_rgba(t["box"], 0.05),
-                                        edgecolor=t["box"], linestyle="--", linewidth=1.3, zorder=1))
-            ax.text((lo + hi) / 2, top / 1.25, "Generalized ADCS 3.0", ha="center", va="top",
-                    fontsize=10, fontweight="bold", color=t["box"])
-        ax.axhline(1.0, color=t["faint"], lw=1, ls=":", zorder=1)
-        ax.set_xticks(xs, [LABEL[k] for k in keys], fontsize=9.5)
-        for lbl, k in zip(ax.get_xticklabels(), keys):
-            if k in OURS:
-                lbl.set_fontweight("bold")
-                lbl.set_color(t["fg"])
-        ax.tick_params(axis="x", length=0)
-        for s in ("top", "right", "left"):
-            ax.spines[s].set_visible(False)
-        ax.grid(axis="y", color=t["grid"], linewidth=0.8, zorder=0)
-        ax.set_title(title, loc="left", fontsize=13, fontweight="bold", color=t["fg"], pad=10)
-    axes[0].set_ylabel("Speed-up over Generalized ADCS 2.x")
-    fig.subplots_adjust(left=0.07, right=0.99, top=0.9, bottom=0.2, wspace=0.08)
+        # Bars start at 1x, so their length is the speed-up itself.
+        log_axis(ax, 1.0 if min(every) >= 1 else min(every) / 1.5, max(every) * 3, fmt_times)
+        f = factors[scenario]
+        bars(
+            ax,
+            list(f),
+            list(f.values()),
+            t,
+            title,
+            "Times as fast as Generalized ADCS 2.x, log scale. Higher is better.",
+            fmt_times,
+            base=1.0,
+        )
+        ax.axhline(1.0, color=t["faint"], lw=1.2, zorder=1)
+    fig.subplots_adjust(left=0.05, right=0.99, top=0.84, bottom=0.285, wspace=0.12)
     footer(
         fig,
         meta,
         t,
-        "1× = Generalized ADCS 2.x. The orbit benchmark includes attitude for 3.0 and Basilisk.",
+        "1× is Generalized ADCS 2.x. The orbit benchmark includes attitude for 3.0 and Basilisk.",
     )
     fig.savefig(out)
     plt.close(fig)
 
 
+def round_rate(v):
+    """Three significant digits: the runs vary by more than the rest."""
+    return f"{round(v, 2 - math.floor(math.log10(v))):,.0f}"
+
+
 def tables(res, outdir):
-    runs, meta = res["runs"], res["meta"]
+    runs, _meta = res["runs"], res["meta"]
     rows = []
     for k in ORDER:
         row = [LEGEND[k]]
         for scenario in ("coupled", "orbit"):
             r = headline(runs, scenario).get(k)
-            row.append(f"{r['steps_per_s']:,.0f}" if r else "—")
+            row.append(round_rate(r["steps_per_s"]) if r else "—")
         r = headline(runs, "coupled").get(k) or headline(runs, "orbit").get(k)
         e = (r or {}).get("errors", {})
-        row.append(f"{e['position_m']:.2e}" if "position_m" in e else "—")
+        row.append(f"{e['position_m'] * 1e6:.2f}" if "position_m" in e else "—")
         row.append(f"{e['attitude_deg']:.1e}" if "attitude_deg" in e else "—")
         rows.append(row)
     head = [
         "Tool",
         "Attitude + orbit [steps/s]",
         "Orbit benchmark [steps/s]",
-        "Final position error (float64 floor) [m]",
+        "Final position error (float64 floor) [µm]",
         "Final attitude error [deg]",
     ]
     md = ["| " + " | ".join(head) + " |", "|" + "|".join([":--"] + [":-:"] * 4) + "|"]
@@ -407,8 +499,10 @@ def tables(res, outdir):
     rst = [".. list-table::", "   :header-rows: 1", "   :widths: 34 18 18 15 15", ""]
     for i, row in enumerate([head] + rows):
         for j, c in enumerate(row):
-            rst.append(("   * - " if j == 0 else "     - ") + (f"**{c}**" if i and row[0].startswith(
-                "Generalized ADCS 3.0") and j == 0 else c))
+            rst.append(
+                ("   * - " if j == 0 else "     - ")
+                + (f"**{c}**" if i and row[0].startswith("Generalized ADCS 3.0") and j == 0 else c)
+            )
     (outdir / "table.rst").write_text("\n".join(rst) + "\n")
 
 
@@ -441,7 +535,10 @@ def main():
         scaling_chart(res, t, outdir / f"scaling-{name}.svg")
         speedup_chart(res, t, outdir / f"speedup-{name}.svg")
     tables(res, outdir)
-    print("wrote", ", ".join(sorted(p.name for p in outdir.iterdir() if p.suffix in (".svg", ".md", ".rst"))))
+    print(
+        "wrote",
+        ", ".join(sorted(p.name for p in outdir.iterdir() if p.suffix in (".svg", ".md", ".rst"))),
+    )
     if len(sys.argv) <= 2:  # default location: also publish into the docs and README
         update_readme(res, outdir)
         docs = HERE.parent / "docs" / "source" / "_static" / "benchmarks"

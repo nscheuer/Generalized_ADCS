@@ -4,36 +4,36 @@
 
    * - Tool
      - Attitude + orbit [steps/s]
-     - Orbit only [steps/s]
-     - Position error, 1 orbit [m]
-     - Attitude error, 1 orbit [deg]
+     - Orbit benchmark [steps/s]
+     - Final position error (float64 floor) [µm]
+     - Final attitude error [deg]
    * - **Generalized ADCS 3.0 · Rust**
-     - 2,182,456
-     - 2,246,580
-     - 2.12e-07
+     - 1,690,000
+     - 1,950,000
+     - 0.21
      - 1.1e-08
    * - **Generalized ADCS 3.0 · C++**
-     - 1,450,085
-     - 1,442,993
-     - 2.14e-07
+     - 1,390,000
+     - 1,210,000
+     - 0.21
      - 1.1e-08
    * - **Generalized ADCS 3.0 · Python (Numba)**
-     - 168,043
-     - 160,349
-     - 2.14e-07
+     - 120,000
+     - 117,000
+     - 0.21
      - 1.1e-08
    * - Generalized ADCS 2.x
-     - 1,674
-     - 14,642
-     - 2.48e-07
+     - 1,080
+     - 8,160
+     - 0.25
      - 3.2e-11
    * - Basilisk
-     - 129,484
-     - 126,249
-     - 2.12e-07
+     - 97,400
+     - 79,400
+     - 0.21
      - 1.1e-08
    * - Orekit
      - —
-     - 875,622
-     - 2.21e-07
+     - 654,000
+     - 0.22
      - —
