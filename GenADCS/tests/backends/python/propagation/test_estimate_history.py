@@ -154,9 +154,16 @@ def test_rk4_gyro_skips_inactive_estimators_after_initialization(
     def unexpected(*args: Any, **kwargs: Any) -> None:
         pytest.fail("An estimator was called during an estimator-free RK4 run")
 
-    # Initialization uses initial_tick directly; the event loop calls these per tick.
-    monkeypatch.setattr(rk4, "orbit_tick_py", unexpected)
-    monkeypatch.setattr(rk4, "estimator_tick_py", unexpected)
+    # initial_tick() legitimately calls both ticks once at t = 0, so only
+    # block them after it returns; the event loop must skip them thereafter.
+    real_initial_tick = rk4.initial_tick
+
+    def initial_tick_then_block(*args: Any, **kwargs: Any) -> None:
+        real_initial_tick(*args, **kwargs)
+        monkeypatch.setattr(rk4, "orbit_tick_py", unexpected)
+        monkeypatch.setattr(rk4, "estimator_tick_py", unexpected)
+
+    monkeypatch.setattr(rk4, "initial_tick", initial_tick_then_block)
     _check_gyro_clock("rk4")
 
 
